@@ -6,6 +6,8 @@ require Loom from git "https://github.com/verse-lab/loom.git" @ "0014017c0de1103
 require VerifiedHAMT from git "https://github.com/verse-lab/VerifiedHAMT.git" @ "244601f8deb02c0d6d8f855bebc4bbe368ad0c98"
 require Lasso from git "https://github.com/verse-lab/Lasso.git" @ "74515461312c16e466a0fbd1f0debc1acae564ad"
 require lentil from git "https://github.com/verse-lab/Lentil.git" @ "1ddf1fc16138371cae6687db2698770533c4058a"
+-- Parametricity certificates of actions (`derive_parametric`), see `docs/parametric-actions.md`.
+require Tapas from git "https://github.com/zqy1018/tapas.git" @ "51b9b77640e34fd90e0a1f8a7c54fc8c142c9c01"
 
 require batteries from git "https://github.com/leanprover-community/batteries" @ "v4.35.0"
 require aesop from git "https://github.com/leanprover-community/aesop" @ "v4.35.0"

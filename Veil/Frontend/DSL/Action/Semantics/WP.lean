@@ -24,18 +24,22 @@ variable (hd : ExId -> Prop) [IsHandler hd]
 @[expose] def VeilM.assert (p : Prop) [Decidable p] (ex : ExId) : VeilM m ρ σ Unit := do
   liftM (@VeilExecM.assert m ρ σ p _ ex)
 
+/-! The choices below are those of `NonDetT` itself, so they are stated for any monad `n` under
+`NonDetT`: an action elaborated for an abstract monad (`Semantics/Capabilities.lean`) makes them
+as well. At `VeilM m ρ σ` they are what they always were. -/
+
 /-- We require the predicate to be `Decidable`, even though `assume`
 does not, in order to collect the appropriate instances needed for
 execution. -/
-@[reducible, expose] def VeilM.assume (p : Prop) [Decidable p] : VeilM m ρ σ PUnit := do
+@[reducible, expose] def VeilM.assume {n : Type → Type} (p : Prop) [Decidable p] : NonDetT n PUnit :=
   MonadNonDet.assume p
 
 /-- We require the predicate to be `Decidable`, even though `assume`
 does not, in order to collect the appropriate instances needed for
 execution. `name` is the variable the choice is bound to, for the log of
 executions (see `MonadNonDet`). -/
-@[expose] def VeilM.pickSuchThat (τ : Type) (p : τ → Prop) [∀ x, Decidable (p x)]
-    (name : Option String := none) : VeilM m ρ σ τ := do
+@[expose] def VeilM.pickSuchThat {n : Type → Type} (τ : Type) (p : τ → Prop) [∀ x, Decidable (p x)]
+    (name : Option String := none) : NonDetT n τ :=
   MonadNonDet.pickSuchThat τ p name
 
 @[expose] def VeilM.require (p : Prop) [Decidable p] (ex : ExId) : VeilM m ρ σ Unit := do
@@ -59,14 +63,14 @@ executions (see `MonadNonDet`). -/
     VeilM m ρ σ (NonDetT.Holds p) :=
   liftM (@VeilExecM.assertSubtype m ρ σ p _ ex)
 
-@[reducible, expose] def VeilM.assumeSubtype (p : Prop) [Decidable p] :
-    VeilM m ρ σ (NonDetT.Holds p) :=
+@[reducible, expose] def VeilM.assumeSubtype {n : Type → Type} (p : Prop) [Decidable p] :
+    NonDetT n (NonDetT.Holds p) :=
   MonadNonDet.assumeSubtype p
 
 /-- Proof-producing choice, carrying the source binder's name for extraction's log. -/
-@[expose] def VeilM.pickSubtype (τ : Type) (p : τ → Prop) [∀ x, Decidable (p x)]
+@[expose] def VeilM.pickSubtype {n : Type → Type} (τ : Type) (p : τ → Prop) [∀ x, Decidable (p x)]
     (name : Option String := none) :
-    VeilM m ρ σ {x // p x} :=
+    NonDetT n {x // p x} :=
   MonadNonDet.pick {x // p x} name
 
 @[expose] def VeilM.requireSubtype (p : Prop) [Decidable p] (ex : ExId) :

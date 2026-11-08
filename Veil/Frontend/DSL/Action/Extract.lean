@@ -494,7 +494,7 @@ def ConstrainedExtractResult.pickSuchThat_VeilM (p : τ → Prop) [∀ x, Decida
 
 def ConstrainedExtractResult.assume_VeilM {m} (p : Prop) [decp : Decidable p] :
   ConstrainedExtractResult κ (VeilExecM m ρ σ) (VeilMultiExecM κ ExId ρ σ)
-  (findOfCandidates _) (@VeilM.assume m ρ σ p decp) := ConstrainedExtractResult.assume _ _ _ _ p (decp := decp)
+  (findOfCandidates _) (@VeilM.assume (VeilExecM m ρ σ) p decp) := ConstrainedExtractResult.assume _ _ _ _ p (decp := decp)
 
 def ConstrainedExtractResult.require_VeilM {m ex} (p : Prop) [decp : Decidable p] :
   ConstrainedExtractResult κ (VeilExecM m ρ σ) (VeilMultiExecM κ ExId ρ σ)
@@ -511,7 +511,7 @@ def ConstrainedExtractResult.pickSubtype_VeilM (p : τ → Prop) [∀ x, Decidab
 
 def ConstrainedExtractResult.assumeSubtype_VeilM {m} (p : Prop) [decp : Decidable p] :
   ConstrainedExtractResult κ (VeilExecM m ρ σ) (VeilMultiExecM κ ExId ρ σ)
-  (findOfCandidates _) (@VeilM.assumeSubtype m ρ σ p decp) :=
+  (findOfCandidates _) (@VeilM.assumeSubtype (VeilExecM m ρ σ) p decp) :=
   ConstrainedExtractResult.assumeSubtype _ _ _ _ p (decp := decp)
 
 def ConstrainedExtractResult.requireSubtype_VeilM {m ex} (p : Prop) [decp : Decidable p] :
