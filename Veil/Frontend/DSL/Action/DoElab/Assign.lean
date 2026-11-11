@@ -353,6 +353,32 @@ private def mkAssignmentPattern (mod : Module) (component : StateComponent)
     ($(mkIdent ``FieldUpdatePat.pad) ($domain)
       $(Syntax.mkNatLit options.size) $options*))
 
+/-- The write of a state assignment in a parametric action: the `setField` capability, which
+applies the update to the concrete representation itself.
+
+The pattern and the value are pinned to the field's declared update types,
+`FieldUpdatePat (toDomain f)` and `CanonicalField (toDomain f) (toCodomain f)`, with `@id`.
+Without the pin, the type a tuple or a lambda is
+elaborated at is lost in the term, and the proof of the action's parametricity, which unifies
+the arguments of `setField` with those of its rule at reducible-and-instances transparency,
+cannot unfold `IteratedProd` back to it. -/
+private def elabParametricStateWrite (mod : Module) (component : StateComponent)
+    (target : Target) (pattern replacement : Term) (ref : Syntax) (dec : DoElemCont) :
+    DoElabM Expr := do
+  let sorts ← mod.uninterpretedParamIdents
+  let label := mkIdentFrom target.head (structureFieldLabelTypeName stateName ++ component.name)
+  let toDomain ← `($(fieldLabelToDomain stateName) $sorts*)
+  let toCodomain ← `($(fieldLabelToCodomain stateName) $sorts*)
+  let patType ← `($(mkIdent ``FieldUpdatePat) ($toDomain $label))
+  let valType ← `($(mkIdent ``CanonicalField) ($toDomain $label) ($toCodomain $label))
+  let updateTerm ← withRef ref
+    `($(mkIdent ``liftM) ($(mkIdent ``MonadFields.setField) ($(mkIdent `m) := $(mkIdent parametricMonadName))
+      ($(mkIdent `L) := $(structureFieldLabelType stateName)) ($(mkIdent `Dom) := $toDomain)
+      ($(mkIdent `Cod) := $toCodomain) $label
+      (@$(mkIdent ``id) $patType ($pattern)) (@$(mkIdent ``id) $valType ($replacement))))
+  let updateElem ← `(doElem| $updateTerm:term)
+  Lean.Elab.Do.elabDoExpr updateElem (← dec.ensureUnitAt ref)
+
 /-- Emit the monadic write for a state assignment whose fixed indices were
 already pinned by `withPinnedTargetArgs`, so each index is a let-bound fvar that
 can safely appear in several generated positions.
@@ -385,6 +411,9 @@ private def elabPinnedStateAssignment (mod : Module) (component : StateComponent
   let replacement ← mkAssignmentReplacement component domainArgs
     (target.args.drop domainSize) (caps.take domainSize) rhs
   let pattern ← mkAssignmentPattern mod component domainArgs (caps.take domainSize)
+
+  if ← inParametricAction then
+    return ← elabParametricStateWrite mod component target pattern replacement ref dec
 
   let concrete := currentStateField component.name
   let setTerm ←

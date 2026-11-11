@@ -44,20 +44,21 @@ statement's own `dec`, which it checks with `ensureUnitAt` and then continues wi
 `continueWithUnit`, that is, with `()`.
 
 A `require` or `assert` produces no value, and both branches below elaborate the statement
-themselves. The first hands the generated `VeilM.require p 0` to `elabDoExpr` as an expression
-statement, and there the check is for the error message: without it, a `require` ending a branch
-that returns a value would still be rejected, but as a type mismatch of that generated term rather
-than of the statement. The second is a binding statement like `let x ← e`, with the proof bound to
-`h`, and is elaborated the same way. `continueWithUnit` makes the check as well, so there the
-explicit check only comes before the right-hand side is elaborated. -/
+themselves. The first hands the generated `VeilM.require p 0` (`requireOp mode p 0` in a
+parametric action) to `elabDoExpr` as an expression statement, and there the check is for the
+error message: without it, a `require` ending a branch that returns a value would still be
+rejected, but as a type mismatch of that generated term rather than of the statement. The second
+is a binding statement like `let x ← e`, with the proof bound to `h`, and is elaborated the same
+way. `continueWithUnit` makes the check as well, so there the explicit check only comes before the
+right-hand side is elaborated. -/
 
-private def elabAssertionStatement (operation : Name) (stx : DoElem) (proof? : Option Ident)
+private def elabAssertionStatement (operation : Term) (stx : DoElem) (proof? : Option Ident)
     (proposition : Term) (dec : DoElemCont) : DoElabM Expr := do
   let ctx ← requireVeilDoBlock
   proof?.forM (warnComponentShadow ctx)
   openStateAround ctx.mod do
     let assertionId ← mkNewAssertion ctx.proc stx
-    let term ← `($(mkIdent operation) $proposition $(Syntax.mkNatLit assertionId.toNat))
+    let term ← `($operation $proposition $(Syntax.mkNatLit assertionId.toNat))
     match proof? with
     | none =>
       let elem ← `(doElem| $term:term)
@@ -74,14 +75,22 @@ private def elabAssertionStatement (operation : Name) (stx : DoElem) (proof? : O
           Term.addLocalVarInfo h hFVar
           dec.continueWithUnit
 
+/- In a parametric action (`Semantics/Capabilities.lean`), the mode is an ordinary variable,
+which `require` takes explicitly; otherwise it is the index of `VeilM`. -/
 @[doElem_elab requireDo, doElem_elab assertDo]
 def elabAssertion : DoElab := fun stx dec => do
+  let parametric := (← requireVeilDoBlock).parametric
   match stx with
   | `(doElem| require $[$h?:ident :]? $p:term) =>
-    let operation := if h?.isSome then ``VeilM.requireSubtype else ``VeilM.require
+    let operation ← if parametric then
+        let op := if h?.isSome then ``requireSubtypeOp else ``requireOp
+        `(($(mkIdent op) $veilModeVar))
+      else pure (mkIdent (if h?.isSome then ``VeilM.requireSubtype else ``VeilM.require))
     elabAssertionStatement operation stx h? p dec
   | `(doElem| assert $[$h?:ident :]? $p:term) =>
-    let operation := if h?.isSome then ``VeilM.assertSubtype else ``VeilM.assert
+    let operation := if parametric then
+        mkIdent (if h?.isSome then ``assertSubtypeOp else ``assertOp)
+      else mkIdent (if h?.isSome then ``VeilM.assertSubtype else ``VeilM.assert)
     elabAssertionStatement operation stx h? p dec
   | _ => throwUnsupportedSyntax
 

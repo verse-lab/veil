@@ -11,6 +11,7 @@ public meta import Veil.Frontend.DSL.Module.Util.Assemble
 public meta import Veil.Frontend.DSL.Module.Util.ForModelChecker
 public meta import Veil.Frontend.DSL.Module.Util.VeilDeclAttr
 public meta import Veil.Frontend.DSL.Module.Util.Parametric
+public meta import Veil.Frontend.DSL.Module.Util.ParametricActions
 
 public meta section
 
@@ -30,4 +31,5 @@ The implementation is split across multiple files for better organization:
 - `Util/ForModelChecker.lean`: Utilities for model checking
 - `Util/VeilDeclAttr.lean`: Implementing the `veil_decl` attribute
 - `Util/Parametric.lean`: Per-module infrastructure of parametric actions
+- `Util/ParametricActions.lean`: What the action elaborator shares about parametric actions
 -/

@@ -458,6 +458,10 @@ structure Module where
 
   protected _useLocalRPropTC : Bool := true
 
+  /-- The procedures elaborated as parametric actions (`veil.parametricActions`): `act.do` is
+  over an abstract monad, `act` is generic in it, and `act.ext` is its instantiation. -/
+  protected _parametricProcedures : NameSet := {}
+
   /-- Per-module configuration of which concrete types to use for fields.
   Key is the field kind (`relation` or `function`), value is the type name. -/
   protected _concreteRepConfig : Std.HashMap StateComponentKind Name := Std.HashMap.emptyWithCapacity

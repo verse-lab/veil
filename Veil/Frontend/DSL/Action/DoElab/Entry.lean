@@ -147,8 +147,10 @@ private def warnParameterShadows (mod : Module) (body : ActionSyntax)
     let kind := if field.isMutable then "mutable state" else "immutable theory"
     logWarningAt body m!"parameter `{field.name}` shadows {kind} component `{field.name}`; references to this name resolve to the parameter"
 
+/-- Elaborate an action body: at `VeilM mode ρ σ`, or, if `parametric`, at `NonDetT m` for the
+local monad of `parametricMonadName` (see `Semantics/Capabilities.lean`). -/
 def elabVeilDo (procName : Name) (readerType stateType : Term)
-    (body : ActionSyntax) : TermElabM Expr := do
+    (body : ActionSyntax) (parametric : Bool := false) : TermElabM Expr := do
   let mod ← getCurrentModule
     (errMsg := "You cannot use Veil action notation outside a Veil module")
   validateVeilDo body
@@ -161,14 +163,15 @@ def elabVeilDo (procName : Name) (readerType stateType : Term)
   term-level `do`, `do←`, or effectful assignment target. -/
   validateVeilDo body
   validateStatementKinds body.raw
-  let expectedTypeStx ←
-    `(term| $(mkIdent ``VeilM) $veilModeVar $readerType $stateType _)
+  let expectedTypeStx ← if parametric then
+      `(term| $(mkIdent ``NonDetT) $(mkIdent parametricMonadName) _)
+    else `(term| $(mkIdent ``VeilM) $veilModeVar $readerType $stateType _)
   let expectedType ← Term.elabType expectedTypeStx
   let .app monad _ := expectedType.consumeMData
     | throwErrorAt body "internal error: Veil action type is not a monad application"
   let some body ← prependDoSeqItem? (← `(Term.doSeqItem| veil_do_open_theory%)) body
     | throwErrorAt body "unexpected Veil action body"
-  withVeilDoContext { mod := mod, proc := procName, monad, parameters := parameters.ids } do
+  withVeilDoContext { mod := mod, proc := procName, monad, parameters := parameters.ids, parametric } do
     withOptions (fun opts => opts.setBool `backward.do.legacy false) do
       Lean.Elab.Do.elabDoWith .default body (some expectedType)
 
@@ -177,5 +180,9 @@ end Action.DoElab
 elab (name := VeilDo) "veil_do" name:ident "in" readerType:term ","
     stateType:term "in" body:doSeq : term =>
   Action.DoElab.elabVeilDo name.getId readerType stateType body
+
+/-- An action body over the abstract monad of a parametric action. -/
+elab (name := VeilDoParam) "veil_do_param" name:ident "in" body:doSeq : term => do
+  Action.DoElab.elabVeilDo name.getId (← `(_)) (← `(_)) body (parametric := true)
 
 end Veil

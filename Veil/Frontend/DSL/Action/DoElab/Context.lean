@@ -1,7 +1,9 @@
 module
 
 public meta import Lean.Elab.BuiltinDo
+public meta import Veil.Frontend.DSL.Action.ParametricContext
 public meta import Veil.Frontend.DSL.Action.Semantics.WP
+public meta import Veil.Frontend.DSL.Action.Semantics.Capabilities
 public meta import Veil.Frontend.DSL.Infra.EnvExtensions
 public meta import Veil.Frontend.DSL.Module.Util
 
@@ -30,6 +32,9 @@ structure Context where
   proc : Name
   monad : Expr
   parameters : FVarIdSet := {}
+  /-- Whether the body is elaborated over an abstract monad, `NonDetT m` for the local
+  `m` of `parametricMonadName` (see `Semantics/Capabilities.lean`), rather than `VeilM`. -/
+  parametric : Bool := false
 
 initialize contextExt : SimpleScopedEnvExtension (Option Context) (Option Context) ←
   registerSimpleScopedEnvExtension {
@@ -56,7 +61,12 @@ def withVeilDoContext (ctx : Context) (x : TermElabM α) : TermElabM α := do
   after this call has returned. -/
   withLocalDecl (actionBodyMarker ctx.proc) .default (mkConst ``Unit)
       (kind := .implDetail) fun _ => do
-    withContextEntry ctx x
+    if ctx.parametric then
+      -- Add a marker to indicate that this is in a parametric action body
+      withLocalDecl parametricActionMarkerName .default (mkConst ``Unit)
+        (kind := .implDetail) fun _ => withContextEntry ctx x
+    else
+      withContextEntry ctx x
 
 def currentVeilDoContext [Monad m] [MonadEnv m] : m (Option Context) :=
   contextExt.get
@@ -81,7 +91,7 @@ private def recoverVeilContext? [Monad m] [MonadEnv m] [MonadLCtx m] [MonadError
     (errMsg := "internal error: a Veil action continuation escaped its module")
   /- The recovered context has empty `parameters`; they only refine the
   wording of capitalized-index warnings, which is acceptable to lose here. -/
-  return some { mod, proc, monad := ← fallbackMonad }
+  return some { mod, proc, monad := ← fallbackMonad, parametric := ← inParametricAction }
 
 /-- Action identity available while Lean computes statement control-flow
 information, where there is no `DoElabM` monad value to inspect. -/
@@ -94,29 +104,35 @@ below before a Veil handler is allowed to run. -/
 def effectiveVeilDoContext? : Lean.Elab.Do.DoElabM (Option Context) := do
   recoverVeilContext? (return (← read).monadInfo.m)
 
-private def monadIsVeilM (ctx : Context) : Lean.Elab.Do.DoElabM Bool := do
+/-- Whether the monad of the `do` block is the monad of the action in `ctx`: `VeilM mode ρ σ`,
+or, in a parametric action, `NonDetT m` for its local `m`. -/
+private def monadIsActionMonad (ctx : Context) : Lean.Elab.Do.DoElabM Bool := do
   let monad := (← read).monadInfo.m
   let monad ← instantiateMVars monad
   let expectedMonad ← instantiateMVars ctx.monad
   if monad.hasMVar || expectedMonad.hasMVar then
     return false
+  if ctx.parametric then
+    -- The monad of a parametric action is `NonDetT m` for its local `m`.
+    return isParametricActionMonad monad && monad.consumeMData == expectedMonad.consumeMData
   unless monad.isAppOfArity' ``VeilM 3 && expectedMonad.isAppOfArity' ``VeilM 3 do
     return false
   withNewMCtxDepth do isDefEq monad expectedMonad
 
 /-- Cheap handler bail-out used before scanning lexical markers.  This keeps
 Veil's globally registered handlers essentially free in ordinary Lean `do`
-blocks.  Like `monadIsVeilM` above, it requires a literal `VeilM` head;
-reducible aliases of `VeilM` are deliberately not treated as Veil actions. -/
-private def currentMonadCouldBeVeilM : Lean.Elab.Do.DoElabM Bool := do
+blocks.  Like `monadIsActionMonad` above, it requires a literal `VeilM` head, or
+`NonDetT` applied to a local monad (a parametric action); reducible aliases of
+`VeilM` are deliberately not treated as Veil actions. -/
+private def currentMonadCouldBeActionMonad : Lean.Elab.Do.DoElabM Bool := do
   let monad ← instantiateMVars (← read).monadInfo.m
   if monad.hasMVar then return false
-  return monad.consumeMData.getAppFn.constName? == some ``VeilM
+  return monad.consumeMData.getAppFn.constName? == some ``VeilM || isParametricActionMonad monad
 
 private def activeVeilContext? : Lean.Elab.Do.DoElabM (Option Context) := do
-  unless ← currentMonadCouldBeVeilM do return none
+  unless ← currentMonadCouldBeActionMonad do return none
   let some ctx ← effectiveVeilDoContext? | return none
-  unless ← monadIsVeilM ctx do return none
+  unless ← monadIsActionMonad ctx do return none
   return some ctx
 
 /-- Gate a Veil handler. Falling through uses Lean's ordinary handler and its
@@ -175,9 +191,11 @@ def currentStateField (field : Name) : Ident :=
 /-- Elaborate the logical value of mutable `field` in the current state, by
 applying its `FieldRepresentation.get` operation to the concrete value.
 Returns the field's declared type and the value. -/
-private def elabStateFieldView (field : StateComponent) : DoElabM (Expr × Expr) := do
+private def elabStateFieldView (field : StateComponent) (parametric : Bool := false) :
+    DoElabM (Expr × Expr) := do
   let declaredTy ← Term.elabType (← field.typeStx)
-  let viewStx ←
+  -- In a parametric action, the state binding is already in canonical form.
+  let viewStx : Term ← if parametric then pure (currentStateField field.name) else
     `(($fieldRepresentation _).$(mkIdent `get) $(currentStateField field.name))
   let view ← Term.elabTermEnsuringType viewStx declaredTy
   return (declaredTy, view)
@@ -225,9 +243,9 @@ abstract all views of this opening at once. The views only read
 `__veil_state`, not each other, so they are all elaborated before any of them
 is bound. -/
 private def bindStateFields (shadowed : NameSet) (fields : Array StateComponent)
-    (k : DoElabM Expr) : DoElabM Expr := do
+    (k : DoElabM Expr) (parametric : Bool := false) : DoElabM Expr := do
   let views ← (fields.filter (!shadowed.contains ·.name)).mapM fun field => do
-    let (ty, value) ← elabStateFieldView field
+    let (ty, value) ← elabStateFieldView field parametric
     return (field.name, ty, value)
   bindAll views 0 #[]
 where
@@ -340,8 +358,16 @@ run the statement elaborator directly. -/
 def openStateAround (mod : Module) (k : DoElabM Expr) : DoElabM Expr := do
   let ref ← getRef
   let shadowed ← userLocalNames
-  bindInternalResultAs ref currentStateBindingName (mkIdent ``get) <|
-    bindStateFields shadowed mod.mutableComponents k
+  if ← inParametricAction then
+    /- A parametric action reads the state in canonical form, through `MonadLocal`: the
+    binding is the abstract state, and the views are its fields. -/
+    let getLocal ← `(term| $(mkIdent ``liftM) ($(mkIdent ``MonadLocal.getLocal)
+      ($(mkIdent `m) := $(mkIdent parametricMonadName)) ($(mkIdent `Sa) := $(← mod.abstractStateStx))))
+    bindInternalResultAs ref currentStateBindingName getLocal <|
+      bindStateFields shadowed mod.mutableComponents k (parametric := true)
+  else
+    bindInternalResultAs ref currentStateBindingName (mkIdent ``get) <|
+      bindStateFields shadowed mod.mutableComponents k
 
 /-- Inline generated field views, and ordinary local lets derived from them,
 when an expression's outer shape must be visible to a later consumer. -/

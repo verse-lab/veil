@@ -527,7 +527,10 @@ private def defineWp (mod : Module) (nm : Name) (mode : Mode) (dk : DeclarationK
   withTraceNode (`veil.perf.extract.defineWp ++ nm) (fun _ => return s!"defineWp {nm} ({modeStr})") do
     let fqn ← getFullyQualifiedName nm
     let (allBinders, allArgs, extraStart, extraStop) ← declarationAllBindersArgsWithExtraRange mod nm dk
-    let wpDef ← wpTemplate fqn allArgs
+    -- The internal mode of a parametric action is generic in the monad: instantiate it.
+    let wpDef ← if mode == .internal && mod.isParametricProcedure nm then
+        wpTemplate fqn ((← mod.parametricInstantiationArgsStx .internal) ++ allArgs.drop extraStart)
+      else wpTemplate fqn allArgs
     elabBinders allBinders $ fun vs => do -- `vs` are the fvars for the definition binders
     let extraFVars := vs.extract extraStart extraStop
     -- Warning to future maintainers: this code performs nitty-gritty simplification,
@@ -1159,6 +1162,65 @@ def elabProcedureBody (vs : Array Expr) (pi : ProcedureInfo) (br : Option (TSynt
   let body ← `(veil_do $(mkIdent pi.name) in $environmentTheory, $environmentState in $l)
   elabProcedureCore vs pi br body
 
+section ParametricActions
+
+/-- Elaborate `l` as the parametric form of `pi`,
+`act.do : ∀ {mode} {generic module parameters} {m} [capabilities of m] [Decidable requirements] (args), NonDetT m α`.
+`vs` are the generic module parameters (not `isAbstractStateLocalParam`): the body never sees the
+environment or the representation of the state, which only the capabilities' instances know. -/
+def Module.elabProcedureBodyParametric (mod : Module) (vs : Array Expr) (pi : ProcedureInfo)
+    (br : Option (TSyntax ``Lean.explicitBinders)) (l : ActionSyntax) :
+    TermElabM (Array Parameter × Expr) := withExporting (isExporting := true) do
+  withDeclName ((← getCurrNamespace) ++ pi.nameInMode .none) do
+  let brs ← Option.stxArrMapM br toFunBinderArray
+  let stx ← mkFunSyntax brs (← `(veil_do_param $(mkIdent pi.name) in $l))
+  try
+    mod.withParametricMonad fun m caps => do
+    withVeilModeVar BinderInfo.default fun mode => do
+    withoutErrToSorry do
+      let (decInstsMvars, e) ← elabTermDecidable pi.name stx dsimpSubReaderSubStateRefl
+      let e ← eraseUnusedLets e
+      let (decInsts, mvars) := decInstsMvars.unzip
+      /- One abstraction for all: abstracting `mode` first would replace the requirement
+      metavariables by new ones depending on it. -/
+      let e ← Meta.mkLambdaFVarsImplicit (#[mode] ++ vs ++ #[m] ++ caps ++ mvars) e
+        (binderInfoForMVars := BinderInfo.instImplicit) >>= instantiateMVars
+      if e.hasMVar then
+        throwError "mvar(s) exist in the elaborated expression. Consider adding more type annotations."
+      return (← decInsts.mapIdxM (fun i p => elabProcedureCore.mvarToParam pi.name i p), e)
+  catch ex =>
+    throwError "Error in action {pi.name}: {← ex.toMessageData.toString}"
+
+/-- `act`, the internal mode of a parametric action: `act.do .internal`, still generic in the
+monad, so that the bodies of other actions call it at theirs. The body of `act.do` is inlined,
+as for the other modes. -/
+private def elabParametricInternal (pi : ProcedureInfo) : TermElabM (Name × Expr) := do
+  let doFqn ← getFullyQualifiedName (pi.nameInMode none)
+  let doInternal := mkApp (← mkConstWithLevelParams doFqn) Mode.internal.expr
+  let res ← (Simp.unfold #[doFqn]) doInternal   -- This includes head beta
+  return (pi.nameInMode (some .internal), res.expr)
+
+/-- `act.ext`, the external mode of a parametric action: `act.do .external` at
+`VeilExecM .external ρ σ` (`Module.parametricInstantiationArgsExpr`), returning `Unit`, with the body of
+`act.do` inlined. It takes the parameters it always had: the module's, then the `Decidable`
+requirements, then the action's own. -/
+private def Module.elabParametricExternal (mod : Module) (pi : ProcedureInfo) :
+    TermElabM (Name × Expr) := do
+  let doFqn ← getFullyQualifiedName (pi.nameInMode none)
+  Term.elabBinders (← mod.parameters.mapM (·.binder)) fun ps => do
+    let instArgs ← mod.parametricInstantiationArgsExpr .external
+    let doExternal ← Meta.mkAppOptM doFqn (#[some Mode.external.expr] ++ instArgs)
+    let e ← Meta.forallTelescope (← Meta.inferType doExternal) fun xs _ => do
+      let body ← Meta.mkAppM ``VeilM.returnUnit #[mkAppN doExternal xs]
+      Meta.mkLambdaFVarsImplicit ps (← Meta.mkLambdaFVars xs body)
+    let e ← instantiateMVars e
+    if e.hasMVar then
+      throwError "internal error: the external mode of parametric action {pi.name} has metavariables"
+    let res ← (Simp.unfold #[doFqn]) e
+    return (pi.nameInMode (some .external), res.expr)
+
+end ParametricActions
+
 def elabTransitionTerm (vs : Array Expr) (pi : ProcedureInfo) (br : Option (TSyntax ``Lean.explicitBinders)) (t : Term) : TermElabM (Array Parameter × Expr) := do
   let body ← `(@$(mkIdent ``id) ($(mkIdent ``Transition) $environmentTheory $environmentState) ($t))
   elabProcedureCore vs pi br body (addModeArg := false)
@@ -1263,7 +1325,8 @@ def Module.generateDeferredWPs (mod : Module) : CommandElabM Unit := do
 parts (i.e. registering the action, then elaboration the definitions),
 but that would eliminate opportunities for async elaboration. -/
 def Module.defineProcedureCore (mod : Module) (pi : ProcedureInfo)
-  (eDo : Expr) (ps : ProcedureSpecification) (deriveTransition? : Bool) : CommandElabM Module := do
+  (eDo : Expr) (ps : ProcedureSpecification) (deriveTransition? : Bool)
+  (parametric : Bool := false) : CommandElabM Module := do
   withTraceNode `veil.perf.extract (fun _ => return s!"defineProcedureCore {pi.name}") do
     let deferWP := veil.deferVCGeneration.get (← getOptions)
     -- If the option was set for earlier declarations of this module but is
@@ -1272,6 +1335,9 @@ def Module.defineProcedureCore (mod : Module) (pi : ProcedureInfo)
     unless deferWP do mod.generateDeferredWPs
     -- We register the `internal` view of the action as the "real" one
     let mod ← mod.registerProcedureSpecification ps
+    let mod := if parametric then
+        { mod with _parametricProcedures := mod._parametricProcedures.insert pi.name }
+      else mod
     -- The `.do` and `.ext` views are marked as derived definitions
     let (mod, _doKind) ← mod.registerDerivedActionDefinition ps .none
     let intKind := ps.declarationKind
@@ -1280,7 +1346,8 @@ def Module.defineProcedureCore (mod : Module) (pi : ProcedureInfo)
     liftTermElabM $ do
       let nmDo := pi.nameInMode .none
       let _nmDo_fullyQualified ← addVeilDefinition nmDo eDo (attr := #[{name := `reducible}])
-      let (nmInt, eInt) ← elabProcedureInMode pi Mode.internal
+      let (nmInt, eInt) ← if parametric then elabParametricInternal pi
+        else elabProcedureInMode pi Mode.internal
       let _nmInt_fullyQualified ← addVeilDefinition nmInt eInt (attr := #[{name := `actSimp}])
       unless deferWP do
         AuxiliaryDefinitions.defineWp mod nmInt .internal intKind deriveTransition?
@@ -1288,7 +1355,8 @@ def Module.defineProcedureCore (mod : Module) (pi : ProcedureInfo)
       -- Procedures are never considered in their external view, so save some
       -- time by not elaborating those definitions.
       if pi matches .initializer | .action _ _ then do
-        let (nmExt, eExt) ← elabProcedureInMode pi Mode.external
+        let (nmExt, eExt) ← if parametric then mod.elabParametricExternal pi
+          else elabProcedureInMode pi Mode.external
         let _nmExt_fullyQualified ← addVeilDefinition nmExt eExt (attr := #[{name := `actSimp}])
         unless deferWP do
           mod.defineExternalVerificationDefinitions pi extKind deriveTransition?
@@ -1301,7 +1369,20 @@ def Module.defineProcedureCore (mod : Module) (pi : ProcedureInfo)
         m.insert mod.name (((m.find? mod.name).getD #[]).push d))
     return mod
 
+/-- Whether the procedures of `mod` declared now are parametric actions: the option is set, the
+module supports them, and the state infrastructure they need was generated at `#gen_state`. -/
+private def Module.declaresParametricActions (mod : Module) : CommandElabM Bool := do
+  unless veil.parametricActions.get (← getOptions) && mod.supportsParametricActions do return false
+  return (← getEnv).contains (mod.name ++ stateSetFieldName)
+
 def Module.defineProcedure (mod : Module) (pi : ProcedureInfo) (br : Option (TSyntax ``Lean.explicitBinders)) (spec : Option ActionSyntax) (l : ActionSyntax) (stx : Syntax) : CommandElabM Module := do
+  if ← mod.declaresParametricActions then
+    let genericBinders ← (mod.parameters.filter (!isAbstractStateLocalParam ·)).mapM (·.binder)
+    let (extraParams, eDo) ← liftTermElabMWithBinders genericBinders fun vs =>
+      mod.elabProcedureBodyParametric vs pi br l
+    let (mod, extraParams) ← liftTermElabM $ mod.canonicalizeExtraParams extraParams
+    let ps := ProcedureSpecification.mk pi (← explicitBindersToParameters br pi.name) extraParams spec l stx
+    return ← mod.defineProcedureCore pi eDo ps true (parametric := true)
   -- Obtain `extraParams` so we can register the action
   let actionBinders ← (← mod.declarationBaseParams (.procedure pi)).mapM (·.binder)
   let (extraParams, eDo) ← liftTermElabMWithBinders actionBinders $ fun vs => elabProcedureBody vs pi br l

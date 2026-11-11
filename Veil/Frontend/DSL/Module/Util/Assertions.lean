@@ -1,5 +1,6 @@
 module
 
+public meta import Veil.Frontend.DSL.Action.ParametricContext
 public meta import Veil.Frontend.DSL.Module.Util.StateTheory
 
 public meta section
@@ -102,6 +103,12 @@ def elabExactState : TacticM Unit := withMainContext do
   -- Inside an action, every statement binds the state it executes in (see
   -- `openStateAround`); read each field from it.
   let currentState? := findImplementationDetail? lctx currentStateBindingName
+  -- In a parametric action the state binding is the state in canonical form, which is what a
+  -- ghost definition called there receives (at `χ := FieldAbstractType …`).
+  if ← inParametricAction then
+    let some st := currentState?
+      | throwError "the state is not available in the local context"
+    return ← Tactic.evalTactic (← `(tactic| exact $(mkIdent st.userName)))
   -- Elsewhere, find the concrete field from the value of the `fieldname` local
   -- declaration, or else from the `fieldname_conc` local declaration.
   -- NOTE: Keep the
