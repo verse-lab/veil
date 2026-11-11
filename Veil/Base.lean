@@ -180,6 +180,13 @@ register_option veil.deferVCGeneration : Bool := {
   `#model_check`, `#simulate`, and `#temporal_check` need neither."
 }
 
+register_option veil.parametricActions : Bool := {
+  defValue := false
+  descr := "If true, elaborate actions over an abstract monad under `NonDetT` (`act.do`), with `act` and `act.ext` its instantiations at \
+  `VeilExecM`, and prove their representation independence by parametricity rather than by simplification (see `docs/parametric-actions.md`). \
+  Actions given as transitions, and modules with child modules, are elaborated as before."
+}
+
 register_option veil.simulate.numTraces : Nat := {
   defValue := 10000
   descr := "Number of simulation traces to attempt, stopping early on a violation or cancellation. Default is 10000."

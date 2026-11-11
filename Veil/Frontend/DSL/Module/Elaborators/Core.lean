@@ -290,7 +290,12 @@ def Module.ensureStateIsDefined (mod : Module) : CommandElabM Module := do
               see `docs/DSL-Reference.md#hybrid-field-representations`. If the field stays concrete, \
               suppress this warning with `set_option veil.warnHybridFields false`. Alternatively, \
               consider `TMap` if it better fits your model."
+  if let some stx ← mod.stateAbstractCmd? then
+    elabVeilCommand stx
   generateIgnoreFn mod
+  if veil.parametricActions.get (← getOptions) && mod.supportsParametricActions then
+    for stx in ← mod.parametricStateInfrastructure do
+      elabVeilCommand stx
   let mod := { mod with _stateDefined := true }
   if mod._useLocalRPropTC then
     let stxs ← liftTermElabM mod.declareLocalTheoryPropTC
