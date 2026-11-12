@@ -17,18 +17,20 @@ fields, with `State.__veil_abstract` (`StateAbstraction.lean`), and writing a fi
 its label. For the latter, this file generates at `#gen_state` the function
 `State.__veil_setField`, which writes one field of a `State χ` through `χ_rep`.
 
-It also declares the module's two state capabilities at `VeilExecM`, `State.__veil_monadLocal`
-and `State.__veil_monadFields`: `Veil.VeilExecM.monadLocal` of `State.__veil_abstract` and
+It also declares the module's two state capabilities at `VeilExecM`, as anonymous instances scoped
+to the module's namespace: `Veil.VeilExecM.monadLocal` of `State.__veil_abstract` and
 `Veil.VeilExecM.monadFields` of `State.__veil_setField`. Instance synthesis finds them when an
 action is instantiated at `VeilExecM` (`Module.parametricInstantiationArgsStx` and
 `Module.parametricInstantiationArgsExpr`), at the concrete
-environment as at the canonical one. -/
+environment as at the canonical one.
+
+`State.__veil_abstract` and `State.__veil_setField` are put into `wpSimp`, so that the WP of an
+action instantiated at `VeilExecM` reads and writes its fields through `χ_rep`, as the WP of an
+action elaborated on the concrete path does. -/
 
 namespace Veil
 
 def stateSetFieldName : Name := stateName ++ mkVeilImplementationDetailName `setField
-def stateMonadLocalName : Name := stateName ++ mkVeilImplementationDetailName `monadLocal
-def stateMonadFieldsName : Name := stateName ++ mkVeilImplementationDetailName `monadFields
 
 /-- Whether actions of `mod` can be elaborated parametrically. A child module is a state
 component of kind `module`, whose actions would need the capabilities of every nested state;
@@ -73,6 +75,7 @@ def Module.parametricStateInfrastructure (mod : Module) : CommandElabM (Array Sy
         ($v : $(mkIdent ``CanonicalField) ($toDomain $f) ($toCodomain $f))
         ($st : $concreteState) : $concreteState :=
       $setBody)
+  let abstractAttrCmd ← `(command| attribute [$(mkIdent `wpSimp):ident] $(mkIdent stateAbstractName):ident $(mkIdent stateSetFieldName):ident)
   -- The state capabilities at `VeilExecM`. As in `Capabilities.lean`, they are stated for the
   -- monad `VeilExecM` stands for, which does not mention the mode; `χ` is found through the
   -- `IsSubStateOf` instance, whose sub-state is an `outParam`.
@@ -84,15 +87,15 @@ def Module.parametricStateInfrastructure (mod : Module) : CommandElabM (Array Sy
     ($(mkIdent ``StateT) $σ $(mkIdent ``DivM))))
   let abstractState ← `($stateIdent ($fieldAbstractDispatcher $sortIdents*))
   let localCmd ← `(command|
-    scoped instance $(mkIdent stateMonadLocalName):ident $sortBinders* $envBinder $χBinder $χRepBinder
-        $subStateBinder : $(mkIdent ``MonadLocal) $abstractState $execMonad :=
+    scoped instance $sortBinders:bracketedBinder* $envBinder $χBinder $χRepBinder $subStateBinder :
+        $(mkIdent ``MonadLocal) $abstractState $execMonad :=
       $(mkIdent ``VeilExecM.monadLocal)
         ($(mkIdent stateAbstractName) ($fieldRepresentation := $fieldRepresentation)))
   let fieldsCmd ← `(command|
-    scoped instance $(mkIdent stateMonadFieldsName):ident $sortBinders* $envBinder $χBinder $χRepBinder
-        $subStateBinder : $(mkIdent ``MonadFields) $labelT ($toDomain) ($toCodomain) $execMonad :=
+    scoped instance $sortBinders:bracketedBinder* $envBinder $χBinder $χRepBinder $subStateBinder :
+        $(mkIdent ``MonadFields) $labelT ($toDomain) ($toCodomain) $execMonad :=
       $(mkIdent ``VeilExecM.monadFields)
         ($(mkIdent stateSetFieldName) ($fieldRepresentation := $fieldRepresentation)))
-  return #[setCmd, localCmd, fieldsCmd]
+  return #[setCmd, abstractAttrCmd, localCmd, fieldsCmd]
 
 end Veil

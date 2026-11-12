@@ -1191,19 +1191,31 @@ def Module.elabProcedureBodyParametric (mod : Module) (vs : Array Expr) (pi : Pr
   catch ex =>
     throwError "Error in action {pi.name}: {← ex.toMessageData.toString}"
 
+/-- Rewrite only `requireOp` and `requireSubtypeOp`, whose mode is a constructor once the body of
+`act.do` is inlined at a mode, into the statements they are at that mode (as `requireOp_internal`
+and the like state): unfold them and reduce their `match` on the mode. -/
+private def simpRequireOps (e : Expr) : MetaM Expr :=
+  Meta.transform e (skipConstInApp := true) (pre := fun e => do
+    unless e.isAppOf ``requireOp || e.isAppOf ``requireSubtypeOp do
+      return .continue
+    let some e' ← Meta.delta? e | return .continue
+    -- `reduceMatcher?` beta-reduces the alternative it selects
+    let some e'' ← Meta.reduceRecMatcher? e' | return .continue
+    return .continue e'')
+
 /-- `act`, the internal mode of a parametric action: `act.do .internal`, still generic in the
 monad, so that the bodies of other actions call it at theirs. The body of `act.do` is inlined,
-as for the other modes. -/
+as for the other modes, and its `require`s are rewritten (`simpRequireOps`). -/
 private def elabParametricInternal (pi : ProcedureInfo) : TermElabM (Name × Expr) := do
   let doFqn ← getFullyQualifiedName (pi.nameInMode none)
   let doInternal := mkApp (← mkConstWithLevelParams doFqn) Mode.internal.expr
   let res ← (Simp.unfold #[doFqn]) doInternal   -- This includes head beta
-  return (pi.nameInMode (some .internal), res.expr)
+  return (pi.nameInMode (some .internal), ← simpRequireOps res.expr)
 
 /-- `act.ext`, the external mode of a parametric action: `act.do .external` at
 `VeilExecM .external ρ σ` (`Module.parametricInstantiationArgsExpr`), returning `Unit`, with the body of
-`act.do` inlined. It takes the parameters it always had: the module's, then the `Decidable`
-requirements, then the action's own. -/
+`act.do` inlined and its `require`s rewritten (`simpRequireOps`). It takes the parameters it
+always had: the module's, then the `Decidable` requirements, then the action's own. -/
 private def Module.elabParametricExternal (mod : Module) (pi : ProcedureInfo) :
     TermElabM (Name × Expr) := do
   let doFqn ← getFullyQualifiedName (pi.nameInMode none)
@@ -1217,7 +1229,7 @@ private def Module.elabParametricExternal (mod : Module) (pi : ProcedureInfo) :
     if e.hasMVar then
       throwError "internal error: the external mode of parametric action {pi.name} has metavariables"
     let res ← (Simp.unfold #[doFqn]) e
-    return (pi.nameInMode (some .external), res.expr)
+    return (pi.nameInMode (some .external), ← simpRequireOps res.expr)
 
 end ParametricActions
 

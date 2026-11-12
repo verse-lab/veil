@@ -131,12 +131,6 @@ relation at_phase : node → phase → Bool
 #guard_msgs (drop info) in
 #check @State.__veil_setField
 
-#guard_msgs (drop info) in
-#check @State.__veil_monadLocal
-
-#guard_msgs (drop info) in
-#check @State.__veil_monadFields
-
 end WithEnum
 
 /-! ## No sorts -/
@@ -154,12 +148,6 @@ function last : Nat → Nat
 #guard_msgs (drop info) in
 #check @State.__veil_setField
 
-#guard_msgs (drop info) in
-#check @State.__veil_monadLocal
-
-#guard_msgs (drop info) in
-#check @State.__veil_monadFields
-
 end NoSorts
 
 /-! ## No mutable state -/
@@ -175,12 +163,6 @@ immutable individual root : node
 #guard_msgs (drop info) in
 #check @State.__veil_setField
 
-#guard_msgs (drop info) in
-#check @State.__veil_monadLocal
-
-#guard_msgs (drop info) in
-#check @State.__veil_monadFields
-
 end NoMutable
 
 /-! ## A field named `none` -/
@@ -195,12 +177,6 @@ relation r (n : value) (m : value)
 
 #guard_msgs (drop info) in
 #check @State.__veil_setField
-
-#guard_msgs (drop info) in
-#check @State.__veil_monadLocal
-
-#guard_msgs (drop info) in
-#check @State.__veil_monadFields
 
 end FieldNamedNone
 
@@ -220,11 +196,5 @@ individual x : pat
 
 #guard_msgs (drop info) in
 #check @State.__veil_setField
-
-#guard_msgs (drop info) in
-#check @State.__veil_monadLocal
-
-#guard_msgs (drop info) in
-#check @State.__veil_monadFields
 
 end BinderNames
