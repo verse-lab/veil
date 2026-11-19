@@ -371,11 +371,13 @@ private def elabParametricStateWrite (mod : Module) (component : StateComponent)
   let toCodomain ← `($(fieldLabelToCodomain stateName) $sorts*)
   let patType ← `($(mkIdent ``FieldUpdatePat) ($toDomain $label))
   let valType ← `($(mkIdent ``CanonicalField) ($toDomain $label) ($toCodomain $label))
+  -- `mkCIdent`: a local of the action may be called `id` (e.g. bound by `recv (token id)`)
+  let idFn := mkCIdent ``id
   let updateTerm ← withRef ref
     `($(mkIdent ``liftM) ($(mkIdent ``MonadFields.setField) ($(mkIdent `m) := $(mkIdent parametricMonadName))
       ($(mkIdent `L) := $(structureFieldLabelType stateName)) ($(mkIdent `Dom) := $toDomain)
       ($(mkIdent `Cod) := $toCodomain) $label
-      (@$(mkIdent ``id) $patType ($pattern)) (@$(mkIdent ``id) $valType ($replacement))))
+      (@$idFn $patType ($pattern)) (@$idFn $valType ($replacement))))
   let updateElem ← `(doElem| $updateTerm:term)
   Lean.Elab.Do.elabDoExpr updateElem (← dec.ensureUnitAt ref)
 
