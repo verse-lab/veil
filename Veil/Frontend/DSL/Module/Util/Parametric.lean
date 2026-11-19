@@ -38,7 +38,12 @@ modules with child modules keep the concrete elaboration. -/
 def Module.supportsParametricActions (mod : Module) : Bool :=
   !mod.signature.any (·.kind == .module)
 
-/-- The parametric-action infrastructure of `mod`, as commands. -/
+/-- Return the commands for `mod`'s parametric-action state infrastructure.
+
+* Define `State.__veil_setField` to update a field through its representation.
+* Add `wpSimp` to `State.__veil_abstract` and `State.__veil_setField`.
+* Declare a scoped `MonadLocal` instance for `VeilExecM` using `State.__veil_abstract`.
+* Declare a scoped `MonadFields` instance for `VeilExecM` using `State.__veil_setField`. -/
 def Module.parametricStateInfrastructure (mod : Module) : CommandElabM (Array Syntax) := do
   let fields := mod.mutableComponents
   let labelT := structureFieldLabelType stateName

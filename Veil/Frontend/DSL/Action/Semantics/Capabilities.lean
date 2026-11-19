@@ -120,6 +120,8 @@ def VeilExecM.monadLocal {Sc Sa : Type} [IsSubStateOf Sc σ] (abs : Sc → Sa) :
 within `σ`. -/
 @[instance_reducible]
 def VeilExecM.monadFields {Sc L : Type} {Dom : L → List Type} {Cod : L → Type} [IsSubStateOf Sc σ]
+    -- NOTE: `Sc` is abstract here. The module generator knows the `State` structure and
+    -- its fields when it supplies `set`, so it can use `{ st with ... }` to update a field.
     (set : (f : L) → FieldUpdatePat (Dom f) → CanonicalField (Dom f) (Cod f) → Sc → Sc) :
     MonadFields L Dom Cod (ReaderT ρ (ExceptT ExId (StateT σ DivM))) where
   setField f pat v := modifyThe Sc (set f pat v)
