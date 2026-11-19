@@ -85,7 +85,7 @@ def Module.parametricStateInfrastructure (mod : Module) : CommandElabM (Array Sy
   let subStateBinder ← `(bracketedBinder| [$(mkIdent ``IsSubStateOf) $concreteState $σ])
   let execMonad ← `($(mkIdent ``ReaderT) $ρ ($(mkIdent ``ExceptT) $(mkIdent ``Int)
     ($(mkIdent ``StateT) $σ $(mkIdent ``DivM))))
-  let abstractState ← `($stateIdent ($fieldAbstractDispatcher $sortIdents*))
+  let abstractState ← mod.abstractStateStx
   let localCmd ← `(command|
     scoped instance $sortBinders:bracketedBinder* $envBinder $χBinder $χRepBinder $subStateBinder :
         $(mkIdent ``MonadLocal) $abstractState $execMonad :=

@@ -571,11 +571,13 @@ where
 /-! ## Syntax Generation -/
 
 /-- The `State` type applied to the concrete field-representation binder
-`χ`. (`State` is parameterized only by the field dispatcher, so there is no
-sort-applied form; for the abstract instantiation apply `State` to
-`FieldAbstractType <sorts>` explicitly.) -/
+`χ`. See `Module.abstractStateStx` for the abstract instantiation. -/
 def Module.stateStx [Monad m] [MonadQuotation m] [MonadExceptOf Exception m] [AddErrorMessageContext m] (mod : Module) : m Term :=
   return ← `(term| @$(mkIdent stateName) $(← mod.uninterpretedParamIdentsForTheoryOrState true)*)
+
+/-- `State (FieldAbstractType sorts)`. -/
+def Module.abstractStateStx [Monad m] [MonadQuotation m] (mod : Module) : m Term := do
+  `(term| $stateIdent ($fieldAbstractDispatcher $(← mod.uninterpretedParamIdents)*))
 
 def Module.theoryStx [Monad m] [MonadQuotation m] [MonadExceptOf Exception m] [AddErrorMessageContext m] (mod : Module) : m Term :=
   return ← `(term| @$(mkIdent theoryName) $(← mod.uninterpretedParamIdents)*)

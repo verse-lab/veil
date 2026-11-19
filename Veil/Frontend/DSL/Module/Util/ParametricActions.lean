@@ -27,10 +27,6 @@ def isParametricActionMonad (monad : Expr) : Bool :=
   let monad := monad.consumeMData
   monad.isAppOfArity ``NonDetT 1 && monad.appArg!.consumeMData.isFVar
 
-/-- `State (FieldAbstractType sorts)`. -/
-def Module.abstractStateStx [Monad m] [MonadQuotation m] (mod : Module) : m Term := do
-  `(term| $stateIdent ($fieldAbstractDispatcher $(← mod.uninterpretedParamIdents)*))
-
 /-- Whether `name`, the internal mode of a procedure, is a parametric action of `mod`. -/
 def Module.isParametricProcedure (mod : Module) (name : Name) : Bool :=
   mod._parametricProcedures.contains name
