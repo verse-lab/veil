@@ -1220,6 +1220,8 @@ private def Module.elabParametricExternal (mod : Module) (pi : ProcedureInfo) :
     TermElabM (Name × Expr) := do
   let doFqn ← getFullyQualifiedName (pi.nameInMode none)
   Term.elabBinders (← mod.parameters.mapM (·.binder)) fun ps => do
+    -- Their types may still have postponed instances, e.g. `OfNat Nat 1` in `Fin (n + 1)`
+    Term.synthesizeSyntheticMVarsNoPostponing
     let instArgs ← mod.parametricInstantiationArgsExpr .external
     let doExternal ← Meta.mkAppOptM doFqn (#[some Mode.external.expr] ++ instArgs)
     let e ← Meta.forallTelescope (← Meta.inferType doExternal) fun xs _ => do
