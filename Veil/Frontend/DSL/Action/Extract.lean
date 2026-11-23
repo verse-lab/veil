@@ -155,7 +155,9 @@ where
       let binders ← params.mapM fun (a : Parameter) => a.binder >>= bracketedBinderToFunBinder
       mkFunSyntax binders curBody
     | Sum.inr (p, t) =>
-      `(letI $(mkIdent p.name) : $p.type := $t
+      -- Instance problems in the body may unfold these values, e.g. `χ` when synthesizing the
+      -- capabilities of a parametric action (`specializeAndExtractSingle`)
+      `(letI $(mkIdent p.name) : $p.type := instantiate_mvars% $t
         $curBody)
 
 def buildingTermWithχSpecialized
@@ -245,26 +247,12 @@ variable [Monad m] [MonadQuotation m] [MonadExceptOf Exception m] [AddErrorMessa
   (κ : TSyntax `term) (useWeak intoMonadicActions : Bool)
 
 def specializeAndExtractCore
-  (actName : Name) (allParams : Array Parameter) : m Term := do
+  (actName : Name) (allArgs : Array Term) : m Term := do
   -- Fully applied such that this term should have type `VeilM ..`
-  let fullyAppliedAction ← buildFullyAppliedAction actName allParams
+  let fullyAppliedAction ← `(@$(mkIdent actName) $allArgs*)
   let actionBody ← simplifyActionAfterSpecialization fullyAppliedAction
   buildExtractBody actionBody fullyAppliedAction
 where
- buildFullyAppliedAction (actName : Name) (allParams : Array Parameter) : m Term := do
-  -- CHECK There are some issues with assigning typeclass instance arguments
-  -- using names; also, typeclass synthesis fails if we do not provide the instance
-  -- in the local context explicitly, which is weird
-  /-
-  let allNamedArgs ← allParams.mapM fun x => do
-    let arg ← x.arg
-    `(Lean.Parser.Term.namedArgument| ($(mkIdent x.name) := $arg:term))
-  let head := Lean.mkIdent actName
-  let body : Term := ⟨mkNode `Lean.Parser.Term.app #[head, mkNullNode allNamedArgs]⟩
-  pure body
-  -/
-  let allArgs ← allParams.mapM (·.arg)
-  `(@$(mkIdent actName) $allArgs*)
  simplifyActionAfterSpecialization (fullyAppliedAction : Term) : m Term := do
   let extraDsimpsForSpecialize := extraDsimpsForSpecialize.push <| Lean.mkIdent ``id
   -- `+instances`: the `Decidable` instances synthesized inside the action (e.g.
@@ -308,7 +296,13 @@ def specializeAndExtractSingle (mod : Module) (pi : ProcedureInfo) (extractedNam
   (attrs : Array (TSyntax ``Lean.Parser.Term.attrInstance) := #[])
   (toExtract : Name := pi.name) (borrowArgs : Bool := false) : CommandElabM SpecializedTerm := do
   let (baseParams, extraParams, actualParams) ← mod.declarationSplitParams pi.name (.procedure pi)
-  let extractBody ← specializeAndExtractCore extraDsimpsForSpecialize κ useWeak intoMonadicActions toExtract (baseParams ++ extraParams ++ actualParams)
+  let restArgs ← (extraParams ++ actualParams).mapM (·.arg)
+  let parametric := mod.isParametricProcedure pi.name
+  -- The internal mode of a parametric action is generic in the monad: instantiate it.
+  let allArgs ← if toExtract == pi.name && parametric
+    then pure ((← mod.parametricInstantiationArgsStx .internal) ++ restArgs)
+    else pure ((← baseParams.mapM (·.arg)) ++ restArgs)
+  let extractBody ← specializeAndExtractCore extraDsimpsForSpecialize κ useWeak intoMonadicActions toExtract allArgs
   -- `@&` on the binders of a lambda is honored by the compiler and survives
   -- specialization; see `specializeAndExtractExternalActions` for why actions borrow.
   let extractBody ← if borrowArgs then

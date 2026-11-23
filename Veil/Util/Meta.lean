@@ -838,6 +838,20 @@ elab "remove_unused_binders% " binders:bracketedBinder* "=>" val:term : term => 
     let valExpr ← instantiateMVars valExpr
     mkLambdaFVars vs valExpr (usedOnly := true)
 
+open Meta Elab Term in
+/-- `instantiate_mvars% t` elaborates `t`, synthesizes the metavariables it creates, and
+instantiates them.
+
+Use it for the value of a `let` that type class resolution may unfold. The local context keeps a
+`let` value as elaborated, so an instance argument in it stays a metavariable, even once assigned.
+Resolution unfolds the variable when it looks up instances for a goal that mentions it; if that
+stops at a reducible constant, a `match` or a recursor in a term with metavariables, it postpones
+the problem (`isDefEqStuck`, see `DiscrTree.getKeyArgs`), and every retry stops there again.
+Tactic blocks do not run into this, since they instantiate the local context first. -/
+elab "instantiate_mvars% " t:term : term <= expectedType => do
+  let e ← withSynthesize <| elabTermEnsuringType t expectedType
+  instantiateMVars e
+
 /-- Run the command elaboration action `x` with the namespaces `nss` temporarily open.
 
 The names in `nss` are **used directly as namespace names**; this function does not resolve or
