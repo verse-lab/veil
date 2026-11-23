@@ -34,13 +34,18 @@ def Module.isParametricProcedure (mod : Module) (name : Name) : Bool :=
 private def capabilityBinderTypesNum : Nat := 4
 
 /-- The capability binders of a parametric action, over its local monad
-(`Semantics/Capabilities.lean`). -/
+(`Semantics/Capabilities.lean`).
+
+NOTE: The reader is `MonadReader`, whose `ρ` is an `outParam`: the monad determines the theory, and so
+the module's parameters, which `Theory` takes all of. A call to an action infers its generic module
+parameters this way, even when none of its arguments mentions them. On the concrete path,
+`IsSubReaderOf`'s `outParam` plays this part. -/
 def Module.capabilityBinderTypes [Monad m] [MonadQuotation m] [MonadExceptOf Exception m]
     [AddErrorMessageContext m] (mod : Module) : m (Array Term) := do
   let monad := mkIdent parametricMonadName
   let sorts ← mod.uninterpretedParamIdents
   let res := #[
-      ← `(term| $(mkIdent ``MonadReaderOf) $(← mod.theoryStx) $monad),
+      ← `(term| $(mkIdent ``MonadReader) $(← mod.theoryStx) $monad),
       ← `(term| $(mkIdent ``MonadLocal) ($(← mod.abstractStateStx)) $monad),
       ← `(term| $(mkIdent ``MonadFields) $(structureFieldLabelType stateName)
           ($(fieldLabelToDomain stateName) $sorts*) ($(fieldLabelToCodomain stateName) $sorts*) $monad),

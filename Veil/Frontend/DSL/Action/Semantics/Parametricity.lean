@@ -223,6 +223,11 @@ theorem MonadReaderOf.rel_wp {Sa : Type} (abs : Sc → Sa) :
     MonadReaderOf.Rel (ρ := ρa) (WpRel hd (mode := mode) (ρ := ρ) (σ := σ) (ρa := ρa) (σa := Sa) abs) :=
   MonadReaderOf.Rel.mk _ fun _ _ _ => rfl
 
+/-- Reading the theory through `MonadReader`, the reader capability of parametric actions. -/
+theorem MonadReader.rel_wp {Sa : Type} (abs : Sc → Sa) :
+    MonadReader.Rel (ρ := ρa) (WpRel hd (mode := mode) (ρ := ρ) (σ := σ) (ρa := ρa) (σa := Sa) abs) :=
+  MonadReader.Rel.mk _ fun _ _ _ => rfl
+
 /-- Assertions are the same in both environments. -/
 theorem MonadAssert.rel_wp {σa : Type} (abs : Sc → σa) :
     MonadAssert.Rel (WpRel hd (mode := mode) (ρ := ρ) (σ := σ) (ρa := ρa) abs) :=

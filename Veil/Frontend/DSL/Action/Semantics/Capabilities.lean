@@ -12,7 +12,8 @@ An action is elaborated once, as a program `act.do` of type `NonDetT m α` for a
 `m`. Its choices are those of `NonDetT` itself, and
 everything else it does goes through the following capabilities of `m`:
 
-- reading the background theory, `MonadReaderOf Theory m`;
+- reading the background theory, `MonadReader Theory m`; its `outParam` lets a call infer the
+  module's parameters from `m`;
 - reading the module's mutable state in canonical form, `MonadLocal`;
 - writing one mutable field, with an update pattern and a value in canonical form, `MonadFields`;
 - failing an assertion, `MonadAssert`.
@@ -158,6 +159,12 @@ theorem VeilM.wp_getLocal {Sc Sa : Type} [IsSubStateOf Sc σ] (abs : Sc → Sa)
     wp (liftM (@MonadLocal.getLocal Sa _ (VeilExecM.monadLocal (ρ := ρ) (σ := σ) abs)) : VeilM m ρ σ Sa)
       post r s = post (abs (getFrom s)) r s := by
   rfl
+
+/-- Reading the theory in a parametric action: at its monad, then lifted (`elabTheoryOpen`). -/
+@[wpSimp ↓]
+theorem VeilM.wp_liftRead {ρₛ : Type} {_ : IsSubReaderOf ρₛ ρ} (post : RProp ρₛ ρ σ) (r : ρ) (s : σ) :
+    wp (liftM (MonadReader.read : VeilExecM m ρ σ ρₛ) : VeilM m ρ σ ρₛ) post r s =
+      post (readFrom r) r s := by rfl
 
 @[wpSimp ↓]
 theorem VeilM.wp_setField {Sc L : Type} {Dom : L → List Type} {Cod : L → Type} [IsSubStateOf Sc σ]

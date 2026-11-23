@@ -53,10 +53,10 @@ theorem State.abstract_setField {node : Type} [DecidableEq node] {χ : State.Lab
 /-! An action, written generically by hand. -/
 
 def act.do (mode : Mode) {node : Type} [DecidableEq node] [Inhabited node] {m : Type → Type}
-    [MonadReaderOf (Theory node) m] [MonadLocal (State (FieldAbstractType node)) m]
+    [MonadReader (Theory node) m] [MonadLocal (State (FieldAbstractType node)) m]
     [MonadFields State.Label (State.Label.toDomain node) (State.Label.toCodomain node) m] [MonadAssert m]
     (n k : node) : NonDetT m Unit := do
-  let th ← (read : NonDetT m (Theory node))
+  let th ← liftM (MonadReader.read (m := m))
   let st ← liftM (MonadLocal.getLocal (m := m) (Sa := State (FieldAbstractType node)))
   requireOp mode (st.r n k = true) 1
   let st ← liftM (MonadLocal.getLocal (m := m) (Sa := State (FieldAbstractType node)))
@@ -103,7 +103,7 @@ example {node : Type} [DecidableEq node] [Inhabited node] {ρ σ : Type} {χ : S
         post (readFrom r) (State.abstract (getFrom s)) := by
   apply NonDetT.Rel.wp_eq hd
   exact @act.do.parametric .external node _ _ _ _ (WpRel hd (State.abstract (χ_rep := χ_rep)))
-    _ _ (MonadReaderOf.rel_wp hd _)
+    _ _ (MonadReader.rel_wp hd _)
     (VeilExecM.monadLocal (State.abstract (χ_rep := χ_rep)))
     (VeilExecM.monadLocal (State.abstract (χ_rep := instAbstractFieldRepresentation node)))
     (MonadLocal.rel_wp hd _ _ State.abstract_abstract)

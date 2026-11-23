@@ -348,7 +348,12 @@ def elabTheoryOpen : DoElab := fun stx dec => do
   `elabAssertionStatement` in `DoElab/Statements.lean`). -/
   let dec ← dec.ensureUnitAt stx
   let shadowed ← userLocalNames
-  bindInternalResult stx `theory (mkIdent ``read) fun theoryName =>
+  /- A parametric action reads the theory at its monad `m` and lifts it, as it reads the state:
+  its capability `MonadReader` has no instance lifting it to `NonDetT m`. -/
+  let read ← if ← inParametricAction
+    then `(term| $(mkIdent ``liftM) ($(mkIdent ``MonadReader.read) ($(mkIdent `m) := $(mkIdent parametricMonadName))))
+    else `(term| $(mkIdent ``read))
+  bindInternalResult stx `theory read fun theoryName =>
     bindTheoryFields shadowed theoryName ctx.mod.immutableComponents
       dec.continueWithUnit
 
