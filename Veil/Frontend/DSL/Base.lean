@@ -31,6 +31,10 @@ public import Veil.Frontend.DSL.State.Repr
 public meta import Veil.Core.Tools.ModelChecker.Symbolic.TraceLang
 public meta import Veil.Core.Tools.Verifier.TheoremDischarger
 
+-- Parametric actions (`veil.parametricActions`), and the capability instances `#gen_state`
+-- declares for them, refer to the capabilities in definitions, not only in metaprograms.
+public import Veil.Frontend.DSL.Action.Semantics.Capabilities
+
 public meta section
 
 
