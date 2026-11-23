@@ -496,12 +496,14 @@ def ConstrainedExtractResult.assume_VeilM {m} (p : Prop) [decp : Decidable p] :
   ConstrainedExtractResult κ (VeilExecM m ρ σ) (VeilMultiExecM κ ExId ρ σ)
   (findOfCandidates _) (@VeilM.assume (VeilExecM m ρ σ) p decp) := ConstrainedExtractResult.assume _ _ _ _ p (decp := decp)
 
-def ConstrainedExtractResult.require_VeilM {m ex} (p : Prop) [decp : Decidable p] :
-  ConstrainedExtractResult κ (VeilExecM m ρ σ) (VeilMultiExecM κ ExId ρ σ)
+-- The mode `m` of `require` selects `assert` or `assume`.
+-- The source monad `VeilExecM m' ρ σ` has a phantom mode index, so `m'` can differ from `m`.
+def ConstrainedExtractResult.require_VeilM {m m' : Mode} {ex} (p : Prop) [decp : Decidable p] :
+  ConstrainedExtractResult κ (VeilExecM m' ρ σ) (VeilMultiExecM κ ExId ρ σ)
   (findOfCandidates _) (@VeilM.require m ρ σ p decp ex) :=
   match m with
-  | .external => ConstrainedExtractResult.assume_VeilM p (decp := decp)
-  | .internal => ConstrainedExtractResult.liftM _ _ _ _ (@VeilExecM.assert m ρ σ p decp ex)
+  | .external => ConstrainedExtractResult.assume_VeilM (m := m') p (decp := decp)
+  | .internal => ConstrainedExtractResult.liftM _ _ _ _ (@VeilExecM.assert m' ρ σ p decp ex)
 
 def ConstrainedExtractResult.pickSubtype_VeilM (p : τ → Prop) [∀ x, Decidable (p x)]
     {name : Option String} [instec : ExtCandidates Candidates κ p] [NamedRep κ] :
@@ -514,12 +516,13 @@ def ConstrainedExtractResult.assumeSubtype_VeilM {m} (p : Prop) [decp : Decidabl
   (findOfCandidates _) (@VeilM.assumeSubtype (VeilExecM m ρ σ) p decp) :=
   ConstrainedExtractResult.assumeSubtype _ _ _ _ p (decp := decp)
 
-def ConstrainedExtractResult.requireSubtype_VeilM {m ex} (p : Prop) [decp : Decidable p] :
-  ConstrainedExtractResult κ (VeilExecM m ρ σ) (VeilMultiExecM κ ExId ρ σ)
+/-- As `require_VeilM`: the mode of the `require` and the index of the monad are independent. -/
+def ConstrainedExtractResult.requireSubtype_VeilM {m m' : Mode} {ex} (p : Prop) [decp : Decidable p] :
+  ConstrainedExtractResult κ (VeilExecM m' ρ σ) (VeilMultiExecM κ ExId ρ σ)
   (findOfCandidates _) (@VeilM.requireSubtype m ρ σ p decp ex) :=
   match m with
-  | .external => ConstrainedExtractResult.assumeSubtype_VeilM p (decp := decp)
-  | .internal => ConstrainedExtractResult.liftM _ _ _ _ (@VeilExecM.assertSubtype m ρ σ p decp ex)
+  | .external => ConstrainedExtractResult.assumeSubtype_VeilM (m := m') p (decp := decp)
+  | .internal => ConstrainedExtractResult.liftM _ _ _ _ (@VeilExecM.assertSubtype m' ρ σ p decp ex)
 
 end
 

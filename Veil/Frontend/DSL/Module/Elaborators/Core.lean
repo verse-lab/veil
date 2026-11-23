@@ -599,7 +599,10 @@ def mkVeilExecActionResultTerm [Monad m] [MonadQuotation m]
   let theoryTy ← `(@$theoryIdent $instSortArgs*)
   let fieldConcrete ← `($fieldConcreteDispatcher $instSortArgs*)
   let stateTy ← `(@$stateIdent $fieldConcrete)
-  let actionTy ← `($(mkIdent ``VeilM) _ $theoryTy $stateTy _)
+  /- Every term runs at `.internal`, whatever its own mode. The mode index of `VeilExecM` plays no
+  part in extraction (`ConstrainedExtractResult.require_VeilM`), and the internal mode of a
+  parametric action, generic in its monad, could not determine it anyway. -/
+  let actionTy ← `($(mkIdent ``VeilM) $(← Mode.internal.stx) $theoryTy $stateTy _)
   let execTy ← `($(mkIdent ``VeilMultiExecM) $(mkIdent ``Veil.Choice) $(mkIdent ``Int) $theoryTy $stateTy _)
   `(term|
     let $inst : $instantiationType := __veil_instantiation% $instTerm
