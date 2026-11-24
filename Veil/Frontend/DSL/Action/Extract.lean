@@ -219,6 +219,76 @@ macro (name := dsimpFieldReadsStx) "veil_dsimp_field_reads% " t:term : term =>
   `(veil_dsimp% -$(mkIdent `zeta) +$(mkIdent `instances)
     [$(mkIdent ``Preprocessing.simpFieldRepresentationGet)] $t)
 
+/-- Given the full name of `State.__veil_abstract`, recognize a read
+`State.X (State.__veil_abstract … s) a₁ … aₙ`, with the projection either a projection function
+or an `Expr.proj`. Return the constructor argument for `X` that unfolding the abstraction gives,
+`FieldRepresentation.get … (State.X s)`, and the arguments `a₁ … aₙ` the projection is applied to,
+which the caller applies to the specialized read. -/
+def abstractRead? (abstractName : Name) (e : Expr) : MetaM (Option (Expr × Array Expr)) := do
+  let some proj ← (if e.getAppFn'.isProj then pure (some e)
+    else reduceProjOf? e (· == abstractName.getPrefix))   -- `abstractName.getPrefix` is `State`
+    | return none
+  -- Get `.X` (as `i`) and `State.__veil_abstract … s` from the projection.
+  let .proj _ i st := proj.getAppFn' | return none
+  -- Check that the call is indeed to `State.__veil_abstract`.
+  unless st.isAppOf' abstractName do return none
+  -- Unfold that call to expose the `State.mk` containing the reads of all fields.
+  let some unfolded ← unfoldDefinition? st | return none
+  -- Take the `State.mk` argument for field `i`.
+  let some field ← projectCore? unfolded.headBeta i | return none
+  return some (field, proj.getAppArgs)
+
+def specializeAbstractReads (abstractName : Name) (simps : Array Name) (e : Expr) : MetaM Expr := do
+  let cache ← IO.mkRef ({} : Std.HashMap ExprStructEq Expr)
+  -- Instance arguments and proofs are not visited, as `dsimp` does not visit them without
+  -- `+instances`: the reads replaced are those the `dsimp` after this would specialize.
+  let (result, _) ← transformWithCache e {} (skipInstances := true) (pre := fun e => do
+    if (← isProof e) then return .done e
+    let some (field, remainingArgs) ← abstractRead? abstractName e | return .continue
+    let_expr FieldRepresentation.get _ _ _ _ fieldValue := field | return .continue
+    let getter := field.appFn!    -- must be an `app` due to the line above
+    let key : ExprStructEq := { val := getter }
+    let spec ← match (← cache.get)[key]? with
+      | some spec => pure spec
+      | none => do
+        let spec ← withLocalDeclD `d (← inferType fieldValue) fun d => do
+          let r ← Veil.Simp.dsimp simps { zeta := false, failIfUnchanged := false } (mkApp getter d)
+          mkLambdaFVars #[d] r.expr
+        cache.modify (·.insert key spec)
+        pure spec
+    let read := spec.beta #[fieldValue]
+    if remainingArgs.isEmpty then return .done read
+    return .continue (some (mkAppN read remainingArgs)))
+  return result
+
+/-- `veil_specialize_abstract_reads% [simps] t` uses the `dsimp` rules in
+`simps` to simplify projections of the form `State.X (State.__veil_abstract … s)` in `t`.
+
+Such a projection reduces to `FieldRepresentation.get … (State.X s)`.
+Specializing the read means simplifying `get` using the representation
+instance for `X`. For example, if the instance defines `get` as `id`,
+the read simplifies to `State.X s`.
+
+If `dsimp` unfolds `State.__veil_abstract … s` at a read, it can
+specialize *every* field in the resulting `State.mk` before the projection
+selects `X`. Across different reads, this can specialize the same field
+repeatedly, even at sites that read another field.
+
+To avoid this work, `veil_specialize_abstract_reads%` recognizes the
+projection first. It unfolds `State.__veil_abstract … s` to pick out
+`FieldRepresentation.get … (State.X s)` from the constructor, then
+specializes only that read. -/
+syntax (name := specializeAbstractReadsStx) "veil_specialize_abstract_reads% " "[" ident,* "] " term : term
+
+@[term_elab specializeAbstractReadsStx] def elabSpecializeAbstractReads : TermElab := fun stx expectedType? => do
+  match stx with
+  | `(veil_specialize_abstract_reads% [ $[$idts:ident],* ] $t) =>
+    let e ← withSynthesize (postpone := .partial) do elabTerm t expectedType?
+    synthesizeSyntheticMVars
+    let abstractName ← resolveGlobalConstNoOverloadCore stateAbstractName
+    specializeAbstractReads abstractName (idts.map (·.getId)) (← instantiateMVars e)
+  | _ => throwUnsupportedSyntax
+
 open Tactic in
 /--
 Run Loom's extraction tactic, but turn leftover generated proof goals into a
@@ -247,7 +317,7 @@ variable [Monad m] [MonadQuotation m] [MonadExceptOf Exception m] [AddErrorMessa
   (injectedBinders : Array (TSyntax `Lean.Parser.Term.bracketedBinder)) (extraDsimpsForSpecialize : TSyntaxArray `ident)
   (κ : TSyntax `term) (useWeak intoMonadicActions : Bool)
 
--- `extraExtractSimps` are added to the simplification after extraction.
+-- `extraExtractSimps` run after extraction, in a second simplification of the final term.
 def specializeAndExtractCore
   (actName : Name) (allArgs : Array Term) (extraExtractSimps : Array Ident := #[]) : m Term := do
   -- Fully applied such that this term should have type `VeilM ..`
@@ -280,7 +350,6 @@ where
       -- NOTE: The following are added to work around a bug (?) fixed in Lean v4.27.0-rc1
       ``id, ``inferInstance, ``«inferInstanceAs», instFieldRepresentationName].map Lean.mkIdent
   let extractSimps := if intoMonadicActions then extractSimps.push extractor else extractSimps
-  let extractSimps := extractSimps ++ extraExtractSimps
   -- Give the computational `by` block a type before running its tactics. Public
   -- definitions in the module system postpone tactics whose goal still has metavariables.
   let extractedBody ← if intoMonadicActions then
@@ -292,8 +361,19 @@ where
     else `(show $targetType ($bodyBeforeSimp) from by
       veil_dsimp_decidable_instances_before_extraction
       exact (show $targetType ($body) by veil_extract_list_tactic))
-  `((veil_dsimp% -$(mkIdent `zeta) -$(mkIdent `failIfUnchanged) [$[$extractSimps:ident],*]
+  let extracted ← `((veil_dsimp% -$(mkIdent `zeta) -$(mkIdent `failIfUnchanged) [$[$extractSimps:ident],*]
     ($extractedBody)))
+  if extraExtractSimps.isEmpty then return extracted
+  -- The field-level simplification is a separate pass over the final term. Within the first one,
+  -- it would run again each time that pass enters a statement anew while it takes the extraction
+  -- result apart (each time with fresh variables, so its cache misses), specializing the same read
+  -- or write once per entry. In this pass, `veil_specialize_abstract_reads%` first puts the reads
+  -- in place, specializing each field's read once. The `dsimp` then specializes each write: its
+  -- specialization depends on the update pattern, so writes have nothing to share. It also unfolds
+  -- the abstraction where it is used whole. `id`: the `get` of an individual field is `id`.
+  let extraExtractSimps := extraExtractSimps.push (Lean.mkIdent ``id)
+  `((veil_dsimp% -$(mkIdent `zeta) -$(mkIdent `failIfUnchanged) [$[$extraExtractSimps:ident],*]
+    (veil_specialize_abstract_reads% [$[$extraExtractSimps:ident],*] ($extracted))))
 
 def specializeAndExtractSingle (mod : Module) (pi : ProcedureInfo) (extractedName : Name := toExtractedName pi.name)
   (attrs : Array (TSyntax ``Lean.Parser.Term.attrInstance) := #[])
