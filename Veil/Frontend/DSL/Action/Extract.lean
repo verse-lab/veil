@@ -4,6 +4,7 @@ public meta import Veil.Frontend.DSL.Module.Util
 public meta import Veil.Frontend.DSL.Module.Names
 public import Veil.Core.Tools.ModelChecker.ExecutionOutcome
 public import Veil.Frontend.DSL.Action.Semantics.WP
+public import Veil.Frontend.DSL.Action.Semantics.Capabilities
 
 public import Veil.Frontend.DSL.State.Types
 
@@ -246,12 +247,13 @@ variable [Monad m] [MonadQuotation m] [MonadExceptOf Exception m] [AddErrorMessa
   (injectedBinders : Array (TSyntax `Lean.Parser.Term.bracketedBinder)) (extraDsimpsForSpecialize : TSyntaxArray `ident)
   (κ : TSyntax `term) (useWeak intoMonadicActions : Bool)
 
+-- `extraExtractSimps` are added to the simplification after extraction.
 def specializeAndExtractCore
-  (actName : Name) (allArgs : Array Term) : m Term := do
+  (actName : Name) (allArgs : Array Term) (extraExtractSimps : Array Ident := #[]) : m Term := do
   -- Fully applied such that this term should have type `VeilM ..`
   let fullyAppliedAction ← `(@$(mkIdent actName) $allArgs*)
   let actionBody ← simplifyActionAfterSpecialization fullyAppliedAction
-  buildExtractBody actionBody fullyAppliedAction
+  buildExtractBody actionBody fullyAppliedAction extraExtractSimps
 where
  simplifyActionAfterSpecialization (fullyAppliedAction : Term) : m Term := do
   let extraDsimpsForSpecialize := extraDsimpsForSpecialize.push <| Lean.mkIdent ``id
@@ -263,7 +265,7 @@ where
     $(mkIdent `Veil.VeilM.returnUnit),
     $[$extraDsimpsForSpecialize:ident],*]
     (delta% $fullyAppliedAction))
- buildExtractBody (body bodyBeforeSimp : Term) : m Term := do
+ buildExtractBody (body bodyBeforeSimp : Term) (extraExtractSimps : Array Ident) : m Term := do
   let multiExecMonadType ← `(term| $(mkIdent ``VeilMultiExecM) ($κ) ExId $environmentTheory $environmentState)
   let extractor := mkIdent <| (if useWeak then ``MultiExtractor.NonDetT.extractPartialList else ``MultiExtractor.NonDetT.extractList)
   -- HACK: when not `intoMonadicActions`, `targetType` is actually partial
@@ -278,6 +280,7 @@ where
       -- NOTE: The following are added to work around a bug (?) fixed in Lean v4.27.0-rc1
       ``id, ``inferInstance, ``«inferInstanceAs», instFieldRepresentationName].map Lean.mkIdent
   let extractSimps := if intoMonadicActions then extractSimps.push extractor else extractSimps
+  let extractSimps := extractSimps ++ extraExtractSimps
   -- Give the computational `by` block a type before running its tactics. Public
   -- definitions in the module system postpone tactics whose goal still has metavariables.
   let extractedBody ← if intoMonadicActions then
@@ -302,7 +305,17 @@ def specializeAndExtractSingle (mod : Module) (pi : ProcedureInfo) (extractedNam
   let allArgs ← if toExtract == pi.name && parametric
     then pure ((← mod.parametricInstantiationArgsStx .internal) ++ restArgs)
     else pure ((← baseParams.mapM (·.arg)) ++ restArgs)
-  let extractBody ← specializeAndExtractCore extraDsimpsForSpecialize κ useWeak intoMonadicActions toExtract allArgs
+  -- A parametric action reads and writes the state through its capabilities, so its field reads and
+  -- writes only appear after extraction: `VeilMultiExecM.go_getLocal_bind` and `setField_eq_modifyGet`
+  -- turn them into the module's abstraction and field update, which are unfolded here. The abstraction
+  -- is a plain constructor, so the projections the continuation of a read makes of it reduce to the
+  -- reads of those fields (`StateAbstraction.lean`). Each read and write is then specialized to its
+  -- representation, which the concrete path does before extraction (`simplifyActionAfterSpecialization`).
+  let extraExtractSimps := if parametric then
+      #[mkIdent stateAbstractName, mkIdent stateSetFieldName,
+        mkIdent ``Preprocessing.simpFieldRepresentationGet, mkIdent ``Preprocessing.simpFieldRepresentationSetSingle]
+    else #[]
+  let extractBody ← specializeAndExtractCore extraDsimpsForSpecialize κ useWeak intoMonadicActions toExtract allArgs extraExtractSimps
   -- `@&` on the binders of a lambda is honored by the compiler and survives
   -- specialization; see `specializeAndExtractExternalActions` for why actions borrow.
   let extractBody ← if borrowArgs then
@@ -602,6 +615,16 @@ def modifyGetThen [IsSubStateOf τ σ] (f : τ → β × τ)
         (MonadState.modifyGet f : VeilExecM mode ρ σ β) >>= k)
       = modifyGetThen f k := rfl
 
+/-- `go getLocal >>= k` for the canonical state a parametric action reads
+(`VeilExecM.monadLocal`): the continuation receives the abstraction of the current sub-state.
+Extraction then unfolds the abstraction, a plain constructor, so that the fields the continuation
+projects become reads through their representations, as on the concrete path. -/
+@[multiExtractSimp] theorem go_getLocal_bind {Sa : Type} [IsSubStateOf τ σ] (abs : τ → Sa)
+    (k : Sa → VeilMultiExecM κ ExId ρ σ α) :
+    (MonadFlatMapGo.go (m := VeilExecM mode ρ σ) (n := VeilMultiExecM κ ExId ρ σ)
+        (@MonadLocal.getLocal Sa _ (VeilExecM.monadLocal abs)) >>= k)
+      = getThen fun s => k (abs s) := rfl
+
 /-- A state read whose result is unused (the frontend reopens the state after every statement)
 is no read at all. The pattern `fun _ => k` only unifies with a continuation that does not
 depend on its binder. -/
@@ -628,6 +651,31 @@ switch tested at run time, `[(if sw.enabled then [w] else [], DivM.res (Except.o
       = fun _ s => [([w], DivM.res (Except.ok x, s))] := rfl
 
 end VeilMultiExecM
+
+/-! The other statements of a parametric action at `VeilExecM` (`Semantics/Capabilities.lean`), as
+the concrete path makes them: a field write is a `modifyGet` of the module's sub-state, which
+`VeilMultiExecM.go_modifyGet_bind` then applies directly, and an assertion is `VeilExecM.assert`. -/
+
+section ParametricStatements
+
+variable {ρ σ τ L : Type} {mode : Mode} {Dom : L → List Type} {Cod : L → Type}
+
+@[multiExtractSimp] theorem setField_eq_modifyGet [IsSubStateOf τ σ]
+    (set : (f : L) → FieldUpdatePat (Dom f) → CanonicalField (Dom f) (Cod f) → τ → τ)
+    (f : L) (pat : FieldUpdatePat (Dom f)) (v : CanonicalField (Dom f) (Cod f)) :
+    @MonadFields.setField L Dom Cod (VeilExecM mode ρ σ) (VeilExecM.monadFields set) f pat v
+      = MonadState.modifyGet fun s => (PUnit.unit, set f pat v s) := rfl
+
+@[multiExtractSimp] theorem assert_eq (p : Prop) [Decidable p] (ex : ExId) :
+    @MonadAssert.assert (VeilExecM mode ρ σ) instMonadAssertVeilExecM p _ ex = VeilExecM.assert p ex :=
+  rfl
+
+@[multiExtractSimp] theorem assertSubtype_eq (p : Prop) [Decidable p] (ex : ExId) :
+    @MonadAssert.assertSubtype (VeilExecM mode ρ σ) instMonadAssertVeilExecM p _ ex =
+      VeilExecM.assertSubtype p ex :=
+  rfl
+
+end ParametricStatements
 
 end PreSimplifiedContinuationFacingPrimitives
 
