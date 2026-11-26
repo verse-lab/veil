@@ -4,7 +4,7 @@ public import Veil
 
 
 open Lean Elab Tactic Meta in
-elab "log_lctx_size" : tactic => do
+elab "check_lctx_size " locals:num : tactic => do
   let lctx ← getLCtx
   -- Lean 4.32 introduces inaccessible implementation-detail locals named `__r`
   -- while elaborating generated state accessors. Veil's extensible-do port also
@@ -15,7 +15,13 @@ elab "log_lctx_size" : tactic => do
     decl.kind != .implDetail &&
       decl.userName.getRoot != `__r &&
       !Veil.isVeilImplementationDetailName decl.userName
-  logInfo m!"local declarations: {declarations.size}"
+  -- Both bodies bind the sort and its instances. The legacy body also binds
+  -- seven parameters for the ambient theory, state, and field representation.
+  let moduleLocals := if Veil.veil.parametricActions.get (← getOptions) then 3 else 10
+  let expected := moduleLocals + locals.getNat
+  unless declarations.size == expected do
+    let names := declarations.map fun id => (lctx.get! id).userName
+    throwError "expected {expected} local declarations, got {declarations.size}: {names}"
 
 /-!
 # Regression: per-statement state views do not leak into user scope
@@ -35,27 +41,19 @@ relation r3 : t → t → Bool
 
 #gen_state
 
-/-- info: local declarations: 10
----
-info: local declarations: 11
----
-info: local declarations: 12
----
-info: local declarations: 13
--/
-#guard_msgs(info, drop warning) in
+#guard_msgs in
 action pure_local_lets {
   let z1 : Nat := (by
-    log_lctx_size
+    check_lctx_size 0
     exact 0)
   let mut z2 : Nat := (by
-    log_lctx_size
+    check_lctx_size 1
     exact 0)
   let z3 : Nat := (by
-    log_lctx_size
+    check_lctx_size 2
     exact 0)
   let mut z4 : Nat := (by
-    log_lctx_size
+    check_lctx_size 3
     exact 0)
   require z1 + z2 > z3 + z4
 }

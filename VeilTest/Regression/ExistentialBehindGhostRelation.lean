@@ -65,64 +65,15 @@ invariant [ic3po_global3] sig V1 D1 V2 D2 S1 → sig_auth S1
 
 #gen_spec
 
-#guard_msgs(drop warning) in
-theorem pay_paid_imp_proposed_tr (ρ : Type) (σ : Type) (validator : Type) [validator_dec_eq : DecidableEq.{1} validator]
-    [validator_inhabited : Inhabited.{1} validator] (destination : Type)
-    [destination_dec_eq : DecidableEq.{1} destination] [destination_inhabited : Inhabited.{1} destination]
-    (value : Type) [value_dec_eq : DecidableEq.{1} value] [value_inhabited : Inhabited.{1} value] (deadline : Type)
-    [deadline_dec_eq : DecidableEq.{1} deadline] [deadline_inhabited : Inhabited.{1} deadline] (signature : Type)
-    [signature_dec_eq : DecidableEq.{1} signature] [signature_inhabited : Inhabited.{1} signature] (quorum : Type)
-    [quorum_dec_eq : DecidableEq.{1} quorum] [quorum_inhabited : Inhabited.{1} quorum] (χ : State.Label → Type)
-    [χ_rep :
-      ∀ __veil_f,
-        Veil.FieldRepresentation (State.Label.toDomain validator destination value deadline signature quorum __veil_f)
-          (State.Label.toCodomain validator destination value deadline signature quorum __veil_f) (χ __veil_f)]
-    [χ_rep_lawful :
-      ∀ __veil_f,
-        Veil.LawfulFieldRepresentation
-          (State.Label.toDomain validator destination value deadline signature quorum __veil_f)
-          (State.Label.toCodomain validator destination value deadline signature quorum __veil_f) (χ __veil_f)
-          (χ_rep __veil_f)]
-    [σ_sub : IsSubStateOf (@State χ) σ]
-    [ρ_sub : IsSubReaderOf (@Theory validator destination value deadline signature quorum) ρ]
-    [pay_dec_0 :
-      (n : validator) →
-        (k : destination) →
-          (v : value) →
-            (d : deadline) →
-              (__do_lift_1 : Theory validator destination value deadline signature quorum) →
-                (__do_lift : State χ) →
-                  Decidable
-                    (∃ (q : quorum),
-                      ∀ (S : signature),
-                        @Eq.{1} Bool
-                            (@Theory.member validator destination value deadline signature quorum __do_lift_1 S q)
-                            true →
-                          @Eq.{1} Bool
-                            (@Veil.FieldRepresentation.get
-                              (State.Label.toDomain validator destination value deadline signature quorum
-                                State.Label.sig)
-                              (State.Label.toCodomain validator destination value deadline signature quorum
-                                State.Label.sig)
-                              (χ State.Label.sig) (χ_rep State.Label.sig) __do_lift.3 n k v d S)
-                            true)] :
-    ∀ (n : validator) (k : destination) (v : value) (d : deadline),
-      Veil.Transition.meetsSpecificationIfSuccessfulAssuming
-        (@pay.ext.tr ρ σ validator validator_dec_eq validator_inhabited destination destination_dec_eq
-          destination_inhabited value value_dec_eq value_inhabited deadline deadline_dec_eq deadline_inhabited signature
-          signature_dec_eq signature_inhabited quorum quorum_dec_eq quorum_inhabited χ χ_rep χ_rep_lawful σ_sub ρ_sub
-          pay_dec_0 n k v d)
-        (@Assumptions ρ validator validator_dec_eq validator_inhabited destination destination_dec_eq
-          destination_inhabited value value_dec_eq value_inhabited deadline deadline_dec_eq deadline_inhabited signature
-          signature_dec_eq signature_inhabited quorum quorum_dec_eq quorum_inhabited ρ_sub)
-        (@Invariants ρ σ validator validator_dec_eq validator_inhabited destination destination_dec_eq
-          destination_inhabited value value_dec_eq value_inhabited deadline deadline_dec_eq deadline_inhabited signature
-          signature_dec_eq signature_inhabited quorum quorum_dec_eq quorum_inhabited χ χ_rep χ_rep_lawful σ_sub ρ_sub)
-        (@paid_imp_proposed ρ σ validator validator_dec_eq validator_inhabited destination destination_dec_eq
-          destination_inhabited value value_dec_eq value_inhabited deadline deadline_dec_eq deadline_inhabited signature
-          signature_dec_eq signature_inhabited quorum quorum_dec_eq quorum_inhabited χ χ_rep χ_rep_lawful σ_sub
-          ρ_sub) :=
-  by
-  veil_solve_tr
+#guard_msgs in
+prove_veil_invariant_goal pay paid_imp_proposed using tr by
+  -- Unveil expands the ghost relation. Put the existential behind a definition
+  -- again so that `veil_destruct` has to reduce its type.
+  let hasQuorum := ∃ q : quorum, ∀ s, th.member s q = true → st.sig n k v d s = true
+  have hchosen : hasQuorum := htr.2.2.1
+  veil_destruct only [Exists]
+  -- The proof does not need the existential, so check that it was destructed.
+  guard_hyp q : quorum
+  grind
 
 end MultiSigMajority

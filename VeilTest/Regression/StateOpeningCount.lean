@@ -5,18 +5,14 @@ public import Veil
 /-!
 # Regression: one state opening per program point
 
-Every statement of a Veil action opens the current state once
-(`__veil_state✝ ← get`, see `openStateAround`), and the right-hand side of an
-arrow assignment, the pick of a havoc, and the pick of `let x :| p` are all
-elaborated *under* that opening instead of opening the state again. An
-opening is exactly one `get` in the elaborated `.do` term, so this test pins
-the number of `get`s per statement kind. A count that grows means a handler
-started opening the state twice for the same program point; every opening
-binds views of the state's fields, so this also multiplies elaboration cost.
+Every statement of a Veil action opens the current state once (see
+`openStateAround`), through `get` on the legacy path or
+`MonadLocal.getLocal` on the parametric path.
+The right-hand side of an arrow assignment, the pick of a havoc, and the
+pick of `let x :| p` elaborate under that opening. Counting both operations
+in `.do` detects extra openings, each of which binds fresh field views.
 
-The last section pins the number of `let`s an opening leaves behind, which
-shows that each opened field is bound once and that writes read the state
-directly.
+The last section pins the number of `let`s retained for field reads and writes.
 -/
 
 set_option linter.unusedVariables false
@@ -24,12 +20,13 @@ set_option linter.unusedVariables false
 open Lean in
 meta partial def countGets (e : Expr) : Nat := Id.run do
   let here := match e with
-    | .const c _ => if [``MonadStateOf.get, ``MonadState.get, ``getThe].contains c then 1 else 0
+    | .const c _ =>
+      if [``MonadStateOf.get, ``MonadState.get, ``getThe, ``Veil.MonadLocal.getLocal].contains c then 1 else 0
     | _ => 0
   e.foldlM (init := here) fun n child => pure (n + countGets child)
 
 open Lean Elab Command in
-/-- `#count_gets act.do` reports the number of `get`s in the value of `act.do`. -/
+/-- `#count_gets act.do` reports the number of state openings in the value of `act.do`. -/
 elab "#count_gets " id:ident : command => liftTermElabM do
   let n ← resolveGlobalConstNoOverload id
   let ci ← getConstInfoDefn n
@@ -41,11 +38,15 @@ meta partial def countLets (e : Expr) : Nat := Id.run do
   e.foldlM (init := here) fun n child => pure (n + countLets child)
 
 open Lean Elab Command in
-/-- `#count_lets act.do` reports the number of `let`s in the value of `act.do`. -/
-elab "#count_lets " id:ident : command => liftTermElabM do
+/-- Check the number of `let`s retained by the legacy and parametric elaborators. -/
+elab "#check_lets " id:ident " legacy " legacy:num " parametric " parametric:num : command => liftTermElabM do
   let n ← resolveGlobalConstNoOverload id
   let ci ← getConstInfoDefn n
-  logInfo m!"{id.getId}: {countLets ci.value}"
+  let expected := if Veil.veil.parametricActions.get (← getOptions)
+    then parametric.getNat else legacy.getNat
+  let actual := countLets ci.value
+  unless actual == expected do
+    throwErrorAt id "expected {expected} lets, got {actual}"
 
 veil module StateOpeningCount
 
@@ -208,23 +209,18 @@ procedure pattern_pick {
 
 /-! ## One `let` per opened field
 
-An opening binds the state once (`__veil_state ← get`) and each opened field
-once, as `let X := (χ_rep _).get __veil_state.X`; a write reads the value it
-updates from `__veil_state.X` directly. These count the `let`s left in `.do`
-after unused ones are erased. A read keeps its field view and the user's
-`let`; a write keeps only the binding of the field's new value. With the
-former three-binding views (`__veil_X_conc`, `__veil_X`, `X`), these counts
-were 4 and 2. -/
+An opening binds the state once and each opened field once. A read keeps
+its field view and the user's `let` after unused bindings are erased. The
+legacy write binds the updated field value before replacing it in the
+state. The parametric write passes the value directly to `MonadFields.setField`. -/
 
 procedure read_field {
   let v := x
   return v
 }
-/-- info: read_field.do: 2 -/
-#guard_msgs in #count_lets read_field.do
+#check_lets read_field.do legacy 2 parametric 2
 
 procedure write_field { x := true }
-/-- info: write_field.do: 1 -/
-#guard_msgs in #count_lets write_field.do
+#check_lets write_field.do legacy 1 parametric 0
 
 end StateOpeningCount
