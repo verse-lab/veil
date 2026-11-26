@@ -1041,7 +1041,13 @@ variable {ρ σ τ L : Type} {mode : Mode} {Dom : L → List Type} {Cod : L → 
     (set : (f : L) → FieldUpdatePat (Dom f) → CanonicalField (Dom f) (Cod f) → τ → τ)
     (f : L) (pat : FieldUpdatePat (Dom f)) (v : CanonicalField (Dom f) (Cod f)) :
     @MonadFields.setField L Dom Cod (VeilExecM mode ρ σ) (VeilExecM.monadFields set) f pat v
-      = MonadState.modifyGet fun s => (PUnit.unit, set f pat v s) := rfl
+      = MonadState.modifyGet fun s =>
+        -- NOTE: The `have` binds the updated state before the result pair. In
+        -- `(PUnit.unit, set f pat v s)`, LCNF binds the unit first. If the update branches
+        -- inside another branch, the unit can become a join point parameter, so
+        -- `Except.ok` is allocated on each successful transition. Binding the state
+        -- first lets the compiler reuse a shared `Except.ok ()` constant.
+        have s' := set f pat v s; (PUnit.unit, s') := rfl
 
 @[multiExtractSimp] theorem assert_eq (p : Prop) [Decidable p] (ex : ExId) :
     @MonadAssert.assert (VeilExecM mode ρ σ) instMonadAssertVeilExecM p _ ex = VeilExecM.assert p ex :=
