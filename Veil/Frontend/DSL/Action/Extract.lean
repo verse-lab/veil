@@ -106,6 +106,62 @@ from inside a definition that binds the same parameters. -/
 def SpecializedTerm.callSyntax [Monad m] [MonadQuotation m] (d : SpecializedTerm) (f : Ident) : m Term := do
   `($f $(← d.explicitParams.mapM (·.arg))*)
 
+/-- What `veil_parametric_post_extraction_process%` is applied to. The caller states it: the term alone
+does not tell an extraction rule from executable code, nor code with field accesses from
+code that only passes its instances on. -/
+inductive ReindexTarget where
+  /-- The extraction rule `p.extracted` of a parametric procedure `p`, which returns a
+  `ConstrainedExtractResult`. Its executable code, with the field accesses specialized, becomes
+  `p.extracted.reindexed`; the rule keeps its abstract-state `Decidable` parameters. -/
+  | procedureRule
+  /-- An extracted action or initializer: executable code. Its field accesses are specialized
+  and its `Decidable` parameters are reindexed. -/
+  | executable
+  /-- `NextAct.extracted`. It has no field accesses of its own and passes its `Decidable`
+  parameters on to the actions it calls. Reindexing them carries the concrete-state instances up
+  towards the model checker. The types of its new parameters keep `abs` folded: a transition
+  system passes its own instances to them as `fun s => R (abs s)`, and its reindexing only
+  recognizes that form. -/
+  | dispatcher
+  /-- `enumerableTransitionSystem` or `pickSource`: a dispatcher whose `Decidable` parameters the
+  model checker supplies at its call site. After reindexing, `abs` is unfolded in the types of
+  its parameters, so that the instances the checker synthesizes read the fields through
+  `FieldRepresentation.get`, which `veil_dsimp_field_reads%` specializes. -/
+  | transitionSystem
+
+syntax reindexTargetStx := &"procedure_rule" <|> &"executable" <|> &"dispatcher" <|> &"transition_system"
+
+def ReindexTarget.toSyntax [Monad m] [MonadQuotation m] : ReindexTarget → m (TSyntax ``reindexTargetStx)
+  | .procedureRule => `(reindexTargetStx| procedure_rule)
+  | .executable => `(reindexTargetStx| executable)
+  | .dispatcher => `(reindexTargetStx| dispatcher)
+  | .transitionSystem => `(reindexTargetStx| transition_system)
+
+def ReindexTarget.ofSyntax [Monad m] [MonadError m] : TSyntax ``reindexTargetStx → m ReindexTarget
+  | `(reindexTargetStx| procedure_rule) => pure .procedureRule
+  | `(reindexTargetStx| executable) => pure .executable
+  | `(reindexTargetStx| dispatcher) => pure .dispatcher
+  | `(reindexTargetStx| transition_system) => pure .transitionSystem
+  | stx => throwErrorAt stx "unknown reindexing target"
+
+/-- `veil_parametric_post_extraction_process% target abs t` processes the extracted parametric
+term `t`, removing the state abstraction `abs` from its executable code. `target` says what `t`
+is; see `ReindexTarget`.
+
+It changes a `Decidable` instance parameter of `t` from `R : (a : Sa) → Decidable (P a)` to
+`Rχ : (s : Sc) → Decidable (P (abs s))`. We call this change from an abstract state argument to a
+concrete one *reindexing*. It applies when every use of `R` can be rewritten from `R (abs s)` to `Rχ s`.
+Passing `abs s` to `R` can build the whole abstract state even when `P` reads just one field.
+With `Rχ`, the caller can supply a decision procedure that reads that field directly from `s`.
+
+The same traversal specializes reads in the executable body. For a procedure rule or executable
+code, a separate `dsimp` then specializes writes and unfolds abstractions used as whole states.
+
+NOTE: In executable code, `(p.extracted …).val` becomes a call to `p.extracted.reindexed`.
+See the comment at `mkAuxDefinitionFor` in `elabParametricPostExtractionProcess` for why the procedure
+needs a separate definition. -/
+syntax (name := parametricPostExtractionProcessStx) "veil_parametric_post_extraction_process% " reindexTargetStx term:max term : term
+
 section Specialization
 
 variable [Monad m] [MonadQuotation m] [MonadExceptOf Exception m] [AddErrorMessageContext m] [MonadTrace m] [MonadOptions m] [AddMessageContext m]
@@ -114,12 +170,14 @@ variable [Monad m] [MonadQuotation m] [MonadExceptOf Exception m] [AddErrorMessa
   (finalBody : Term)
 
 def buildingTermWithInjectionAndParameterSpecialized
-  (specializedTo : Parameter → Option Term) : m SpecializedTerm := do
+  (specializedTo : Parameter → Option Term) (specializeBody : Term → m Term := pure) : m SpecializedTerm := do
   let baseSegments := segmentingParameters baseParams
   let extraSegments := segmentingParameters extraParams
   let body ← do
     let part1 ← mkFunctionWithSegments extraSegments finalBody
-    let part2 ← `(remove_unused_binders% $injectedBinders* => $part1)
+    -- Reindex the `Decidable` instance parameters while the instances used by
+    -- `instFieldRepresentation` are in scope, then drop any unused injected binders.
+    let part2 ← `(remove_unused_binders% $injectedBinders* => $(← specializeBody part1))
     mkFunctionWithSegments baseSegments part2
   -- Read the call convention off the same segmentation that emitted the
   -- binders: `Sum.inl` segments became binders, `Sum.inr` ones became `letI`s.
@@ -163,28 +221,37 @@ where
 
 def buildingTermWithχSpecialized
   (χ χ_rep χ_rep_lawful : Term)
-  (specializedToOther : Parameter → Option Term := fun _ => none) : m SpecializedTerm := do
+  (specializedToOther : Parameter → Option Term := fun _ => none)
+  (specializeBody : Term → m Term := pure) : m SpecializedTerm := do
   -- HACK: `χ` depends on `injectedBinders`, so split `baseParams` accordingly.
   -- There seems no better way to do so
   let idx := baseParams.findIdx fun p => p.kind == .fieldConcreteType
   buildingTermWithInjectionAndParameterSpecialized (baseParams.take idx)
     (baseParams.drop idx ++ extraParams)
-    injectedBinders finalBody fun p =>
+    injectedBinders finalBody (specializeBody := specializeBody) fun p =>
     match p.kind with
     | .fieldConcreteType => some χ
     | .moduleTypeclass .fieldRepresentation => some χ_rep
     | .moduleTypeclass .lawfulFieldRepresentation => some χ_rep_lawful
     | _ => specializedToOther p
 
-def buildingTermWithDefaultχSpecialized (mod : Module)
-  (specializedToOther : Parameter → Option Term := fun _ => none) : m SpecializedTerm := do
+/-- With `reindex`, the body goes through `veil_parametric_post_extraction_process%` as `target`. -/
+def buildingTermWithDefaultχSpecialized (mod : Module) (target : ReindexTarget)
+  (specializedToOther : Parameter → Option Term := fun _ => none)
+  (reindex : Bool := !mod._parametricProcedures.isEmpty) : m SpecializedTerm := do
+  let rep ← `($instFieldRepresentation $(← mod.uninterpretedParamIdents)*)
   buildingTermWithχSpecialized baseParams extraParams injectedBinders finalBody
     (← `(($fieldConcreteDispatcher $(← mod.uninterpretedParamIdents)*)))
-    (← `($instFieldRepresentation $(← mod.uninterpretedParamIdents)*))
+    rep
     (← `($instLawfulFieldRepresentation $(← mod.uninterpretedParamIdents)*))
-    specializedToOther
+    specializedToOther fun body => do
+      unless reindex do return body
+      let abs ← `($(mkIdent stateAbstractName) ($fieldRepresentation := $rep))
+      `(veil_parametric_post_extraction_process% $(← target.toSyntax) ($abs) $body)
 
 end Specialization
+
+section SimplifyingFieldRepresentationComponents
 
 -- Ideally, we should not require this, but the `DefEq` check during
 -- typeclass resolution seems to really have difficulty without this.
@@ -238,12 +305,36 @@ def abstractRead? (abstractName : Name) (e : Expr) : MetaM (Option (Expr × Arra
   let some field ← projectCore? unfolded.headBeta i | return none
   return some (field, proj.getAppArgs)
 
-def specializeAbstractReads (abstractName : Name) (simps : Array Name) (e : Expr) : MetaM Expr := do
+/-- Use the `dsimp` rules in
+`simps` to simplify projections of the form `State.X (State.__veil_abstract … s)` in `e`.
+
+Such a projection reduces to `FieldRepresentation.get … (State.X s)`.
+Specializing the read means simplifying `get` using the representation
+instance for `X`. For example, if the instance defines `get` as `id`,
+the read simplifies to `State.X s`.
+
+If `dsimp` unfolds `State.__veil_abstract … s` at a read, it can
+specialize *every* field in the resulting `State.mk` before the projection
+selects `X`. Across different reads, this can specialize the same field
+repeatedly, even at sites that read another field.
+
+To avoid this work, `specializeAbstractReads` recognizes the
+projection first. It unfolds `State.__veil_abstract … s` to pick out
+`FieldRepresentation.get … (State.X s)` from the constructor, then
+specializes only that read.
+
+The traversal also visits instance arguments, and tries `rewriteDecidableApp`
+before looking for a field projection. During reindexing, the callback rewrites
+`R (abs s)` to `Rχ s`, including when the application is the `Decidable`
+argument of `ite` or `decide`. -/
+def specializeAbstractReads (abstractName : Name) (simps : Array Name) (e : Expr)
+    (rewriteDecidableApp : Expr → MetaM (Option Expr)) : MetaM Expr := do
   let cache ← IO.mkRef ({} : Std.HashMap ExprStructEq Expr)
-  -- Instance arguments and proofs are not visited, as `dsimp` does not visit them without
-  -- `+instances`: the reads replaced are those the `dsimp` after this would specialize.
-  let (result, _) ← transformWithCache e {} (skipInstances := true) (pre := fun e => do
+  -- `ite` and `decide` take applications such as `R (abs s)` as instance arguments, and the
+  -- instances synthesized inside an action read fields too.
+  let (result, _) ← transformWithCache e {} (skipInstances := false) (pre := fun e => do
     if (← isProof e) then return .done e
+    if let some app ← rewriteDecidableApp e then return .continue (some app)
     let some (field, remainingArgs) ← abstractRead? abstractName e | return .continue
     let_expr FieldRepresentation.get _ _ _ _ fieldValue := field | return .continue
     let getter := field.appFn!    -- must be an `app` due to the line above
@@ -258,36 +349,234 @@ def specializeAbstractReads (abstractName : Name) (simps : Array Name) (e : Expr
         pure spec
     let read := spec.beta #[fieldValue]
     if remainingArgs.isEmpty then return .done read
-    return .continue (some (mkAppN read remainingArgs)))
+    -- The read of a function field is often a lambda: apply it without leaving a redex,
+    -- as no `dsimp` reduces one inside an instance argument.
+    return .continue (some (read.beta remainingArgs)))
   return result
 
-/-- `veil_specialize_abstract_reads% [simps] t` uses the `dsimp` rules in
-`simps` to simplify projections of the form `State.X (State.__veil_abstract … s)` in `t`.
+-- FIXME: This several steps seem to also appear in different places, maybe define
+-- it somewhere else as a public helper?
+private def elabExtractedTerm (t : Term) (expectedType? : Option Expr) : TermElabM Expr := do
+  let e ← withSynthesize (postpone := .partial) do elabTerm t expectedType?
+  synthesizeSyntheticMVars
+  instantiateMVars e
 
-Such a projection reduces to `FieldRepresentation.get … (State.X s)`.
-Specializing the read means simplifying `get` using the representation
-instance for `X`. For example, if the instance defines `get` as `id`,
-the read simplifies to `State.X s`.
+end SimplifyingFieldRepresentationComponents
 
-If `dsimp` unfolds `State.__veil_abstract … s` at a read, it can
-specialize *every* field in the resulting `State.mk` before the projection
-selects `X`. Across different reads, this can specialize the same field
-repeatedly, even at sites that read another field.
+section ReindexingForDecidableInstances
 
-To avoid this work, `veil_specialize_abstract_reads%` recognizes the
-projection first. It unfolds `State.__veil_abstract … s` to pick out
-`FieldRepresentation.get … (State.X s)` from the constructor, then
-specializes only that read. -/
-syntax (name := specializeAbstractReadsStx) "veil_specialize_abstract_reads% " "[" ident,* "] " term : term
+/-!
+For a parametric procedure (not including action) `p` returning `α`, the generated types below show one
+reindexed `Decidable` parameter. `Sa` and `Sc` are the abstract and concrete state
+types, and `abs : Sc → Sa`. The other parameters are omitted.
 
-@[term_elab specializeAbstractReadsStx] def elabSpecializeAbstractReads : TermElab := fun stx expectedType? => do
-  match stx with
-  | `(veil_specialize_abstract_reads% [ $[$idts:ident],* ] $t) =>
-    let e ← withSynthesize (postpone := .partial) do elabTerm t expectedType?
-    synthesizeSyntheticMVars
-    let abstractName ← resolveGlobalConstNoOverloadCore stateAbstractName
-    specializeAbstractReads abstractName (idts.map (·.getId)) (← instantiateMVars e)
-  | _ => throwUnsupportedSyntax
+```lean
+p.extracted :
+  … → [R : (a : Sa) → Decidable (P a)] → … →
+  MultiExtractor.ConstrainedExtractResult κ (VeilExecM Mode.internal ρ σ)
+    (VeilMultiExecM κ ExId ρ σ) findOf (p …)
+
+p.extracted.reindexed :
+  … → [Rχ : (s : Sc) → Decidable (P (abs s))] → … →
+  VeilMultiExecM κ ExId ρ σ α
+```
+
+Note that *`p.extracted.reindexed` is generated before `p.extracted`*.
+The extraction rule can adapt its abstract-state instance `R` to `Rχ` by
+composing it with `abs`. If instead we wanted to adapt `Rχ` back to `R` through `abs`, we would need
+to find a concrete state `s` with `abs s = a` for every abstract state `a`.
+That choice requires more than the map `abs : Sc → Sa` supplied to the elaborator.
+
+While elaborating `p.extracted`, `mkAuxDefinitionFor` first registers the executable
+definition `p.extracted.reindexed`. The elaborator then returns the result structure
+with a call to that definition in `.val`, passing `fun s => R (abs s)`, and the original
+proof in `.proof`. Lean registers `p.extracted` after elaborating this body.
+
+The elaborator will create the `.reindexed` definition even for
+a procedure with no `Decidable` parameters to reindex.
+-/
+
+/-- Walk `params` from outermost to innermost. For each eligible `Decidable` binder,
+introduce a concrete-state local with `withLocalDecl` and recurse inside its scope.
+This keeps all the new locals in scope for the single call to `rewriteBody`.
+Return the rewritten function and the arguments for checking it at the original parameters.
+
+Set `allowBinderReplacement` to `true` when the rewritten function may expose
+concrete-state `Decidable` parameters, as for executable actions. Set it to `false`
+for `p.extracted` so the extraction rule keeps its original abstract-state parameters. -/
+private def bindReindexedDecidableParams (abs concreteState abstractState : Expr) (params : Array Expr)
+    (allowBinderReplacement : Bool)
+    (rewriteBody : Std.HashMap FVarId (Expr × Array Nat) → MetaM Expr) : MetaM (Expr × Array Expr) :=
+  go params.toList.zipIdx #[] {}
+where
+  -- Abstract consecutive unchanged binders together, as in mkFunctionWithSegments.
+  go (remaining : List (Expr × Nat)) (binders : Array Expr)
+      (decidableParams : Std.HashMap FVarId (Expr × Array Nat)) : MetaM (Expr × Array Expr) := do
+    match remaining with
+    | [] =>
+      -- Start the equality check with the original argument at every position.
+      return (← mkLambdaFVars binders (← rewriteBody decidableParams), params)
+    | (x, i) :: rest =>
+      let fv := x.fvarId!
+      let decl ← fv.getDecl
+      let pullback? ← if decl.binderInfo.isInstImplicit
+        then pullbackDecidableParam? x
+        else pure none
+      let some (pullback, indicesWithTypeSa) := pullback?
+        | return ← go rest (binders.push x) decidableParams
+      withLocalDecl decl.userName decl.binderInfo (← inferType pullback) fun r => do
+        let (b, checkArgs) ← go rest #[] (decidableParams.insert fv (r, indicesWithTypeSa))
+        -- Wrap the rewritten tail in its outer binders. The test also sees references
+        -- to `x` in later binder types because those binders are already in `b`.
+        if allowBinderReplacement && b.containsFVar r.fvarId! && !b.containsFVar fv then
+          -- Adapt the original argument to the new binder for the equality check.
+          return (← mkLambdaFVars (binders.push r) b, checkArgs.set! i pullback)
+        else
+          -- Keep `x` and supply `r` through its adapter, such as `fun s => x (abs s)`.
+          return (← mkLambdaFVars (binders.push x) (b.replaceFVar r pullback), checkArgs)
+  /-- For an instance parameter `r : (a : Sa) → Decidable (P a)`, build `fun (s : Sc) => r (abs s)`.
+  Record which arguments are states so that calls can also be rewritten when `r` takes
+  other, possibly dependent, arguments. -/
+  pullbackDecidableParam? (r : Expr) : MetaM (Option (Expr × Array Nat)) := do
+    forallTelescopeReducing (← inferType r) fun args result => do
+      unless result.isAppOf ``Decidable do return none
+      let indicesWithTypeSa ← (Array.finRange args.size).filterMapM fun i => do
+        let b ← isDefEq (← inferType args[i]) abstractState
+        if b then return some i.val else return none
+      -- Bind through the last state parameter. Partially applying `r` preserves the later binders.
+      let some last := indicesWithTypeSa.back? | return none
+      let prefixArgs := args.take (last + 1)
+      let statePositions := Std.HashSet.ofArray indicesWithTypeSa
+      -- Build an argument for the original `r` by applying `abs` at a state position.
+      let actual (i : Nat) (x : Expr) := if statePositions.contains i then mkApp abs x else x
+      let (_, decls) ← prefixArgs.foldlM (init := (#[], #[])) fun (fvars, decls) arg => do
+        let decl ← arg.fvarId!.getDecl
+        let typeFor : Array Expr → MetaM Expr :=
+          if statePositions.contains fvars.size then fun _ => pure concreteState
+          else if decl.type.hasFVar then
+            -- `withLocalDecls` supplies the new locals corresponding to `fvars`.
+            fun xs => pure (decl.type.replaceFVars fvars (xs.mapIdx actual))
+          else fun _ => pure decl.type
+        return (fvars.push arg, decls.push (decl.userName, decl.binderInfo, typeFor))
+      withLocalDecls decls fun xs => do
+        return some (← mkLambdaFVars xs (mkAppN r (xs.mapIdx actual)), indicesWithTypeSa)
+
+/-- Reduce `(p.extracted …).val` to the call to `p.extracted.reindexed` stored in the rule.
+Beta-reducing its arguments exposes `R (abs s)` when the caller forwards an instance as `fun a => R a`. -/
+private def rewriteProcedureCalls (body : Expr) : MetaM Expr := do
+  -- `rule.val` can appear as a call to `ConstrainedExtractResult.val` or, after unfolding
+  -- that function, as an `Expr.proj` selecting field 0 of `rule`. We need to handle both cases.
+  let isVal (e : Expr) := e.isConstOf ``MultiExtractor.ConstrainedExtractResult.val ||
+    e matches .proj ``MultiExtractor.ConstrainedExtractResult 0 _
+  if (body.find? isVal).isNone then return body
+  Meta.transform body (pre := fun e => do
+    let fn := e.getAppFn'
+    unless isVal fn do return .continue
+    let some proj ← (if fn.isProj then pure (some e) else unfoldDefinition? e) | return .continue
+    -- Get `p.extracted …` as `rule`
+    let .proj ``MultiExtractor.ConstrainedExtractResult 0 rule := proj.getAppFn' | return .continue
+    let some name := rule.getAppFn'.constName? | return .continue
+    let reindexedName := name ++ `reindexed
+    unless (← getEnv).contains reindexedName do return .continue
+    let some call ← project? rule 0 | return .continue
+    unless call.isAppOf' reindexedName do return .continue
+    return .visit (mkAppN (← Core.betaReduce call) proj.getAppArgs))
+
+/-- Rewrite an application when each recorded state argument is `f s` and
+`f` is definitionally equal to `abs`. -/
+private def reindexDecidableApp? (abs : Expr) (decidableParams : Std.HashMap FVarId (Expr × Array Nat))
+    (e : Expr) : MetaM (Option Expr) := do
+  let some id := e.getAppFn.fvarId? | return none
+  let some (r, states) := decidableParams[id]? | return none
+  let mut args := e.getAppArgs
+  for i in states do
+    let some (.app f s) := args[i]?.map Expr.consumeMData | return none
+    unless ← isDefEq f abs do return none
+    args := args.set! i s
+  return some (mkAppN r args)
+
+@[term_elab parametricPostExtractionProcessStx]
+def elabParametricPostExtractionProcess : TermElab := fun stx expectedType? => do
+  let `(veil_parametric_post_extraction_process% $targetStx $absStx $t) := stx | throwUnsupportedSyntax
+  let target ← ReindexTarget.ofSyntax targetStx
+  let e ← elabExtractedTerm t expectedType?
+  let abstractName ← resolveGlobalConstNoOverloadCore stateAbstractName
+  let (readSimps, writeSimps?) := match target with
+    | .procedureRule | .executable =>
+      -- A parametric action or procedure reads and writes the state through its capabilities, so its
+      -- field reads and writes only appear after extraction: `VeilMultiExecM.go_getLocal_bind` and
+      -- `setField_eq_modifyGet` expose the module's abstraction and field update, which these rules
+      -- specialize. A dispatcher or a transition system has no field accesses of its own, so no
+      -- field `dsimp` follows its traversal.
+      let fieldSimps := #[stateAbstractName, stateSetFieldName,
+        ``Preprocessing.simpFieldRepresentationGet, ``Preprocessing.simpFieldRepresentationSetSingle, ``id]
+      (fieldSimps, some fieldSimps)
+    | .dispatcher | .transitionSystem => (#[``Preprocessing.simpFieldRepresentationGet, ``id], none)
+  let owner? ← Term.getDeclName?
+  lambdaTelescope e fun xs body => do
+    let resultType ← whnf (← inferType body)
+    -- A procedure rule keeps its type; its executable code goes into `p.extracted.reindexed`.
+    let reindexed? ← match target with
+      | .procedureRule =>
+        let .const ``MultiExtractor.ConstrainedExtractResult levels := resultType.getAppFn
+          | throwError "veil_parametric_post_extraction_process%: expected a procedure rule to return a \
+              `ConstrainedExtractResult`, but it returns{indentExpr resultType}"
+        let some owner := owner?
+          | throwError "veil_parametric_post_extraction_process%: a procedure rule must be elaborated \
+              in its definition, to name `.reindexed` after it"
+        pure (some (owner ++ `reindexed, levels))
+      | .executable | .dispatcher | .transitionSystem => pure none
+    let value ← if reindexed?.isSome
+      -- Extract the executable field `body.val` directly if `body` reduces to a
+      -- constructor. Otherwise, build the projection.
+      then pure ((← project? body 0).getD (mkProj ``MultiExtractor.ConstrainedExtractResult 0 body))    -- usually the fallback will not be triggered
+      else pure body
+    let value ← rewriteProcedureCalls value
+
+    -- `abstractName` names the declaration. `abs` is the function with the concrete field representation supplied.
+    let abs ← instantiateMVars (← withSynthesize <| elabTerm absStx none)
+    let .forallE _ concrete abstractState _ ← whnf (← inferType abs) | throwFunctionExpected abs
+    let (result, _checkArgs) ← bindReindexedDecidableParams abs concrete abstractState xs
+      (allowBinderReplacement := !(target matches .procedureRule)) fun decidableParams => do
+        -- Rewrite decisions while their state arguments still have the form `abs s`.
+        -- Specialize individual reads in the same traversal, selecting the field before
+        -- the next dsimp can unfold all the fields of the abstract state.
+        let value ← specializeAbstractReads abstractName readSimps value
+          (reindexDecidableApp? abs decidableParams)
+        let value ← match writeSimps? with
+          | none => pure value
+          | some simps => do
+            -- Run the field rules in the second post-extraction dsimp. The first dsimp
+            -- can re-enter the same code with fresh locals as it takes the extraction
+            -- result apart, causing cache misses and repeated specialization.
+            -- Here each write is specialized for its update pattern, and abstractions
+            -- used as whole states are unfolded. An individual field's getter uses id.
+            let res ← Veil.Simp.dsimp simps { zeta := false, failIfUnchanged := false } value
+            pure res.expr
+        let some (reindexedName, levels) := reindexed? | return value
+        -- The extraction rule `p.extracted` takes the abstract-state parameter `R`. A caller
+        -- that has reindexed its own parameter needs to pass `Rχ` directly. Give the executable
+        -- body a separate name, `p.extracted.reindexed`, so callers can do that. The rule itself
+        -- passes `fun s => R (abs s)` to the same definition and keeps its original proof.
+        let call ← mkAuxDefinitionFor reindexedName value
+        let ctor := Lean.mkConst ``MultiExtractor.ConstrainedExtractResult.mk levels
+        let proof := mkProj ``MultiExtractor.ConstrainedExtractResult 1 body
+        return mkApp2 (mkAppN ctor resultType.getAppArgs) call proof
+    /-
+    -- Compare at the original parameters, passing `fun s => R (abs s)` for each new `Rχ`.
+    unless ← withTransparency .all <| isDefEq body (result.beta checkArgs) do
+      throwError "veil_parametric_post_extraction_process%: the result with the original instances \
+        is not definitionally equal to the input"
+    -/
+    -- The model checker supplies the instance parameters of a transition system. Unfold the
+    -- abstraction in their types, so that the instances it synthesizes read the fields through
+    -- `FieldRepresentation.get`, which `veil_dsimp_field_reads%` specializes.
+    if target matches .transitionSystem then
+      return (← Veil.Simp.dsimp #[stateAbstractName]
+        { zeta := false, iota := false, failIfUnchanged := false } result).expr
+    return result
+
+end ReindexingForDecidableInstances
 
 open Tactic in
 /--
@@ -315,15 +604,39 @@ section Extraction
 
 variable [Monad m] [MonadQuotation m] [MonadExceptOf Exception m] [AddErrorMessageContext m]
   (injectedBinders : Array (TSyntax `Lean.Parser.Term.bracketedBinder)) (extraDsimpsForSpecialize : TSyntaxArray `ident)
+  -- `intoMonadicActions`: directly extract into `VeilMultiExecM` or `ConstrainedExtractResult`
   (κ : TSyntax `term) (useWeak intoMonadicActions : Bool)
 
--- `extraExtractSimps` run after extraction, in a second simplification of the final term.
+/-- Build the term that specializes and extracts `actName` at `allArgs`.
+
+1. Fully apply the declaration and unfold it with `delta%`.
+2. Simplify the body with `veil_dsimp% +instances`, using the field read and write rules,
+   `VeilM.returnUnit`, `id`, and `extraDsimpsForSpecialize`. The extra rules come from
+   `#extract … dsimp_with […]`. The `#extract!` generated by `runGenExtractCommand`
+   omits this clause, so the extra list is empty on that path.
+3. Simplify the types of local `Decidable` instances and run extraction. With
+   `intoMonadicActions`, use `extractList` or `extractPartialList` to get a
+   `VeilMultiExecM … Unit`. Otherwise, build a `ConstrainedExtractResult` indexed
+   by the original declaration application so callers can match the extraction rule.
+4. Run `veil_dsimp%` with `extractSimps`. The `multiExtractSimp` rules expose the
+   executable code, including the abstract state projections and field updates
+   generated from the capabilities of a parametric declaration.
+
+For parametric procedures and actions, the caller continues with
+`veil_parametric_post_extraction_process%` under the instance binders.
+
+5. Rewrite procedure calls (`rewriteProcedureCalls`), then reindex `Decidable` applications and specialize
+   field reads in a single traversal of the executable body. A read unfolds
+   `State.__veil_abstract` to select one field, then specializes and caches its getter.
+6. Run a separate `dsimp` with the field rules to specialize writes and unfold
+   abstractions used as whole states. This runs after step 4 has finished taking the
+   extraction result apart and before the executable body is registered. -/
 def specializeAndExtractCore
-  (actName : Name) (allArgs : Array Term) (extraExtractSimps : Array Ident := #[]) : m Term := do
+  (actName : Name) (allArgs : Array Term) : m Term := do
   -- Fully applied such that this term should have type `VeilM ..`
   let fullyAppliedAction ← `(@$(mkIdent actName) $allArgs*)
   let actionBody ← simplifyActionAfterSpecialization fullyAppliedAction
-  buildExtractBody actionBody fullyAppliedAction extraExtractSimps
+  buildExtractBody actionBody fullyAppliedAction
 where
  simplifyActionAfterSpecialization (fullyAppliedAction : Term) : m Term := do
   let extraDsimpsForSpecialize := extraDsimpsForSpecialize.push <| Lean.mkIdent ``id
@@ -335,7 +648,7 @@ where
     $(mkIdent `Veil.VeilM.returnUnit),
     $[$extraDsimpsForSpecialize:ident],*]
     (delta% $fullyAppliedAction))
- buildExtractBody (body bodyBeforeSimp : Term) (extraExtractSimps : Array Ident) : m Term := do
+ buildExtractBody (body bodyBeforeSimp : Term) : m Term := do
   let multiExecMonadType ← `(term| $(mkIdent ``VeilMultiExecM) ($κ) ExId $environmentTheory $environmentState)
   let extractor := mkIdent <| (if useWeak then ``MultiExtractor.NonDetT.extractPartialList else ``MultiExtractor.NonDetT.extractList)
   -- HACK: when not `intoMonadicActions`, `targetType` is actually partial
@@ -361,19 +674,8 @@ where
     else `(show $targetType ($bodyBeforeSimp) from by
       veil_dsimp_decidable_instances_before_extraction
       exact (show $targetType ($body) by veil_extract_list_tactic))
-  let extracted ← `((veil_dsimp% -$(mkIdent `zeta) -$(mkIdent `failIfUnchanged) [$[$extractSimps:ident],*]
+  `((veil_dsimp% -$(mkIdent `zeta) -$(mkIdent `failIfUnchanged) [$[$extractSimps:ident],*]
     ($extractedBody)))
-  if extraExtractSimps.isEmpty then return extracted
-  -- The field-level simplification is a separate pass over the final term. Within the first one,
-  -- it would run again each time that pass enters a statement anew while it takes the extraction
-  -- result apart (each time with fresh variables, so its cache misses), specializing the same read
-  -- or write once per entry. In this pass, `veil_specialize_abstract_reads%` first puts the reads
-  -- in place, specializing each field's read once. The `dsimp` then specializes each write: its
-  -- specialization depends on the update pattern, so writes have nothing to share. It also unfolds
-  -- the abstraction where it is used whole. `id`: the `get` of an individual field is `id`.
-  let extraExtractSimps := extraExtractSimps.push (Lean.mkIdent ``id)
-  `((veil_dsimp% -$(mkIdent `zeta) -$(mkIdent `failIfUnchanged) [$[$extraExtractSimps:ident],*]
-    (veil_specialize_abstract_reads% [$[$extraExtractSimps:ident],*] ($extracted))))
 
 def specializeAndExtractSingle (mod : Module) (pi : ProcedureInfo) (extractedName : Name := toExtractedName pi.name)
   (attrs : Array (TSyntax ``Lean.Parser.Term.attrInstance) := #[])
@@ -385,17 +687,7 @@ def specializeAndExtractSingle (mod : Module) (pi : ProcedureInfo) (extractedNam
   let allArgs ← if toExtract == pi.name && parametric
     then pure ((← mod.parametricInstantiationArgsStx .internal) ++ restArgs)
     else pure ((← baseParams.mapM (·.arg)) ++ restArgs)
-  -- A parametric action reads and writes the state through its capabilities, so its field reads and
-  -- writes only appear after extraction: `VeilMultiExecM.go_getLocal_bind` and `setField_eq_modifyGet`
-  -- turn them into the module's abstraction and field update, which are unfolded here. The abstraction
-  -- is a plain constructor, so the projections the continuation of a read makes of it reduce to the
-  -- reads of those fields (`StateAbstraction.lean`). Each read and write is then specialized to its
-  -- representation, which the concrete path does before extraction (`simplifyActionAfterSpecialization`).
-  let extraExtractSimps := if parametric then
-      #[mkIdent stateAbstractName, mkIdent stateSetFieldName,
-        mkIdent ``Preprocessing.simpFieldRepresentationGet, mkIdent ``Preprocessing.simpFieldRepresentationSetSingle]
-    else #[]
-  let extractBody ← specializeAndExtractCore extraDsimpsForSpecialize κ useWeak intoMonadicActions toExtract allArgs extraExtractSimps
+  let extractBody ← specializeAndExtractCore extraDsimpsForSpecialize κ useWeak intoMonadicActions toExtract allArgs
   -- `@&` on the binders of a lambda is honored by the compiler and survives
   -- specialization; see `specializeAndExtractExternalActions` for why actions borrow.
   let extractBody ← if borrowArgs then
@@ -403,7 +695,11 @@ def specializeAndExtractSingle (mod : Module) (pi : ProcedureInfo) (extractedNam
       let st := mkIdent `__veil_st
       `(fun ($rd : @& $environmentTheory) ($st : @& $environmentState) => ($extractBody) $rd $st)
     else pure extractBody
+  -- `intoMonadicActions` extracts an action or the initializer into executable code,
+  -- and a procedure into its extraction rule.
+  let target : ReindexTarget := if intoMonadicActions then .executable else .procedureRule
   let defBody ← buildingTermWithDefaultχSpecialized baseParams (extraParams ++ actualParams) injectedBinders extractBody mod
+    target (reindex := parametric)
   let cmd ← if attrs.isEmpty
     then `(command| def $(mkIdent extractedName):ident := $(defBody.body):term)
     else `(command| @[$[$attrs],*] def $(mkIdent extractedName):ident := $(defBody.body):term)
@@ -479,14 +775,15 @@ def specializeAndExtractActions (mod : Module) (extractedActions : Array Special
     `(fun ($lIdent : $labelT) => (($lIdent.$(mkIdent `casesOn) $alts*) : $multiExecType))
   let actionNames := Std.HashSet.ofArray $ mod.actions.map (·.name)
   let (baseParams, extraParams) ← mod.mkDerivedDefinitionsParamsMapFn (pure ·) (.derivedDefinition .actionLike actionNames)
-  let defBody ← buildingTermWithDefaultχSpecialized baseParams extraParams injectedBinders finalBody mod
+  let defBody ← buildingTermWithDefaultχSpecialized baseParams extraParams injectedBinders finalBody mod .dispatcher
   let extractedName := toExtractedName assembledNextActName
   elabVeilCommand <| ←  `(command| def $(mkIdent extractedName):ident := $(defBody.body):term)
 
 def specializeAndExtract (cfg : ExecutableConfig) : CommandElabM Unit := do
   let mod ← getCurrentModule
-  specializeAndExtractInitializer injectedBinders extraDsimpsForSpecialize κ useWeak mod
   specializeAndExtractInternalMode injectedBinders extraDsimpsForSpecialize κ useWeak mod
+  -- The initializer can call a procedure too.
+  specializeAndExtractInitializer injectedBinders extraDsimpsForSpecialize κ useWeak mod
   let extractedActions ← specializeAndExtractExternalActions injectedBinders extraDsimpsForSpecialize κ useWeak mod
     (borrowArgs := cfg.borrowArgs)
   specializeAndExtractActions injectedBinders κ mod extractedActions
@@ -1021,7 +1318,7 @@ meta def Module.assembleEnumerableTransitionSystem [Monad m] [MonadQuotation m] 
   -- Step 4: Specialize `χ`, `χ_rep`, `χ_rep_lawful` and build the definitions
   let mkDef (name : Ident) (body : Term) : m Command := do
     let term ← buildingTermWithDefaultχSpecialized baseParams (others ++ extraParams)
-      injectedBinders body mod specializeToOther
+      injectedBinders body mod .transitionSystem specializeToOther
     `(command| @[inline] def $name:ident := $(term.body))
   return #[← mkDef enumerableTransitionSystem sysBody, ← mkDef pickSource pickSourceBody]
 

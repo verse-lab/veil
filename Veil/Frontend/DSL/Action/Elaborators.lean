@@ -1165,7 +1165,7 @@ def elabProcedureBody (vs : Array Expr) (pi : ProcedureInfo) (br : Option (TSynt
 section ParametricActions
 
 /-- Elaborate `l` as the parametric form of `pi`,
-`act.do : ∀ {mode} {generic module parameters} {m} [capabilities of m] [Decidable requirements] (args), NonDetT m α`.
+`act.do : ∀ {mode} {generic module parameters} {m} [capabilities of m] [Decidable instances] (args), NonDetT m α`.
 `vs` are the generic module parameters (not `isAbstractStateLocalParam`): the body never sees the
 environment or the representation of the state, which only the capabilities' instances know. -/
 def Module.elabProcedureBodyParametric (mod : Module) (vs : Array Expr) (pi : ProcedureInfo)
@@ -1181,7 +1181,7 @@ def Module.elabProcedureBodyParametric (mod : Module) (vs : Array Expr) (pi : Pr
       let (decInstsMvars, e) ← elabTermDecidable pi.name stx dsimpSubReaderSubStateRefl
       let e ← eraseUnusedLets e
       let (decInsts, mvars) := decInstsMvars.unzip
-      /- One abstraction for all: abstracting `mode` first would replace the requirement
+      /- One abstraction for all: abstracting `mode` first would replace the `Decidable` instance
       metavariables by new ones depending on it. -/
       let e ← Meta.mkLambdaFVarsImplicit (#[mode] ++ vs ++ #[m] ++ caps ++ mvars) e
         (binderInfoForMVars := BinderInfo.instImplicit) >>= instantiateMVars
@@ -1215,7 +1215,7 @@ private def elabParametricInternal (pi : ProcedureInfo) : TermElabM (Name × Exp
 /-- `act.ext`, the external mode of a parametric action: `act.do .external` at
 `VeilExecM .external ρ σ` (`Module.parametricInstantiationArgsExpr`), returning `Unit`, with the body of
 `act.do` inlined and its `require`s rewritten (`simpRequireOps`). It takes the parameters it
-always had: the module's, then the `Decidable` requirements, then the action's own. -/
+always had: the module's, then the `Decidable` instance parameters, then the action's own. -/
 private def Module.elabParametricExternal (mod : Module) (pi : ProcedureInfo) :
     TermElabM (Name × Expr) := do
   let doFqn ← getFullyQualifiedName (pi.nameInMode none)
