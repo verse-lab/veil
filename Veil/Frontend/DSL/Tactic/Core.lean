@@ -956,6 +956,28 @@ private def mkLocalPreconditionTactics (mod : Module) (theoryType stateType pre 
   else
     throwError "{tacticName}: expected precondition to be Invariants or True, got{indentExpr pre}"
 
+/-- The postcondition and its `LocalRProp` instance, as terms, when the postcondition is a
+single assertion applied to the module parameters.
+
+Each assertion `nm` has a `nm.instLocalRProp` instance taking exactly those parameters.
+Assertions are reducible, so instance resolution reduces the query to a lambda, which the
+discrimination tree cannot index. It then tries every `LocalRProp` instance in the module
+with a failing `isDefEq` on the unfolded bodies, at a cost linear in the number of
+assertions, once in `refine'` and again in `rw [wp_local_eq]`. Supplying the instance (and
+the postcondition, which determines the instance's type) avoids that search. -/
+private def clauseLocalRPropInstance? (post : Expr) : TermElabM (Option (Term × Term)) := do
+  -- The terms embed the goal's expressions, which a desugared tactic suggestion cannot replay.
+  if veil.desugarTactic.get (← getOptions) then return none
+  let post := post.consumeMData
+  let some nm := post.getAppFn.constName? | return none
+  let instName := nm ++ `instLocalRProp
+  let some ci := (← getEnv).find? instName | return none
+  unless ci.levelParams.isEmpty do return none
+  let arity ← forallTelescopeReducing ci.type fun xs _ => pure xs.size
+  unless post.getAppNumArgs == arity do return none
+  let inst := mkAppN (mkConst instName) post.getAppArgs
+  return some (← Term.exprToSyntax post, ← Term.exprToSyntax inst)
+
 /-- Implementation of `veil_apply_local_wp`; see the tactic syntax declaration
 for the user-facing behavior. -/
 def elabVeilApplyLocalWp : DesugarTacticM Unit := veilWithMainContext do
@@ -968,13 +990,13 @@ def elabVeilApplyLocalWp : DesugarTacticM Unit := veilWithMainContext do
   -- the expected target instead of being rebuilt as one giant application.
   let mod ← getCurrentModule
   let goal ← getMainGoal
-  let (actName, wpLocalEqName, preCoreTac?, hPreTac, handlerTerm, postIsTrue) ← goal.withContext do
+  let (actName, wpLocalEqName, preCoreTac?, hPreTac, handlerTerm, postIsTrue, postLocal?) ← goal.withContext do
     let target ← instantiateMVars (← goal.getType)
     let target := target.consumeMData
     -- After introducing action parameters, the goal should be one of the
     -- public WP-style VC shapes.  Keep the original `assu/pre/post`; the tactic
     -- only changes how this goal is proved.
-    let (theoryType, stateType, act, pre, handlerTerm, postIsTrue) ←
+    let (theoryType, stateType, act, pre, handlerTerm, postIsTrue, postLocal?) ←
       match_expr target with
       | VeilM.meetsSpecificationIfSuccessfulAssuming _ theoryType stateType _ act _ pre post =>
         let truePost ← withLocalDeclsDND
@@ -982,7 +1004,8 @@ def elabVeilApplyLocalWp : DesugarTacticM Unit := veilWithMainContext do
           fun xs => mkLambdaFVars xs (mkConst ``True)
         pure (theoryType, stateType, act, pre,
           ← `(term| fun _ => $(mkIdent ``True)),
-          ← withBackwardsCompatibility (isDefEq post truePost))
+          ← withBackwardsCompatibility (isDefEq post truePost),
+          ← clauseLocalRPropInstance? post)
       | VeilM.doesNotThrowAssuming_ex _ theoryType stateType _ act _ pre ex =>
         -- NOTE: We rely on the assumption that `ex` is a fvar; otherwise, constructing
         -- the handler at the syntax level might not be reliable, if through delaboration
@@ -991,14 +1014,14 @@ def elabVeilApplyLocalWp : DesugarTacticM Unit := veilWithMainContext do
         let exBinder := mkIdent <| exDecl.userName.appendAfter "'"    -- avoid name clashing
         pure (theoryType, stateType, act, pre,
           ← `(term| fun $exBinder:funBinder => $exBinder:ident ≠ $(mkIdent exDecl.userName):term),
-          true)
+          true, none)
       | _ =>
         throwError "veil_apply_local_wp: expected a VeilM.meetsSpecificationIfSuccessfulAssuming or VeilM.doesNotThrowAssuming_ex goal, got{indentExpr target}"
     let some actName := act.getAppFn'.constName?
       | throwError "veil_apply_local_wp: expected action to be headed by a constant, got{indentExpr act}"
     let wpLocalEqName ← resolveGlobalConstNoOverloadCore (toWpLocalEqName actName)
     let (preCoreTac?, hPreTac) ← mkLocalPreconditionTactics mod theoryType stateType pre "veil_apply_local_wp"
-    pure (actName, wpLocalEqName, preCoreTac?, hPreTac, handlerTerm, postIsTrue)
+    pure (actName, wpLocalEqName, preCoreTac?, hPreTac, handlerTerm, postIsTrue, postLocal?)
   -- NOTE: We intentionally use a lightly-applied `refine` here rather than
   -- building a fully-instantiated theorem application.  On larger modules,
   -- constructing the complete application forces Lean to elaborate huge VC
@@ -1021,7 +1044,11 @@ def elabVeilApplyLocalWp : DesugarTacticM Unit := veilWithMainContext do
   let hWpTac ← do
     let tm ← match truePostInst? with
       | some inst => `($(mkIdent wpLocalEqName):ident ($(mkVeilImplementationDetailIdent `localRPropTC) := $inst:term))
-      | none => `($(mkIdent wpLocalEqName):ident)
+      | none => match postLocal? with
+        | some (post, inst) => `($(mkIdent wpLocalEqName):ident
+            ($(mkVeilImplementationDetailIdent `post) := fun _ => $post:term)
+            ($(mkVeilImplementationDetailIdent `localRPropTC) := $inst:term))
+        | none => `($(mkIdent wpLocalEqName):ident)
     `(tactic| (unhygienic intro $(mkIdent `handler) $(mkIdent `th) $(mkIdent `st) ; rw [$tm:term]))
   let refineTac ← do
     let tm ← match truePostInst? with
@@ -1029,8 +1056,12 @@ def elabVeilApplyLocalWp : DesugarTacticM Unit := veilWithMainContext do
         ($(mkVeilImplementationDetailIdent `post):ident := $truePostTerm:term)
         ($(mkVeilImplementationDetailIdent `localRPropTC):ident := $inst:term)
         $handlerTerm:term ?_ ?_ ?_ ?_ ?_ ?_)
-      | none => `($localMeetsSpecificationIfSuccessfulAssuming:ident
-        $handlerTerm:term ?_ ?_ ?_ ?_ ?_ ?_)
+      | none => match postLocal? with
+        | some (_, inst) => `($localMeetsSpecificationIfSuccessfulAssuming:ident
+            ($(mkVeilImplementationDetailIdent `localRPropTC):ident := $inst:term)
+            $handlerTerm:term ?_ ?_ ?_ ?_ ?_ ?_)
+        | none => `($localMeetsSpecificationIfSuccessfulAssuming:ident
+            $handlerTerm:term ?_ ?_ ?_ ?_ ?_ ?_)
     `(tactic| refine' $tm:term <;>
       [ skip
       ; skip
