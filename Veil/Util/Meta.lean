@@ -216,6 +216,10 @@ https://github.com/AeneasVerif/aeneas/blob/afe15e84c31d90fbd371258bc0ca9982e3de7
 partial def inlineFreshProofs (env0 : Environment) (e : Expr) (rec := false) : MetaM Expr := do
   let env ← getEnv
   let e ← instantiateMVars e
+  -- Fast path: nothing to inline unless the proof mentions a constant missing from `env0`.
+  -- `find?` shares work across the term DAG, while `Core.transform` below rebuilds it.
+  unless (e.find? fun | .const c _ => !env0.contains c | _ => false).isSome do
+    return e
 
   let pre (e : Expr) : MetaM TransformStep := do
     let .const declName us := e | return .continue
