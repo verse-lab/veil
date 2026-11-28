@@ -320,7 +320,7 @@ private def convertInvariantProof (externalAction : Name) (nativeTransition : Bo
             let trName := toTransitionName externalAction
             let tac ← `(tacticSeq|
               refine Transition.invariant_of_wp $trTerm $sourceProof ?_ ?_ <;> intros <;>
-                simp -failIfUnchanged only [$(mkIdent trName):ident, ↓ decide_eq_true_eq,
+                simp -failIfUnchanged only [$(mkCIdent trName):ident, ↓ decide_eq_true_eq,
                   invSimp, ghostRelSimp, substateSimp])
             let target ← Meta.mkFreshExprSyntheticOpaqueMVar goal
             let remaining ← Tactic.run target.mvarId! (Tactic.withoutRecover <| Tactic.evalTactic tac)

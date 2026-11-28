@@ -96,6 +96,12 @@ invariant [off] offFlag
 #guard_msgs (drop warning) in
 #gen_spec
 
+-- Resolving the generated transition's full name relative to this namespace
+-- would select this unrelated declaration.
+namespace NativeTransitionLocality.keep.ext
+def tr : Prop := True
+end NativeTransitionLocality.keep.ext
+
 prove_veil_invariant_goal keep off using wp by
   done
 prove_veil_invariant_goal viaHelper off using wp by
