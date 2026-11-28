@@ -307,16 +307,26 @@ private def convertInvariantProof (externalAction : Name) (nativeTransition : Bo
     let trGoal ← if sourceStyle == .wp then pure goal else Meta.inferType h
     let proof ← match_expr trGoal with
       | Transition.meetsSpecificationIfSuccessfulAssuming _ _ tr assu pre post => do
-        let trName := toTransitionName externalAction
         if nativeTransition then
           let trTerm ← exprToSyntax tr
           let sourceProof ← exprToSyntax h
-          let term ← match sourceStyle with
-            | .tr => `(term| Transition.wp_of_invariant $trTerm $sourceProof)
-            | .wp => `(term| Transition.invariant_of_wp $trTerm $sourceProof
-                (by intros; simp only [$(mkIdent trName):ident, decide_eq_true_eq, substateSimp])
-                (by intros; simp only [invSimp, substateSimp]))
-          withoutErrToSorry <| elabTermAndSynthesize term goal
+          if sourceStyle == .tr then
+            let term ← `(term| Transition.wp_of_invariant $trTerm $sourceProof)
+            withoutErrToSorry <| elabTermAndSynthesize term goal
+          else
+            -- Run the locality goals without tactic recovery. An unsolved equality
+            -- must prevent publication of the TR theorem. Strip `decide p = true`
+            -- before rewriting `p`, which can occur in a dependent Decidable argument.
+            let trName := toTransitionName externalAction
+            let tac ← `(tacticSeq|
+              refine Transition.invariant_of_wp $trTerm $sourceProof ?_ ?_ <;> intros <;>
+                simp -failIfUnchanged only [$(mkIdent trName):ident, ↓ decide_eq_true_eq,
+                  invSimp, ghostRelSimp, substateSimp])
+            let target ← Meta.mkFreshExprSyntheticOpaqueMVar goal
+            let remaining ← Tactic.run target.mvarId! (Tactic.withoutRecover <| Tactic.evalTactic tac)
+            unless remaining.isEmpty do
+              throwError "could not prove substate locality for `{externalAction}`{indentD (goalsToMessageData remaining)}"
+            instantiateMVars target
         else
           let derived := mkAppN (mkConst (toDerivedEqName externalAction)) tr.getAppArgs
           let iff ← Meta.mkAppM ``VeilM.invariant_iff_transition #[derived, assu, pre, post]

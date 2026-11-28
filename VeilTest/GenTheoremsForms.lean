@@ -14,6 +14,19 @@ private meta def checkForms (ns : Name) (names : Array Name) : Elab.Command.Comm
     if (← collectAxioms name).contains ``sorryAx then
       throwError "unexpected sorryAx in {name}"
 
+-- Make a primary solver return unknown so that only the fallback supplies a witness.
+open Lean in
+private meta def forceFallback (names : Array Name) : Elab.Command.CommandElabM Unit := do
+  Veil.Verifier.withVCManager fun ref => do
+    let mut mgr ← ref.get
+    for name in names do
+      let some vc := mgr.nodes.valuesArray.find? (·.name == name) | throwError "missing {name}"
+      for d in vc.dischargers do
+        let result : Veil.DischargerResult Veil.SmtResult := .unknown none 0
+        d.resultPromise.resolve result
+        mgr ← mgr.recordDischargerResult d.id result
+    ref.set mgr
+
 veil module InvariantForms
 
 type node
@@ -45,17 +58,7 @@ run_cmd do
 #guard_msgs in
 #gen_theorems
 
--- Make each primary return unknown. Only its fallback can supply the witness.
-run_cmd do
-  Veil.Verifier.withVCManager fun ref => do
-    let mut mgr ← ref.get
-    for name in [`trFallback_all_marked, `wpFallback_all_marked_tr] do
-      let some vc := mgr.nodes.valuesArray.find? (·.name == name) | throwError "missing {name}"
-      for d in vc.dischargers do
-        let result : Veil.DischargerResult Veil.SmtResult := .unknown none 0
-        d.resultPromise.resolve result
-        mgr ← mgr.recordDischargerResult d.id result
-    ref.set mgr
+run_cmd forceFallback #[`trFallback_all_marked, `wpFallback_all_marked_tr]
 
 #check_action trFallback
 #check_action wpFallback
@@ -77,6 +80,42 @@ run_cmd checkForms `InvariantForms #[
 run_cmd do
   for name in [`InvariantForms.unchecked_all_marked, `InvariantForms.unchecked_all_marked_tr] do
     if (← Lean.getEnv).contains name then throwError "unexpected unrequested theorem {name}"
+
+veil module NativeTransitionLocality
+
+individual flag : Bool
+after_init { flag := false }
+ghost relation offFlag := ¬ flag
+transition keep { offFlag th st' }
+@[substateSimp] def atState (p : σ → Prop) (s : σ) := p s
+transition viaHelper { atState (fun s => offFlag th s) st' }
+-- Equality of the entire ambient state can observe fields outside the module.
+#guard_msgs (drop warning) in
+transition keepAmbient { st = st' }
+invariant [off] offFlag
+#guard_msgs (drop warning) in
+#gen_spec
+
+prove_veil_invariant_goal keep off using wp by
+  done
+prove_veil_invariant_goal viaHelper off using wp by
+  done
+prove_veil_invariant_goal keepAmbient off using wp by
+  all_goals grind
+run_cmd forceFallback #[`keep_off_tr, `viaHelper_off_tr, `keepAmbient_off_tr]
+#check_action keep
+#check_action viaHelper
+#check_action keepAmbient
+/-- error: could not prove substate locality for `NativeTransitionLocality.keepAmbient.ext` -/
+#guard_msgs (substring := true) in
+#gen_theorems
+
+run_cmd checkForms `NativeTransitionLocality #[
+  `keep_off, `keep_off_tr, `viaHelper_off, `viaHelper_off_tr, `keepAmbient_off]
+run_cmd do
+  if (← Lean.getEnv).contains `NativeTransitionLocality.keepAmbient_off_tr then
+    throwError "published a companion with an unsolved locality goal"
+end NativeTransitionLocality
 
 veil module DegenerateTransitionTheorems
 
