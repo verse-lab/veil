@@ -524,6 +524,14 @@ read an updated field. Transition-relation VCs go directly to their solver.
 Use `set_option veil.frame false` before VC generation to disable automatic
 framing. Assertion-freedom VCs and symbolic traces use their primary discharger.
 
+`veil.smt.backend` chooses the SMT tactic of the SMT solver strategy:
+`"smgmt"` (the default) or `"lean-smt"`. smgmt always rebuilds a proof
+that the Lean kernel checks, so `veil.smt.trust` does not apply to it. For a VC
+it cannot prove, Veil asks lean-smt for a counterexample and reports it (only
+the model is used; `set_option veil.smt.smgmtCounterexamples false` turns
+this off). Both get `veil.smt.timeout` and Veil's cvc5 options. Symbolic
+traces and `#updr` always use lean-smt, which provides their models.
+
 To check a single action, use `#check_action <name>`.
 
 #### Synthesizing Invariants

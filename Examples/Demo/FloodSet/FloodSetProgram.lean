@@ -105,25 +105,6 @@ set_option veil.smt.trust false
 
 #model_check { node := Fin 3, value := Fin 2 } { f := 1 }
 
--- SMT proves this one, but its proof does not reconstruct. A node that has not
--- started is in round 0 with `r = 0`, so its first step never decides.
-prove_veil_invariant_goal node_start decision_min using wp by
-  rcases hinv with ⟨-, -, -, -, -, -, hround0, hlater, hdone, hmin, -⟩
-  have hd := pc_label_Enum.distinct
-  simp only [distinctN_cons, List.mem_cons, List.not_mem_nil] at hd
-  intro hstart _
-  have hr : st.r self = 0 := by
-    by_cases h0 : st.net_rounds = 0
-    · rcases hround0 self h0 with ⟨_, _, h⟩ | ⟨h, _⟩ | ⟨h, _⟩ <;> simp_all
-    · rcases hlater self (by omega) with ⟨h, _⟩ | ⟨h, _⟩ | ⟨h, _⟩ | ⟨h, _⟩ <;> simp_all
-  rw [ite_eq_left (by omega)]
-  intro N hdec
-  have hne : self ≠ N := by
-    rintro rfl
-    simp_all
-  simp only [hne, ite_false]
-  exact hmin N hdec
-
 #check_invariants
 
 end FloodSetProgram

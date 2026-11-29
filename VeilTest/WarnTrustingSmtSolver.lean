@@ -2,6 +2,9 @@ module
 
 public import Veil
 
+-- The trusted-SMT warning is lean-smt's (smgmt never trusts the solver).
+set_option veil.smt.backend "lean-smt"
+
 set_option warn.sorry false
 set_option veil.smt.trust true
 
