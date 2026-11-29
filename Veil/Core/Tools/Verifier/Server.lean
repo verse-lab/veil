@@ -98,7 +98,10 @@ private def fillOwnerLocked (pool : IO.Ref DispatcherState) (owner : VCManagerEn
     mgr.cancelAllDischargers
     return false
   let numCores ← getNumCores
-  let ready := mgr.readyTasks.take (numCores - (← pool.get).physicalTasks.size)
+  let free := numCores - (← pool.get).physicalTasks.size
+  -- One more than can start tells whether ready work remains afterwards.
+  let candidates := mgr.readyTasksUpTo (free + 1)
+  let ready := candidates.extract 0 free
   for (vc, discharger) in ready do
     let discharger' ← discharger.run
     if let some task := discharger'.task then
@@ -110,7 +113,10 @@ private def fillOwnerLocked (pool : IO.Ref DispatcherState) (owner : VCManagerEn
   -- Results can precede physical completion. Keep the owner until both its
   -- ready work and outstanding publications have drained; the physical pool
   -- separately retains unfinished tasks even after this owner retires.
-  if !mgr.readyTasks.isEmpty then return true
+  -- Starting a discharger makes its VC not ready until it publishes.
+  if candidates.size > ready.size then return true
+  -- A discharger that produced no task leaves its VC ready.
+  if !(mgr.readyTasksUpTo 1).isEmpty then return true
   for (_, vc) in mgr.nodes do
     for d in vc.effectiveDischargers do
       if d.task.isSome && !mgr._dischargerResults.contains (vc.uid, d.id.dischargerId) then

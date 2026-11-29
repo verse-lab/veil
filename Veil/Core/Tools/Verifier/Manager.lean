@@ -541,20 +541,32 @@ def VCManager.enableMatchingFromView (mgr view : VCManager VCMetaT ResultT)
       else enabled)
   { mgr with enabledVCs := enabled }
 
-/-- The enabled, not-yet-done, non-dormant VCs with no outstanding
-dependencies whose next discharger can be started. -/
+/-- At most `limit` of the enabled, not-yet-done, non-dormant VCs with no
+outstanding dependencies whose next discharger can be started, in VC id order.
+VCs are started in creation order. The scan stops once `limit` are found: the
+dispatcher calls this on every notification, so a full scan of a large module's
+VCs on each call would throttle dispatching. -/
+def VCManager.readyTasksUpTo (mgr : VCManager VCMetaT ResultT) (limit : Nat)
+    : Array (VerificationCondition VCMetaT ResultT × Discharger ResultT) := Id.run do
+  let mut ready := #[]
+  for vcId in [0:mgr._nextVcId] do
+    if ready.size ≥ limit then break
+    -- Skip completed VCs (also covers `.blocked`-style terminal states)
+    if mgr._doneWith.contains vcId then continue
+    -- Only VCs some verifier command has requested
+    if !mgr.enabledVCs.contains vcId then continue
+    -- Skip dormant VCs (e.g., alternative VCs waiting for their primary to fail)
+    if mgr.dormantVCs.contains vcId then continue
+    if mgr.inDegree[vcId]?.getD 0 != 0 then continue
+    let some vc := mgr.nodes[vcId]? | continue
+    if let some discharger := mgr.nextDischarger? vc then
+      ready := ready.push (vc, discharger)
+  return ready
+
+/-- All ready tasks, in VC id order. See `readyTasksUpTo`. -/
 def VCManager.readyTasks (mgr : VCManager VCMetaT ResultT)
     : List (VerificationCondition VCMetaT ResultT × Discharger ResultT) :=
-  mgr.inDegree.toList.filterMap fun (vcId, inDegree) => do
-    let .some vc := mgr.nodes[vcId]? | panic! "VCManager.readyTasks: VC {vcId} not found"
-    -- Only VCs some verifier command has requested
-    if !mgr.enabledVCs.contains vcId then none
-    -- Skip completed VCs (also covers `.blocked`-style terminal states)
-    else if mgr._doneWith.contains vcId then none
-    -- Skip dormant VCs (e.g., alternative VCs waiting for their primary to fail)
-    else if mgr.dormantVCs.contains vcId then none
-    else if inDegree != 0 then none
-    else mgr.nextDischarger? vc |>.map (vc, ·)
+  (mgr.readyTasksUpTo mgr._nextVcId).toList
 
 /-- Logical number of effective dischargers that have been started but have not yet published a
 result. Hidden automatic tasks remain in the separate physical pool. Relies on every started discharger eventually resolving its result

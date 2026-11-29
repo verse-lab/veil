@@ -140,10 +140,11 @@ def Discharger.fromTermWith (term : Term) (vcStatement : VCStatement)
             withTraceNode (`veil.perf.discharger ++ dischargerId.name)
                 (fun _ => return s!"{traceLabel} {dischargerId.name}") do
               liftTermElabM $ do
+                -- Collect SMT outputs on both paths: a proof builder may also call the solver.
+                let _ ← Smt.initAsyncState dischargerId.name (.some smtCh)
                 let witness ← match proof? with
                   | some build => build
                   | none => do
-                    let _ ← Smt.initAsyncState dischargerId.name (.some smtCh)
                     instantiateMVars $ ← withSynthesize (postpone := .no) $
                       withoutErrToSorry $ elabTermEnsuringType term (← vcStatement.type)
                 let endTime ← IO.monoMsNow

@@ -176,6 +176,21 @@ register_option veil.frame : Bool := {
   descr := "Enable structural frame proofs for weakest-precondition invariant VCs."
 }
 
+register_option veil.actionPrefix.grindHeartbeats : Nat := {
+  defValue := 500
+  descr := "Heartbeat budget, in thousands, for each clause in the shared `grind` session that \
+  `veil.actionPrefix` runs when `veil.solver` is `grind+smt`. A clause `grind` does not prove \
+  within it is solved by SMT. The default is about 20 ms, roughly what SMT costs per clause."
+}
+
+register_option veil.actionPrefix : Bool := {
+  defValue := true
+  descr := "Prove an action's weakest-precondition invariant VCs from a prefix shared by all of the \
+  action's clauses: the bridge and the simplification of the hypotheses and the action run once per \
+  action, and each clause only simplifies and solves its own residual goal. A clause whose residual \
+  is not proven falls back to the per-clause `veil_solve_wp` discharger."
+}
+
 register_option veil.deferVCGeneration : Bool := {
   defValue := false
   descr := "If true, procedures and actions declared while this option is set do not generate their verification definitions, \
