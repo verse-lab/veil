@@ -391,7 +391,7 @@ def elabVeilInferNonempty : DesugarTacticM Unit := veilWithMainContext do
 /-- Untrusted SMT uses proof reconstruction, whose preprocessing/simp steps need
 local `Nonempty` instances for the Veil sorts they quantify over. -/
 private def mkInferNonemptyIfUntrustedTactic : TacticM (TSyntax `tactic) := do
-  if veil.smt.trust.get (← getOptions) then
+  if veilSmtTrusted (← getOptions) then
     `(tactic| skip)
   else
     `(tactic| veil_infer_nonempty)
@@ -1356,7 +1356,9 @@ def elabVeilBmc : DesugarTacticM Unit := veilWithMainContext do
   -- Quantifier simplification needs the domain instance even for trusted traces.
   let inferNonemptyTac ← `(tactic| veil_infer_nonempty)
   let tac ← `(tacticSeq| $inferNonemptyTac:tactic; veil_simp +$(mkIdent `instances) only [$(mkIdent `nextSimp):ident]; veil_simp +$(mkIdent `instances) only [↓ $(mkIdent ``existsQuantifierSimpGuarded):ident]; veil_intros; $inferNonemptyTac:tactic; veil_destruct; $dsimpTac; veil_simp +$(mkIdent `instances) only [$(mkIdent `smtSimp):ident]; $dsimpTac; veil_smt)
-  veilEvalTactic tac
+  -- Trace queries need lean-smt's models (a `sat trace` is found as a counterexample), so they
+  -- use lean-smt whatever `veil.smt.backend` says.
+  withOptions (·.set `veil.smt.backend "lean-smt") <| veilEvalTactic tac
 
 def elabVeilSplitIfs : DesugarTacticM Unit := veilWithMainContext do
   veilEvalTactic $ ← `(tactic| try split_ifs at *)

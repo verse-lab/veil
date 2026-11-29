@@ -158,6 +158,35 @@ register_option veil.smt.timeout : Nat := {
   descr := "Timeout for the SMT solver in seconds. Default is 60 seconds."
 }
 
+register_option veil.smt.backend : String := {
+  defValue := "smgmt"
+  descr := "The SMT tactic with which `veil_smt` discharges verification conditions:
+   - `smgmt` (the default): smgmt's `smgmt`, which always reconstructs a proof checked by the
+     kernel (`veil.smt.trust` is ignored); counterexamples come from lean-smt
+     (`veil.smt.smgmtCounterexamples`)
+   - `lean-smt`: lean-smt's `smt` (trusted unless `veil.smt.trust` is false; reports
+     counterexamples of failed VCs).
+  Both get `veil.smt.timeout` and Veil's cvc5 options (`veil.smt.finiteModelFind`, …).
+  Counterexample models, trace queries (`sat trace`/`unsat trace`) and the synthesizer use
+  lean-smt with either backend."
+}
+
+register_option veil.smt.smgmtCounterexamples : Bool := {
+  defValue := true
+  descr := "With `veil.smt.backend \"smgmt\"`: if smgmt does not prove a VC (and its solver did not
+  prove it either), ask lean-smt for a counterexample, which Veil then reports. lean-smt's answer
+  is only used for the model, never as a proof."
+}
+
+/-- Whether `veil_smt` uses smgmt (`veil.smt.backend "smgmt"`). -/
+def veilSmtUsesSmgmt (opts : Options) : Bool :=
+  veil.smt.backend.get opts == "smgmt"
+
+/-- Whether `veil_smt` trusts the solver: only lean-smt with `veil.smt.trust` (smgmt never
+trusts it). -/
+def veilSmtTrusted (opts : Options) : Bool :=
+  veil.smt.trust.get opts && !veilSmtUsesSmgmt opts
+
 register_option veil.experimental.wpCompact : Bool := {
   defValue := true
   descr := "Experimental. If true, compact generated `wp_local_eq.pred` definitions by sharing duplicated postcondition branches with `letEq` and exposing abstract-state conditionals field-wise."
