@@ -1,7 +1,7 @@
 import Lake
 open Lake DSL System
 
-require smt from git "https://github.com/verse-lab/lean-smt.git" @ "fix/deterministic-query-order"
+require smt from git "https://github.com/verse-lab/lean-smt.git" @ "perf/translators-once-per-query"
 require Loom from git "https://github.com/verse-lab/loom.git" @ "1251ec43f694ef6d4a022fe75420366d57c10ec9"
 require VerifiedHAMT from git "https://github.com/verse-lab/VerifiedHAMT.git" @ "033dadfdd930d107755cc29b3fee772e22e099c7"
 require Lasso from git "https://github.com/verse-lab/Lasso.git" @ "83ef1ac89101ad406e553528e93eaf9d64d830a1"
