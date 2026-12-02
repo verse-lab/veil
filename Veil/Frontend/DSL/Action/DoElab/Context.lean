@@ -194,7 +194,7 @@ def currentStateField (field : Name) : Ident :=
 
 /-- Elaborate the logical value of mutable `field` in the current state, by
 applying its `FieldRepresentation.get` operation to the concrete value. -/
-private def elabStateFieldView (field : StateComponent) (declaredTy : Expr) : DoElabM Expr := do
+private def elabStateFieldView (field : StateComponent) (declaredTy : Expr) : TermElabM Expr := do
   let viewStx ←
     `(($fieldRepresentation _).$(mkIdent `get) $(currentStateField field.name))
   Term.elabTermEnsuringType viewStx declaredTy
@@ -204,7 +204,23 @@ register_option veil.action.debug.cacheFieldViews : Bool := {
   descr := "Reuse elaborated field getters within an action. Disable to compare with ordinary getter elaboration."
 }
 
+register_option veil.action.debug.verifyFieldViewCache : Bool := {
+  defValue := false
+  descr := "Re-elaborate cache hits and check that they equal the ordinary field getter."
+}
+
 initialize registerTraceClass `veil.action.cacheFieldViews
+
+/-- Check the one term that caching substitutes. The comparison must leave the
+action's metavariables, messages, info tree, and environment as they were. -/
+private def verifyCachedFieldView (field : StateComponent) (declaredTy cached : Expr) : TermElabM Unit := do
+  let saved ← Term.saveState
+  try
+    let ordinary ← withSynthesize (postpone := .no) <| elabStateFieldView field declaredTy
+    unless ← isDefEq cached ordinary do
+      throwError "field view cache mismatch for `{field.name}`\ncached: {cached}\nordinary: {ordinary}"
+  finally
+    saved.restore (restoreInfo := true)
 
 private structure StateOpening where
   state : Expr
@@ -260,14 +276,20 @@ private def elabStateFieldViews (shadowed : NameSet) (fields : Array StateCompon
     | none => {}
   let mut changed := false
   let mut views := #[]
+  let verifyCache := veil.action.debug.verifyFieldViewCache.get (← getOptions)
   for field in visible do
     let ty ← Term.elabType (← field.typeStx)
     let targetTy ← instantiateMVars ty
     if let some prev := cachedViews.find? field.name then
       -- Binder annotations affect implicit lambda insertion during elaboration.
       if prev.declaredTy.equal targetTy then
-        trace[veil.action.cacheFieldViews] "reused {field.name}"
-        views := views.push (field.name, ty, prev.body.instantiate1 opening.state)
+        let value := prev.body.instantiate1 opening.state
+        if verifyCache then
+          verifyCachedFieldView field ty value
+          trace[veil.action.cacheFieldViews] "verified {field.name}"
+        else
+          trace[veil.action.cacheFieldViews] "reused {field.name}"
+        views := views.push (field.name, ty, value)
         continue
     let value ← elabStateFieldView field ty
     views := views.push (field.name, ty, value)

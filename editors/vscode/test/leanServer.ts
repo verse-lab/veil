@@ -2,6 +2,9 @@
 // extension through the editor, such as the code action with the config template of a module.
 import { ChildProcess, spawn } from 'child_process';
 
+export const fieldViewCacheCheckArgs = process.env.VEIL_TEST_VERIFY_FIELD_VIEW_CACHE === 'true'
+  ? ['-Dweak.veil.action.debug.verifyFieldViewCache=true'] : [];
+
 interface Pending {
   resolve(result: unknown): void;
   reject(error: Error): void;
@@ -16,7 +19,7 @@ export class LeanServer {
 
   /** Start `lake serve` in the workspace `cwd` */
   constructor(cwd: string) {
-    this.child = spawn('lake', ['serve'], { cwd, stdio: ['pipe', 'pipe', 'ignore'] });
+    this.child = spawn('lake', ['serve', '--', ...fieldViewCacheCheckArgs], { cwd, stdio: ['pipe', 'pipe', 'ignore'] });
     this.child.stdout?.on('data', (chunk: Buffer) => {
       this.buffer = Buffer.concat([this.buffer, chunk]);
       this.receive();

@@ -122,14 +122,23 @@ lean_lib «Veil» {
   needs := #[widgetJsAll]
 }
 
+/-- Run `lake -R -KverifyFieldViewCache=true build VeilTest Examples` to check
+cached getters. Including the option in the build inputs invalidates artifacts
+from an unchecked build. -/
+def fieldViewCacheCheckOptions : Array Lean.LeanOption :=
+  if get_config? verifyFieldViewCache == some "true" then
+    #[⟨`weak.veil.action.debug.verifyFieldViewCache, true⟩]
+  else #[]
+
 @[test_driver]
 lean_lib VeilTest {
   globs := #[Glob.submodules `VeilTest]
-  leanOptions := #[⟨`weak.veil.smt.trust, false⟩]
+  leanOptions := #[⟨`weak.veil.smt.trust, false⟩] ++ fieldViewCacheCheckOptions
 }
 
 lean_lib Examples {
   globs := #[.submodules `Examples]
+  leanOptions := fieldViewCacheCheckOptions
 }
 
 /-- Compile C emitted by Veil's execution commands using this workspace's native dependencies. -/
