@@ -335,23 +335,18 @@ private def mkAssignmentReplacement (component : StateComponent)
       `($old _[ $[$codomainArgs],* ↦ $rhs ]_)
   mkFunSyntax funBinders body
 
-/-- Build the `pattern` argument of `setSingle`: one `Option` slot per domain
-coordinate — `some idx` for a fixed index, `none` for a capitalized one —
-padded with `none`s to the field's full arity and normalized at elaboration
-time so the later `set`/`get` simp phases can match it. -/
-private def mkAssignmentPattern (mod : Module) (component : StateComponent)
+/-- Build the normalized `FieldUpdatePat` tuple expected by the `set`/`get`
+simplifiers. Fixed indices use `some`. Capitalized and omitted indices use
+`none`. The right-nested tuple ends in `Unit`, including for scalar fields. -/
+private def mkAssignmentPattern (domainSize : Nat)
     (domainArgs : Array Term) (capitals : Array (Option Name)) : TermElabM Term := do
-  let options ← domainArgs.mapIdxM fun i arg =>
-    if capitals[i]!.isSome then
-      `($(mkIdent ``Option.none))
-    else
-      `(($(mkIdent ``Option.some) $arg))
-  let domain ← `($(fieldLabelToDomain stateName)
-    $(← mod.uninterpretedParamIdents):ident*
-    $(mkIdent <| structureFieldLabelTypeName stateName ++ component.name):ident)
-  `(veil_dsimp% +$(mkIdent `instances) [$(mkIdent `fieldRepresentationPatSimp)]
-    ($(mkIdent ``FieldUpdatePat.pad) ($domain)
-      $(Syntax.mkNatLit options.size) $options*))
+  let wildcard ← `($(mkIdent ``Option.none))
+  let empty ← `(term| ())
+  (List.range domainSize).foldrM (init := empty) fun i tail => do
+    let slot ← match domainArgs[i]?, capitals[i]? with
+      | some arg, some none => `($(mkIdent ``Option.some) $arg)
+      | _, _ => pure wildcard
+    `(($slot, $tail))
 
 /-- Emit the monadic write for a state assignment whose fixed indices were
 already pinned by `withPinnedTargetArgs`, so each index is a let-bound fvar that
@@ -361,7 +356,7 @@ The target's arguments are split at the component's arity into domain
 coordinates and a codomain residue, from which the two halves of the update
 are built: `mkAssignmentPattern` (which entries change) and
 `mkAssignmentReplacement` (the value they receive). The field's new value,
-`(fieldRepresentation _).setSingle pattern replacement __veil_state.f`, is
+`(fieldRepresentation label).setSingle pattern replacement __veil_state.f`, is
 computed from the concrete value of `f` in the state the statement executes in
 (`currentStateField`) and bound once as an
 implementation-detail `let`, so the write itself stays a trivial structure
@@ -377,18 +372,20 @@ would still be rejected, but as a type mismatch of the generated `modify`
 rather than of the statement (see the note on `elabAssertionStatement` in
 `DoElab/Statements.lean`). `ref` and the target's head only position
 diagnostics and hovers on the original assignment syntax. -/
-private def elabPinnedStateAssignment (mod : Module) (component : StateComponent)
+private def elabPinnedStateAssignment (component : StateComponent)
     (target : Target) (caps : Array (Option Name)) (rhs : Term)
     (ref : Syntax) (dec : DoElemCont) : DoElabM Expr := do
   let domainSize := component.domainTerms.size
   let domainArgs := target.args.take domainSize
   let replacement ← mkAssignmentReplacement component domainArgs
     (target.args.drop domainSize) (caps.take domainSize) rhs
-  let pattern ← mkAssignmentPattern mod component domainArgs (caps.take domainSize)
+  let pattern ← mkAssignmentPattern domainSize domainArgs (caps.take domainSize)
 
+  -- The explicit label lets Lean reduce the pattern type before checking the tuple.
+  let label := mkIdent (structureFieldLabelTypeName stateName ++ component.name)
   let concrete := currentStateField component.name
   let setTerm ←
-    `(($fieldRepresentation _).$(mkIdent `setSingle) ($pattern) ($replacement) $concrete)
+    `(($fieldRepresentation $label).$(mkIdent `setSingle) ($pattern) ($replacement) $concrete)
   let setValue ← Term.elabTerm setTerm none
   let setType ← inferType setValue
   let bindName ← mkFreshUserName
@@ -403,17 +400,17 @@ private def elabPinnedStateAssignment (mod : Module) (component : StateComponent
 
 /-- Compile a state assignment whose capital analysis (`caps`) has already
 run, pinning the fixed indices first. -/
-private def elabAnalyzedStateAssignment (mod : Module) (component : StateComponent)
+private def elabAnalyzedStateAssignment (component : StateComponent)
     (target : Target) (caps : Array (Option Name)) (rhs : Term)
     (ref : Syntax) (dec : DoElemCont) : DoElabM Expr :=
   withPinnedTargetArgs target caps 0 fun target =>
-    elabPinnedStateAssignment mod component target caps rhs ref dec
+    elabPinnedStateAssignment component target caps rhs ref dec
 
 private def elabStateAssignment (ctx : Context) (component : StateComponent)
     (target : Target) (rhs : Term) (ref : Syntax) (dec : DoElemCont) : DoElabM Expr := do
   let caps ← implicitCapitals ctx target.args
   checkRepeatedCapitals target caps
-  elabAnalyzedStateAssignment ctx.mod component target caps rhs ref dec
+  elabAnalyzedStateAssignment component target caps rhs ref dec
 
 /-- Compile an indexed local update whose capital analysis (`caps`) already
 ran. The tuple-update macro classifies capitals by spelling alone, so every
@@ -649,7 +646,7 @@ def elabHavoc : DoElab := fun stx dec => do
       elabLocalHavoc decl target caps stx dec
     | .state component =>
       withHavocPick component target caps fun rhs =>
-        elabAnalyzedStateAssignment ctx.mod component target caps rhs stx dec
+        elabAnalyzedStateAssignment component target caps rhs stx dec
 
 end Action.DoElab
 end Veil
