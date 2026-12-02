@@ -394,6 +394,27 @@ def elabProcedure : CommandElab := fun stx => do
     | _ => throwUnsupportedSyntax
     localEnv.modifyModule (fun _ => new_mod)
 
+@[command_elab Veil.parallelActions]
+def elabParallelActions : CommandElab := fun stx => do
+  let `(command| parallel_actions { $cmds:command* }) := stx | throwUnsupportedSyntax
+  let mod ← getCurrentModule
+  mod.throwIfSpecAlreadyFinalized
+  let actions ← cmds.mapM fun cmd => do
+    let (info, binders, body) ← match cmd with
+      | `(command| action $nm:ident $br:explicitBinders ? { $l:doSeq }) => pure (ProcedureInfo.action nm.getId, br, l)
+      | `(command| procedure $nm:ident $br:explicitBinders ? { $l:doSeq }) => pure (ProcedureInfo.procedure nm.getId, br, l)
+      | _ => throwErrorAt cmd "parallel_actions expects an action or procedure with an imperative body"
+    return { info, binders, body, ref := cmd : ParallelAction }
+  let initialEnv ← getEnv
+  try
+    let mod ← mod.ensureStateIsDefined
+    let mod ← mod.defineParallelActions actions
+    localEnv.modifyModule (fun _ => mod)
+  catch e =>
+    -- The block may be the first command to generate the state declarations.
+    setEnv initialEnv
+    throw e
+
 @[command_elab Veil.transitionDefinition]
 def elabTransition : CommandElab := fun stx => do
   let nm := extractDefinitionName stx

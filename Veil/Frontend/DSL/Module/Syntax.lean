@@ -272,6 +272,9 @@ scoped syntax (name := procedureDefinition) procedureKind ident (explicitBinders
 
 scoped syntax (name := procedureDefinitionWithSpec) procedureKind ident (explicitBinders)? doSeq "{" doSeq "}" : command
 
+/-- Elaborate the bodies of a group of imperative actions and procedures concurrently. -/
+scoped syntax (name := parallelActions) "parallel_actions" "{" command+ "}" : command
+
 /- ## Assertions -/
 
 declare_syntax_cat propertyName

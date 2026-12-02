@@ -297,6 +297,42 @@ action send (n : node) {
 
 Actions can themselves be called from other actions and procedures.
 
+#### Elaborating action bodies in parallel
+
+Use `parallel_actions` to let Lean elaborate several imperative bodies in the
+same file concurrently. Lean's worker count controls the available parallelism
+(e.g. `lean -j4`). A body can call a procedure or action declared earlier in
+the block. Lean waits for its definition when it resolves the call. For example,
+the first two bodies below can overlap, and `consume` can use `readReady`'s
+inferred return type.
+
+```lean
+individual ready : Bool
+
+parallel_actions {
+  procedure readReady { return ready }
+  action signal { ready := true }
+  action consume {
+    let wasReady ← readReady
+    require wasReady
+    ready := false
+  }
+}
+```
+
+The block accepts `action` and `procedure` declarations with imperative bodies.
+Put other commands outside it. Each body inherits the options, open namespaces,
+and Veil module information at block entry. Veil registers procedures, applies
+their `actSimp` attributes, and generates verification definitions in source
+order after the bodies finish. Put a body that uses those attributes, matcher
+equations of a sibling, or its generated verification interface in a subsequent
+block or ordinary declaration. The usual `veil.deferVCGeneration` option also
+applies to a block.
+
+Assertion IDs inside a block are deterministic and can have gaps. Each ID
+identifies the statement that produced it. A body elaboration error discards
+the group's declarations and assertion records.
+
 #### Two-State Transitions
 
 Besides imperative `action`s, transitions can be defined directly as two-state
