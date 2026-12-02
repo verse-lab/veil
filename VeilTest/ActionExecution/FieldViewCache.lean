@@ -94,9 +94,10 @@ individual x : Nat
 
 -- The second opening must take the hit path. Disabling reuse must keep this
 -- very same action definitionally equal (checked by the command above).
-/-- trace: [veil.action.cacheFieldViews] reused x -/
+/-- trace: [veil.action.cacheFieldViews] verified x -/
 #guard_msgs(trace) in
 set_option trace.veil.action.cacheFieldViews true in
+set_option veil.action.debug.verifyFieldViewCache true in
 #compare_field_views procedure twoReads {
   let first := x
   return (first, x)

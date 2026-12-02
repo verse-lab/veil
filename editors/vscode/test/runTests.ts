@@ -26,7 +26,7 @@ import { CheckerRun, parallelArgs, parseRunOptions } from '../src/runner';
 import { HistoryPoint, ModuleSources, RunSnapshot, describeRun, recordHistory } from '../src/snapshot';
 import { NoRun, RunView, RunViewProps } from '../webview/view';
 import { pathToFileURL } from 'url';
-import { LeanServer } from './leanServer';
+import { fieldViewCacheCheckArgs, LeanServer } from './leanServer';
 
 interface Test {
   name: string;
@@ -882,7 +882,7 @@ const fixture = path.join('editors', 'vscode', 'test', 'fixtures', 'RunnerFixtur
 /** The binaries of the fixture's commands, by the 1-based line of the command. Lean reports them as
  * the extension reads them, but through `lean --json` rather than as diagnostics. */
 function buildFixture(): Map<number, string> {
-  const lean = spawnSync('lake', ['env', 'lean', '--json', fixture],
+  const lean = spawnSync('lake', ['env', 'lean', ...fieldViewCacheCheckArgs, '--json', fixture],
     { cwd: repoRoot, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
   if (lean.error) throw lean.error;
   const binaries = new Map<number, string>();
@@ -962,7 +962,7 @@ if (process.env.VEIL_SKIP_BINARY_TESTS !== '1') {
     assert.ok(checks.every(check => check.options?.includes('(seenSet := HAMTMapShard)') &&
       check.options.includes('(fingerprintType := UInt64)')));
     const source = configHeader(template) + checks.map(check => snippetText(configCommand(template, check))).join('\n');
-    const lean = spawnSync('lake', ['env', 'lean', '--json', '--stdin'],
+    const lean = spawnSync('lake', ['env', 'lean', ...fieldViewCacheCheckArgs, '--json', '--stdin'],
       { cwd: repoRoot, input: source, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 });
     if (lean.error) throw lean.error;
     assert.strictEqual(lean.status, 0, lean.stdout + lean.stderr);
@@ -1287,7 +1287,7 @@ if (process.env.VEIL_SKIP_BINARY_TESTS !== '1') {
     ];
     const header = 'module\n\npublic import Veil\npublic import VeilTest.Regression.ModelCheckBuildHelper\n\n';
     const source = header + cases.map(item => item.command).join('\n');
-    const lean = spawnSync('lake', ['env', 'lean', '--json', '--stdin'],
+    const lean = spawnSync('lake', ['env', 'lean', ...fieldViewCacheCheckArgs, '--json', '--stdin'],
       { cwd: repoRoot, input: source, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 });
     if (lean.error) throw lean.error;
     assert.strictEqual(lean.status, 1);
