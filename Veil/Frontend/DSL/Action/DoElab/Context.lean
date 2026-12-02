@@ -37,16 +37,36 @@ initialize contextExt : SimpleScopedEnvExtension (Option Context) (Option Contex
     addEntry := fun _ new => new
   }
 
+private structure FieldView where
+  declaredTy : Expr
+  body : Expr
+
+private structure FieldViewCache where
+  stateTy : Expr
+  representation : Expr
+  views : NameMap FieldView
+
+/-- Getter templates can capture action-local parameters. Scope them to the
+same elaboration as the action context, with Lean's environment rollback
+restoring the cache during speculative elaboration. -/
+private initialize fieldViewCacheExt :
+    SimpleScopedEnvExtension (Option FieldViewCache) (Option FieldViewCache) ←
+  registerSimpleScopedEnvExtension { initial := none, addEntry := fun _ new => new }
+
 private def actionBodyMarkerPrefix : Name := `__veil_action_body
 
 private def actionBodyMarker (proc : Name) : Name :=
   Name.append actionBodyMarkerPrefix proc
 
 private def withContextEntry (ctx : Context) (x : TermElabM α) : TermElabM α := do
+  let oldCache ← fieldViewCacheExt.get
   let old ← contextExt.get
+  fieldViewCacheExt.modify fun _ => none
   contextExt.modify fun _ => some ctx
   try x
-  finally contextExt.modify fun _ => old
+  finally
+    contextExt.modify fun _ => old
+    fieldViewCacheExt.modify fun _ => oldCache
 
 /-- Install a Veil action context while preserving environment changes made by
 the elaboration itself (notably assertion allocation). -/
@@ -173,14 +193,78 @@ def currentStateField (field : Name) : Ident :=
   mkIdent (currentStateBindingName ++ field)
 
 /-- Elaborate the logical value of mutable `field` in the current state, by
-applying its `FieldRepresentation.get` operation to the concrete value.
-Returns the field's declared type and the value. -/
-private def elabStateFieldView (field : StateComponent) : DoElabM (Expr × Expr) := do
-  let declaredTy ← Term.elabType (← field.typeStx)
+applying its `FieldRepresentation.get` operation to the concrete value. -/
+private def elabStateFieldView (field : StateComponent) (declaredTy : Expr) : DoElabM Expr := do
   let viewStx ←
     `(($fieldRepresentation _).$(mkIdent `get) $(currentStateField field.name))
-  let view ← Term.elabTermEnsuringType viewStx declaredTy
-  return (declaredTy, view)
+  Term.elabTermEnsuringType viewStx declaredTy
+
+/-- Cache the canonical getter when its free variables belong to this action's
+state and representation parameters. Abstract the state argument so each use
+reads the state at its own program point. -/
+private def toFieldView? (field : StateComponent) (declaredTy value state representation : Expr)
+    (allowed : FVarIdSet) : DoElabM (Option FieldView) := do
+  let value := (← instantiateMVars value).consumeMData
+  if declaredTy.hasMVar || value.hasMVar then return none
+  let_expr FieldRepresentation.get _ _ _ instanceArg projection := value | return none
+  let .app inst label := instanceArg | return none
+  unless inst == representation && label.isConst do return none
+  let expected ← instantiateMVars (← mkProjection state field.name)
+  unless expected == projection do return none
+  let body := value.abstract #[state]
+  unless (Lean.collectFVars {} body).fvarIds.all allowed.contains do return none
+  return some {declaredTy, body}
+
+/-- Elaborate visible field views, reusing checked getter templates when the
+state type, representation and field type agree. -/
+private def elabStateFieldViews (shadowed : NameSet) (fields : Array StateComponent) :
+    DoElabM (Array (Name × Expr × Expr)) := do
+  let visible := fields.filter (!shadowed.contains ·.name)
+  let original := fun (field : StateComponent) => do
+    let ty ← Term.elabType (← field.typeStx)
+    return (field.name, ty, ← elabStateFieldView field ty)
+  -- A postponed continuation can outlive the action's dynamic scope.
+  if (← currentVeilDoContext).isNone then return ← visible.mapM original
+  let ctx ← getLCtx
+  -- Auxiliary declarations have separate qualified-name resolution rules.
+  unless ctx.auxDeclToFullName.isEmpty do return ← visible.mapM original
+  let some stateDecl := ctx.findFromUserName? currentStateBindingName | return ← visible.mapM original
+  let some repDecl := ctx.findFromUserName? fieldRepresentationName | return ← visible.mapM original
+  let state := stateDecl.toExpr
+  let representation := repDecl.toExpr
+  let stateTy ← instantiateMVars stateDecl.type
+  let repTy ← instantiateMVars repDecl.type
+  if stateTy.hasMVar || repTy.hasMVar then return ← visible.mapM original
+  let allowed := (Lean.collectFVars (Lean.collectFVars {} stateTy) repTy).fvarIds.foldl
+    (init := ({} : FVarIdSet).insert repDecl.fvarId) (·.insert ·)
+  -- A local with the full dotted name takes precedence over projection notation.
+  let localProjections : NameSet := ctx.foldl (init := {}) fun names decl =>
+    if currentStateBindingName.isPrefixOf decl.userName then names.insert decl.userName else names
+  let cache ← fieldViewCacheExt.get
+  let mut cachedViews := match cache with
+    | some cache =>
+      if cache.stateTy == stateTy && cache.representation == representation then cache.views else {}
+    | none => {}
+  let mut changed := false
+  let mut views := #[]
+  for field in visible do
+    let ty ← Term.elabType (← field.typeStx)
+    let targetTy ← instantiateMVars ty
+    let qualifiedLocal := localProjections.contains (currentStateBindingName ++ field.name)
+    if !qualifiedLocal then
+      if let some prev := cachedViews.find? field.name then
+        if prev.declaredTy == targetTy then
+          views := views.push (field.name, ty, prev.body.instantiate1 state)
+          continue
+    let value ← elabStateFieldView field ty
+    views := views.push (field.name, ty, value)
+    if !qualifiedLocal then
+      if let some recipe ← toFieldView? field targetTy value state representation allowed then
+        cachedViews := cachedViews.insert field.name recipe
+        changed := true
+  if changed then
+    fieldViewCacheExt.modify fun _ => some { stateTy, representation, views := cachedViews }
+  return views
 
 /- Opening the state binds the state itself, from a fresh monadic `get`, and
 then the logical value of each mutable field under the plain field name,
@@ -226,9 +310,7 @@ abstract all views of this opening at once. The views only read
 is bound. -/
 private def bindStateFields (shadowed : NameSet) (fields : Array StateComponent)
     (k : DoElabM Expr) : DoElabM Expr := do
-  let views ← (fields.filter (!shadowed.contains ·.name)).mapM fun field => do
-    let (ty, value) ← elabStateFieldView field
-    return (field.name, ty, value)
+  let views ← elabStateFieldViews shadowed fields
   bindAll views 0 #[]
 where
   /-- Bind `views[i:]` as `let`s, then elaborate `k` and abstract all of
