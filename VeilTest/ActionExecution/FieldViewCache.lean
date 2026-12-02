@@ -169,3 +169,23 @@ procedure expected {
 example : @changingBinder.do = @expected.do := rfl
 
 end FieldViewBinders
+
+veil module FieldViewUniverses
+
+individual x : Nat
+#gen_state
+
+def selectLevels.{u,v} (_ : Type (max u v)) (_ : Type u) (_ : Type v) : Nat := 7
+
+-- The partial application leaves a universe constraint for the following
+-- statement. Getter replay must preserve its postponement.
+/-- trace: [veil.action.cacheFieldViews] verified x -/
+#guard_msgs(trace) in
+set_option trace.veil.action.cacheFieldViews true in
+set_option veil.action.debug.verifyFieldViewCache true in
+#compare_field_views procedure postponedUniverse {
+  let f := selectLevels Type
+  return x + f Nat Type
+}
+
+end FieldViewUniverses

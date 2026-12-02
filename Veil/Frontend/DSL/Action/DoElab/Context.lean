@@ -216,6 +216,9 @@ action's metavariables, messages, info tree, and environment as they were. -/
 private def verifyCachedFieldView (field : StateComponent) (declaredTy cached : Expr) : TermElabM Unit := do
   let saved ← Term.saveState
   try
+    -- `withSynthesize` isolates pending term metavariables, but also drains
+    -- the ambient queue of universe constraints when postponement is disabled.
+    setPostponed {}
     let ordinary ← withSynthesize (postpone := .no) <| elabStateFieldView field declaredTy
     unless ← isDefEq cached ordinary do
       throwError "field view cache mismatch for `{field.name}`\ncached: {cached}\nordinary: {ordinary}"
