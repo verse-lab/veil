@@ -623,6 +623,59 @@ enums and action tags, so their projections are available in both files.
 
 To check a single action, use `#check_action <name>`.
 
+#### Refinement proofs
+
+A Veil module exposes its successful actions through `relationalTransitionSystem`.
+A refinement proof fixes a theory for each system, maps initial states, and
+matches each concrete step from related states. The simulation predicate is
+`Veil.CSLib.LTS.IsSimulation`, ported from CSLib.
+
+For a TLA+ specification `Init /\ [][Next]_vars`, import
+`Veil.Refinement.Stuttering`. The adapter `stutteringLTS` allows one native
+action or an unchanged state at each index. Prove the initial-state obligation
+and use `simulation_of_stuttering_steps` to match the actions.
+`map_stuttering_execution` then lifts the result to infinite executions.
+
+The [Paxos proof](../Examples/Refinement/Paxos/Refinement/PaxosToConsensus.lean) composes two
+such simulations. A phase 1b response raises an acceptor's promise, a first
+phase 2b response casts a vote, and a repeated response stutters. A first quorum
+decision maps to Consensus's `Choose` action. The
+[Ring proof](../Examples/Refinement/Ring/Refinement.lean) uses visible receive
+labels and silent sends. Its weak simulation transfers the abstract
+single-leader invariant to the concrete list of elected leaders.
+
+#### Model checking a refinement map
+
+Use `#check_refinement` with the concrete system on the left, the abstract
+system on the right, and their state map after `via`. For example, the
+three-acceptor, two-ballot Paxos instance reads votes from sent phase 2b messages.
+
+```lean
+open scoped Veil
+
+#check_refinement compiled (finitePaxos 3 1) refines (finiteVoting 3 1) via paxosToVoting
+```
+
+The command accepts executable system terms and can run outside a `veil module`.
+It uses the same execution modes as `#model_check`. The checker runs Veil’s
+parallel breadth-first search on `refinementProduct`. Each concrete initial
+state must map to an abstract initial state. Each reachable concrete step must
+map to an abstract step or leave the abstract state unchanged. A failure shows
+the offending initial state or labelled step alongside its abstract image.
+
+Lean code can obtain the verdict and its proof directly.
+
+```lean
+let ⟨result, correct⟩ ←
+  Veil.Refinement.checkRefinement (finitePaxos 3 1) (finiteVoting 3 1) paxosToVoting
+```
+
+The proof `correct` states that `result.refines = true` if and only if
+there exists an initialized CSLib simulation respecting this map. This checks
+the safety specification `Init /\ [][Next]_vars` on a finite reachable graph.
+Fairness clauses would require a temporal check. The finite-instance file
+checks both maps from Lamport’s lecture. [Paxos model checks](../Examples/Refinement/Paxos/Refinement/ModelCheck.lean)
+
 #### Synthesizing Invariants
 
 `#updr` tries to prove your `safety` properties automatically. It searches

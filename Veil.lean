@@ -5,3 +5,5 @@ module
 public import Veil.Base
 public import Veil.DSL
 public import Veil.Core.Tools.Synthesizer
+public import Veil.Refinement.Command
+public meta import Veil.Refinement.Command

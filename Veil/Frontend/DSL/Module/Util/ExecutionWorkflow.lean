@@ -296,7 +296,8 @@ private def elaborateInterpretedComputation (instanceId : Nat) (callExpr : Term)
       ModelChecker.Compilation.evalJsonComputation expr
     catch ex =>
       if ex.isInterrupt then throw ex
-      let some model ← (← getCurrentModule).runtimeOnlyImport? | throw ex
+      let some mod := (← localEnv.get).currentModule | throw ex
+      let some model ← mod.runtimeOnlyImport? | throw ex
       throwError "To interpret this model, add `meta import {model}` alongside its regular import in the checking file.\n{ex.toMessageData}"
 
 /-- Log model checking result. -/
@@ -309,16 +310,18 @@ private def logModelCheckResult (kind : TraceDisplay.ResultKind) (stx : Syntax)
   if isViolation && violationIsError then logErrorAt stx msg else logInfoAt stx msg
 
 /-- Allocate a model check context with progress tracking. -/
-private def allocExecutionContext (mod : Module) (stx : Syntax)
+private def allocExecutionContext (mod : Option Module) (stx : Syntax)
     (parallelCfg : Option ModelChecker.ParallelConfig)
     (resultKind : TraceDisplay.ResultKind) (initialProgress : ModelChecker.Concrete.ProgressDetails) :
     CommandElabM ExecutionContext := do
   let (instanceId, cancelToken) ← ModelChecker.Concrete.allocProgressInstance initialProgress
+  let ctx : ExecutionContext := { stx, instanceId, cancelToken, parallelCfg, resultKind, assertionSources := {} }
+  let some mod := mod | return ctx
   let assertionSources := (← getAssertions).filterMap fun _ a =>
     if a.source.moduleName == mod.name then some a.source else none
   let (actions, properties) ← getDeclSources mod
   let sources := infoviewSources actions properties (← IO.currentDir)
-  return { stx, instanceId, cancelToken, assertionSources, parallelCfg, resultKind, sources }
+  return { ctx with assertionSources, sources }
 
 /-- Handle errors in model checking computations. -/
 private def handleModelCheckError (ctx : ExecutionContext) (e : Exception) : CommandElabM Unit := do
@@ -677,7 +680,7 @@ command spent generating the module's executable definitions, is reported by
 `veil.modelChecker.buildOnly`. `initialProgress` supplies the command-specific metrics before
 execution starts. -/
 def run (command : ModelChecker.Compilation.CompiledCommandSpec)
-    (kind : TraceDisplay.ResultKind) (mod : Module) (stx : Syntax)
+    (kind : TraceDisplay.ResultKind) (mod : Option Module) (stx : Syntax)
     (mode : ModelCheckingMode) (callExpr : Term)
     (initialProgress : ModelChecker.Concrete.ProgressDetails)
     (parallelCfg : Option ModelChecker.ParallelConfig := none)
