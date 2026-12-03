@@ -21,7 +21,7 @@ veil module LectureConsensus
 -- `Fin 3` represents Value = {a, b, c}. The `Inv` safety clause checks
 -- Cardinality(chosen) ≤ 1 and the type enforces chosen ⊆ Value. The finite
 -- instance makes chosen finite. `termination true` matches CHECK_DEADLOCK FALSE.
-#model_check interpreted { value := Fin 3 } {} (sequential := true)
+#model_check compiled { value := Fin 3 } {} (sequential := true)
 
 end LectureConsensus
 
@@ -37,7 +37,7 @@ veil module LectureVoting
 -- The two invariants check Inv, with TypeOK provided by the field types.
 -- The checker validates quorum intersection and the injective ballot numbering
 -- before exploring. `termination true` matches CHECK_DEADLOCK FALSE.
-#model_check interpreted
+#model_check compiled
   { acceptor := Fin 3, ballot := Fin 3, value := Fin 2, quorum := MinQuorum (Fin 3),
     ballotNumber := Fin.val } {} (sequential := true)
 
@@ -55,7 +55,7 @@ veil module LecturePaxos
 -- −1 and the model value None. The invariants check Inv, with TypeOK provided
 -- by the field types. The checker validates both assumptions before exploring.
 -- `termination false` matches TLC's default deadlock checking.
-#model_check interpreted
+#model_check compiled
   { acceptor := Fin 3, ballot := Fin 2, value := Fin 2, quorum := MinQuorum (Fin 3),
     ballotNumber := Fin.val } {} (sequential := true)
 
