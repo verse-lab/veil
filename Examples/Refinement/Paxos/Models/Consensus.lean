@@ -25,8 +25,6 @@ action Choose (v : value) {
 
 safety [Inv] ∀ v w, chosen v → chosen w → v = w
 
-termination true
-
 #gen_spec
 
 end LectureConsensus

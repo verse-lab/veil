@@ -63,8 +63,6 @@ action VoteFor (a : acceptor) (b : ballot) (v : value) {
 invariant [VotesSafe] ∀ a b v, votes a b v → SafeAt b v
 invariant [OneValuePerBallot] ∀ a c b v w, votes a b v → votes c b w → v = w
 
-termination true
-
 #gen_spec
 
 end LectureVoting
