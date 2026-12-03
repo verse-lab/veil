@@ -1263,11 +1263,11 @@ def Module.generateDeferredWPs (mod : Module) : CommandElabM Unit := do
         if ex.isInterrupt then throw ex
         logException ex
 
-/-- Register declarations and generate the verification interface in source
-order. The executable definitions can be prepared by a parallel worker. -/
-private def Module.finishProcedure (mod : Module) (pi : ProcedureInfo)
-    (ps : ProcedureSpecification) (deriveTransition? : Bool)
-    (defineInternal defineExternal : TermElabM Unit) : CommandElabM Module := do
+/- The implementation of this method _could_ be split into two distinct
+parts (i.e. registering the action, then elaboration the definitions),
+but that would eliminate opportunities for async elaboration. -/
+def Module.defineProcedureCore (mod : Module) (pi : ProcedureInfo)
+  (eDo : Expr) (ps : ProcedureSpecification) (deriveTransition? : Bool) : CommandElabM Module := do
   withTraceNode `veil.perf.extract (fun _ => return s!"defineProcedureCore {pi.name}") do
     let deferWP := veil.deferVCGeneration.get (← getOptions)
     -- If the option was set for earlier declarations of this module but is
@@ -1282,15 +1282,18 @@ private def Module.finishProcedure (mod : Module) (pi : ProcedureInfo)
     let (mod, extKind) ← mod.registerDerivedActionDefinition ps Mode.external
     -- Elaborate the definitions in the Lean environment
     liftTermElabM $ do
-      defineInternal
-      let nmInt := pi.nameInMode Mode.internal
+      let nmDo := pi.nameInMode .none
+      let _nmDo_fullyQualified ← addVeilDefinition nmDo eDo (attr := #[{name := `reducible}])
+      let (nmInt, eInt) ← elabProcedureInMode pi Mode.internal
+      let _nmInt_fullyQualified ← addVeilDefinition nmInt eInt (attr := #[{name := `actSimp}])
       unless deferWP do
         AuxiliaryDefinitions.defineWp mod nmInt .internal intKind deriveTransition?
 
       -- Procedures are never considered in their external view, so save some
       -- time by not elaborating those definitions.
       if pi matches .initializer | .action _ _ then do
-        defineExternal
+        let (nmExt, eExt) ← elabProcedureInMode pi Mode.external
+        let _nmExt_fullyQualified ← addVeilDefinition nmExt eExt (attr := #[{name := `actSimp}])
         unless deferWP do
           mod.defineExternalVerificationDefinitions pi extKind deriveTransition?
     if deferWP then
@@ -1302,15 +1305,6 @@ private def Module.finishProcedure (mod : Module) (pi : ProcedureInfo)
         m.insert mod.name (((m.find? mod.name).getD #[]).push d))
     return mod
 
-def Module.defineProcedureCore (mod : Module) (pi : ProcedureInfo)
-    (eDo : Expr) (ps : ProcedureSpecification) (deriveTransition? : Bool) : CommandElabM Module :=
-  mod.finishProcedure pi ps deriveTransition? (do
-    discard <| addVeilDefinition (pi.nameInMode .none) eDo (attr := #[{name := `reducible}])
-    let (nm, body) ← elabProcedureInMode pi Mode.internal
-    discard <| addVeilDefinition nm body (attr := #[{name := `actSimp}])) (do
-    let (nm, body) ← elabProcedureInMode pi Mode.external
-    discard <| addVeilDefinition nm body (attr := #[{name := `actSimp}]))
-
 def Module.defineProcedure (mod : Module) (pi : ProcedureInfo) (br : Option (TSyntax ``Lean.explicitBinders)) (spec : Option ActionSyntax) (l : ActionSyntax) (stx : Syntax) : CommandElabM Module := do
   -- Obtain `extraParams` so we can register the action
   let actionBinders ← (← mod.declarationBaseParams (.procedure pi)).mapM (·.binder)
@@ -1318,147 +1312,6 @@ def Module.defineProcedure (mod : Module) (pi : ProcedureInfo) (br : Option (TSy
   let (mod, extraParams) ← liftTermElabM $ mod.canonicalizeExtraParams extraParams
   let ps := ProcedureSpecification.mk pi (← explicitBindersToParameters br pi.name) extraParams spec l stx
   mod.defineProcedureCore pi eDo ps true
-
-/-- A source action or procedure prepared for concurrent elaboration. -/
-structure ParallelAction where
-  info : ProcedureInfo
-  binders : Option (TSyntax ``Lean.explicitBinders)
-  spec : Option ActionSyntax
-  body : ActionSyntax
-  ref : Syntax
-  assertionSites : Nat
-
-/-- Publish the executable views in a native Lean declaration branch. Nested
-matcher declarations and generated Decidable type abbreviations then follow
-their parent declaration through the same kernel and environment machinery as
-auxiliaries of an ordinary Lean declaration. The actSimp attributes and view compilation
-are applied on the main branch after the workers finish. -/
-private def ParallelAction.elaborate (decl : ParallelAction) (mod : Module) :
-    CommandElabM ProcedureSpecification := do
-  let pi := decl.info
-  let binders ← (← mod.declarationBaseParams (.procedure pi)).mapM (·.binder)
-  let extra ← liftTermElabMWithBinders binders fun vs => do
-    let (extra, body) ← elabProcedureBody vs pi decl.binders decl.body
-    discard <| addVeilDefinition (pi.nameInMode .none) body (compile := false) (attr := #[{name := `reducible}])
-    let (nm, body) ← elabProcedureInMode pi .internal
-    discard <| addVeilDefinitionAsync nm body (compile := false)
-    if pi matches .action _ _ then
-      let (nm, body) ← elabProcedureInMode pi .external
-      discard <| addVeilDefinitionAsync nm body (compile := false)
-    return extra
-  return .mk pi (← explicitBindersToParameters decl.binders pi.name) extra decl.spec decl.body decl.ref
-
-private def completeActionView (name : Name) (attr? : Option Name := none) : TermElabM Unit := do
-  let name := (← getCurrNamespace) ++ name
-  let .defnInfo decl ← getConstInfo name | throwError "expected action definition {name}"
-  compileDecl (.defnDecl decl)
-  enableRealizationsForConst name
-  if let some attr := attr? then Term.applyAttributes name #[{ name := attr }]
-
-private structure ActionResult where
-  spec? : Option ProcedureSpecification
-  assertions : Array Assertion
-  state : Command.State
-
-/-- Lean's declaration branches carry constant information and keyed extension
-state, but namespace and realization registrations are local to the branch.
-Restore these on the command thread, in particular the realization context
-that generates a matcher's equations on first use by WP simplification. -/
-private def restoreActionAuxiliaries (owners : NameTrie Environment)
-    (specs : Array ProcedureSpecification) : CommandElabM Unit := do
-  -- Publish the executable views before capturing any realization contexts.
-  -- Lean 4.35's recursive lookup can lose an ancestor on a missing trie edge:
-  -- realizing match equations under act.do.match_1 creates a partial main-
-  -- branch path act.do, hiding its sibling act.do._sparseCasesOn_2. The act.do
-  -- link preserves the subtree, including its compiler and matcher extensions.
-  for ps in specs do
-    let name := (← getCurrNamespace) ++ ps.name
-    let some worker := owners.find? name | unreachable!
-    for view in #[toDoName name, toExtName name] do
-      if !worker.containsOnBranch view then continue
-      let env ← getEnv
-      let link ← env.addConstAsync view .defn
-      link.commitConst worker
-      -- The action already submitted this declaration to the kernel.
-      link.commitCheckEnv env
-      setEnv link.mainEnv
-  for c in ← (← getEnv).getLocalConstantInfos (skipTheoremSubDecls := true) do
-    let name := privateToUserName c.name
-    let some worker := owners.findLongestPrefix? name | continue
-    let mut ns := name
-    while !ns.isAnonymous && !(← getEnv).isNamespace ns do
-      if worker.isNamespace ns then modifyEnv (·.registerNamespace ns)
-      ns := ns.getPrefix
-    if worker.areRealizationsEnabledForConst c.name then
-      liftCoreM <| enableRealizationsForConst c.name
-
-/-- Reserve the action name before forking. Lookup of an earlier action
-(including one introduced by macro expansion) waits on its environment
-branch. The caller retries failed runs through the individual command elaborators. -/
-def Module.defineParallelActions (mod : Module) (actions : Array ParallelAction) : CommandElabM Module := do
-  let mut next := (← globalEnv.get).assertions.maxId
-  let mut tasks := #[]
-  for decl in actions do
-    let first := next
-    let sites := decl.assertionSites
-    next := next + sites
-    let name := (← getCurrNamespace) ++ decl.info.name
-    if (← getEnv).contains name then throwErrorAt decl.ref "declaration {name} already exists"
-    let branch ← (← getEnv).addConstAsync name .defn
-    let run ← withRef decl.ref <| Command.wrapAsync (cancelTk? := (← read).cancelTk?) fun () => do
-      let tid ← IO.getTID
-      modify fun s => { s with
-        env := branch.asyncEnv
-        messages := {}
-        snapshotTasks := #[]
-        infoState := { enabled := s.infoState.enabled }
-        traceState := { tid } }
-      modifyEnv (parallelActionAssertions.setState · (some { next := first }))
-      let spec? ← try
-          let spec ← decl.elaborate mod
-          let allocated := ((parallelActionAssertions.getState (← getEnv)).get!).entries.size
-          if (← get).messages.hasErrors || allocated != sites then pure none
-          else
-            branch.commitCheckEnv (← getEnv)
-            pure (some spec)
-        catch e =>
-          logException e
-          pure none
-      let entries := ((parallelActionAssertions.getState (← getEnv)).get!).entries
-      return { spec?, assertions := entries, state := ← get : ActionResult }
-    setEnv branch.mainEnv
-    tasks := tasks.push (← (run ()).asTask)
-  let mut owners : NameTrie Environment := {}
-  let mut specs := #[]
-  let mut failed := false
-  for task in tasks do
-    let result ← liftExcept task.get
-    let st := result.state
-    modify fun s => { s with
-      messages := s.messages ++ st.messages
-      snapshotTasks := s.snapshotTasks ++ st.snapshotTasks
-      traceState.traces := s.traceState.traces ++ st.traceState.traces
-      infoState.trees := s.infoState.trees ++ st.infoState.trees
-      infoState.lazyAssignment := st.infoState.lazyAssignment.foldl (init := s.infoState.lazyAssignment) fun m k v => m.insert k v }
-    if let some spec := result.spec? then
-      owners := owners.insert ((← getCurrNamespace) ++ spec.name) st.env
-      specs := specs.push spec
-      globalEnv.modify fun g => { g with assertions := result.assertions.foldl (init := g.assertions) fun a entry =>
-        { maxId := max a.maxId (entry.id + 1), find := a.find.insert entry.id entry } }
-    else
-      failed := true
-  if failed then throwAbortCommand
-  restoreActionAuxiliaries owners specs
-  let mut mod := mod
-  for ps in specs do
-    mod ← withRef ps.userSyntax do
-      let (mod, extraParams) ← liftTermElabM <| mod.canonicalizeExtraParams ps.extraParams
-      let pi := ps.info
-      mod.finishProcedure pi { ps with extraParams } true (do
-        completeActionView (pi.nameInMode .none)
-        completeActionView (pi.nameInMode Mode.internal) `actSimp) (do
-        completeActionView (pi.nameInMode Mode.external) `actSimp)
-  return mod
 
 /-- When `act` is given in the transition form, `act.ext.tr` will be defined
 based on its syntax, and `act.do`, `act` and `act.ext` will be defined

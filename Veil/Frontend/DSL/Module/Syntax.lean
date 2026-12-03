@@ -272,37 +272,6 @@ scoped syntax (name := procedureDefinition) procedureKind ident (explicitBinders
 
 scoped syntax (name := procedureDefinitionWithSpec) procedureKind ident (explicitBinders)? doSeq "{" doSeq "}" : command
 
-/-- Parse a run at the outermost command boundary. Parse every following
-command with Lean's usual parser, including its trailing parsers (e.g. `in`).
-A scoped or macro-generated command consequently keeps its normal extent. -/
-partial def adjacentActionCommands : Parser where
-  info := (symbol "action" <|> symbol "procedure").info
-  fn := fun c s => Id.run do
-    let isAction := fun (stx : Syntax) => stx.isOfKind ``procedureDefinition || stx.isOfKind ``procedureDefinitionWithSpec
-    unless c.quotDepth == 0 && s.stxStack.toSubarray.start == 0 && s.stackSize == 1 &&
-        isAction s.stxStack.back do
-      return s.mkError "expected adjacent top-level actions"
-    let rec consume (s : ParserState) (cmds : Array Syntax) : ParserState := Id.run do
-      let token := tokenFn [] c s
-      if !token.hasError && (token.stxStack.back.isToken "action" || token.stxStack.back.isToken "procedure") then
-        let next := Lean.Parser.topLevelCommandParserFn c s
-        if !next.hasError && next.recoveredErrors.size == s.recoveredErrors.size && isAction next.stxStack.back then
-          let cmd := next.stxStack.back
-          return consume next.popSyntax (cmds.push cmd)
-      if cmds.isEmpty then return s.mkError "expected another action or procedure"
-      return s.pushSyntax (mkNullNode cmds)
-    return consume s #[]
-
-open PrettyPrinter.Formatter in
-@[combinator_formatter adjacentActionCommands] def adjacentActionsFormatter :=
-  manyNoAntiquot.formatter (categoryParser.formatter `command *> pushLine)
-
-open PrettyPrinter.Parenthesizer in
-@[combinator_parenthesizer adjacentActionCommands] def adjacentActionsParenthesizer :=
-  manyNoAntiquot.parenthesizer (categoryParser.parenthesizer `command 0)
-
-scoped syntax (name := actionRun) command adjacentActionCommands : command
-
 /- ## Assertions -/
 
 declare_syntax_cat propertyName

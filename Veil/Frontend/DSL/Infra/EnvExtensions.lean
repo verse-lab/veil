@@ -101,24 +101,8 @@ or in an imported one. -/
 def getExecutableModule? [Monad m] [MonadEnv m] (name : Name) : m (Option ExecutableModule) :=
   return (executableModuleExt.getState (← getEnv))[name]?
 
-/-- The worker's assertion range starts after the source sites in all earlier
-actions of the run. The scheduler checks its actual allocation count before
-publishing the run. -/
-structure ParallelActionAssertions where
-  next : AssertionId
-  entries : Array Assertion := #[]
-  deriving Inhabited
-
-initialize parallelActionAssertions : EnvExtension (Option ParallelActionAssertions) ←
-  registerEnvExtension (pure none) (asyncMode := .local)
-
 def mkNewAssertion [Monad m] [MonadEnv m] [MonadError m] (proc : Name) (stx : Syntax) : m AssertionId := do
   let mod ← getCurrentModule (errMsg := "Cannot have a Veil assertion outside of a module")
-  if let some pending := parallelActionAssertions.getState (← getEnv) then
-    let a : Assertion := { id := pending.next, ctx := { module := mod.name, procedure := proc, stx } }
-    modifyEnv (parallelActionAssertions.setState · (some { pending with
-      next := pending.next + 1, entries := pending.entries.push a }))
-    return a.id
   let gctx ← globalEnv.get
   let actx := gctx.assertions
   let assert := { id := actx.maxId, ctx := { module := mod.name, procedure := proc, stx := stx } }

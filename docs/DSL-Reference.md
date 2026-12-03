@@ -297,34 +297,6 @@ action send (n : node) {
 
 Actions can themselves be called from other actions and procedures.
 
-#### Action elaboration
-
-Veil can elaborate independent bodies of consecutive imperative `action` and
-`procedure` declarations concurrently. Write them as ordinary declarations.
-Lean's worker count controls the available parallelism (for example, `lean -j4`).
-
-```lean
-individual ready : Bool
-
-procedure readReady { return ready }
-action signal { ready := true }
-action consume {
-  let wasReady ← readReady
-  require wasReady
-  ready := false
-}
-```
-
-Here `readReady` and `signal` can elaborate concurrently. Resolving the call
-in `consume` requires the inferred return type of `readReady`. Commands between
-actions, such as a theorem or a change of options, take effect in source order.
-Bodies containing tactics or custom syntax can inspect the environment, so Veil
-elaborates them after publishing the preceding actions.
-
-`set_option trace.veil.parallelActions true` reports which actions Veil scheduled
-together. Lean extensions that override standard elaborators and depend on
-source-order execution can use `set_option Elab.async false`.
-
 #### Two-State Transitions
 
 Besides imperative `action`s, transitions can be defined directly as two-state
