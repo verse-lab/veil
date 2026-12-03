@@ -18,14 +18,18 @@ private meta def rendezvous (participant : Nat) : TermElabM Unit := do
     IO.sleep 10
   throwError "the other action body did not start"
 
-scoped elab "parallel_action_rendezvous%" participant:num : term => do
-  rendezvous participant.getNat
-  return mkConst ``Bool.true
-
-/-- Elaborate the guard and its automatic arguments before signaling the other worker. -/
-scoped elab "parallel_action_guard%" guard:term : term => do
-  let value ← elabTerm guard (some (.sort .zero))
-  rendezvous 1
+/-- Instrument normal parenthesized expressions in the two probe bodies. The
+scheduler sees ordinary action syntax. The second probe elaborates the ghost
+call and its automatic arguments before releasing the first body. -/
+@[term_elab Lean.Parser.Term.paren] public meta def observeProbe : TermElab := fun stx expectedType? => do
+  let some decl ← getDeclName? | throwUnsupportedSyntax
+  let `(($e:ident)) := stx | throwUnsupportedSyntax
+  let i ← match decl, e.getId with
+    | `Rendezvous.helper.do, `signalLeft => pure 0
+    | `Rendezvous.independent.do, `observed => pure 1
+    | _, _ => throwUnsupportedSyntax
+  let value ← elabTerm e expectedType?
+  rendezvous i
   return value
 
 end VeilTest.ParallelActionProbe

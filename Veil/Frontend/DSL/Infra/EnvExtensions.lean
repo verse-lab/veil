@@ -101,12 +101,11 @@ or in an imported one. -/
 def getExecutableModule? [Monad m] [MonadEnv m] (name : Name) : m (Option ExecutableModule) :=
   return (executableModuleExt.getState (← getEnv))[name]?
 
-/-- Branch-local allocation for a group of parallel actions. Each worker owns
-one residue class starting at the first free assertion ID. The command merges
-the recorded source locations when it joins the workers. -/
+/-- The worker's assertion range starts after the source sites in all earlier
+actions of the run. The scheduler checks its actual allocation count before
+publishing the run. -/
 structure ParallelActionAssertions where
   next : AssertionId
-  stride : Nat
   entries : Array Assertion := #[]
   deriving Inhabited
 
@@ -118,7 +117,7 @@ def mkNewAssertion [Monad m] [MonadEnv m] [MonadError m] (proc : Name) (stx : Sy
   if let some pending := parallelActionAssertions.getState (← getEnv) then
     let a : Assertion := { id := pending.next, ctx := { module := mod.name, procedure := proc, stx } }
     modifyEnv (parallelActionAssertions.setState · (some { pending with
-      next := pending.next + pending.stride, entries := pending.entries.push a }))
+      next := pending.next + 1, entries := pending.entries.push a }))
     return a.id
   let gctx ← globalEnv.get
   let actx := gctx.assertions

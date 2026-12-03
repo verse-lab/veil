@@ -16,22 +16,36 @@ veil module Rendezvous
 individual flag : Bool
 ghost relation observed := flag = false
 set_option veil.deferVCGeneration true
-parallel_actions {
-  procedure helper { return parallel_action_rendezvous% 0 }
-  action independent {
-    require parallel_action_guard% observed
-    flag := true
-  }
-  action caller { let b ← helper; flag := b }
+abbrev signalLeft := true
+procedure helper { return (signalLeft) }
+action independent {
+  require (observed)
+  flag := true
 }
+action caller { let b ← helper; flag := b }
 def initial : State FieldConcreteType := { flag := false }
 #guard (__veil_exec_action% {} {} initial caller) == [.success () { flag := true }]
 #guard (__veil_exec_action% {} {} initial independent) == [.success () { flag := true }]
 #guard (__veil_exec_action% {} {} { flag := true } independent.ext) == []
+-- Recovery commits valid neighbors and numbers their assertions consecutively.
+action beforeError { assert flag }
+action broken { flag := noSuchValue }
+action afterError { assert flag }
+run_cmd do
+  let env ← Lean.getEnv
+  let rows := (← Veil.globalEnv.get).assertions.find
+  unless env.contains `Rendezvous.beforeError && env.contains `Rendezvous.afterError &&
+      !env.contains `Rendezvous.broken &&
+      rows[(1 : Int)]?.any (·.ctx.procedure == `beforeError) &&
+      rows[(2 : Int)]?.any (·.ctx.procedure == `afterError) do
+    Lean.throwError "incorrect recovery after a failed action"
 end Rendezvous
 "#
   let result ← IO.Process.output { cmd := (← IO.appPath).toString, args := #["-j4", "--stdin"] } probe
-  unless result.exitCode == 0 do throwError "{result.stdout}{result.stderr}"
+  let errors := result.stdout.splitOn "error:"
+  unless result.exitCode == 1 && errors.length == 2 &&
+      result.stdout.contains "Error in action broken: Unknown identifier `noSuchValue`" do
+    throwError "{result.stdout}{result.stderr}"
 
 veil module ParallelActions
 
@@ -43,26 +57,24 @@ opaque allowed : Bool → Prop
 -- procedure, including its body-inferred return type.
 macro "read_flag%" : term => `($(mkIdent `readFlag))
 
-parallel_actions {
-  procedure readFlag { return flag }
-  action checkedFlag (b : Bool) {
-    assert allowed b
-    let prev ← read_flag%
-    flag := match b, prev with
-      | false, true => true
-      | true, false => true
-      | _, _ => prev
-  }
-  action checkedAgain (b : Bool) {
-    assert allowed b
-    flag := b
-  }
-  action failHere { assert false }
+procedure readFlag { return flag }
+action checkedFlag (b : Bool) {
+  assert allowed b
+  let prev ← read_flag%
+  flag := match b, prev with
+    | false, true => true
+    | true, false => true
+    | _, _ => prev
 }
+action checkedAgain (b : Bool) {
+  assert allowed b
+  flag := b
+}
+action failHere { assert false }
 
 def initial : State FieldConcreteType := { flag := false }
 #guard match __veil_exec_action% {} {} initial failHere with
-  | [.assertionFailure id _] => id == 3
+  | [.assertionFailure id _] => id == 2
   | _ => false
 
 -- Eager WP generation and downstream matcher equation realization use the
@@ -78,32 +90,41 @@ run_cmd do
   unless a.extraParams.size == 1 && a.extraParams.map (·.name) == b.extraParams.map (·.name) do
     throwError "expected both actions to use the first action's inferred Decidable parameter"
   let rows := (← globalEnv.get).assertions.find
-  unless rows[(1 : Int)]?.any (·.ctx.procedure == `checkedFlag) &&
-         rows[(2 : Int)]?.any (·.ctx.procedure == `checkedAgain) &&
-         rows[(3 : Int)]?.any (·.ctx.procedure == `failHere) do
+  unless rows[(0 : Int)]?.any (·.ctx.procedure == `checkedFlag) &&
+         rows[(1 : Int)]?.any (·.ctx.procedure == `checkedAgain) &&
+         rows[(2 : Int)]?.any (·.ctx.procedure == `failHere) do
     throwError "assertion IDs do not identify their source actions"
 
 end ParallelActions
 
-veil module FailedFirstBlock
+veil module ScopeBoundary
+-- The fallback tactic is deliberately unreachable when the preceding WP is visible.
+set_option linter.unreachableTactic false
 individual flag : Bool
+#gen_state
 
--- The block implicitly generates state. Retrying under the same name must
--- succeed after the failed block rolls back both the state and action names.
+set_option veil.deferVCGeneration true in
+action deferred { flag := true }
+action eager { flag := false }
+def detectView (b : Bool := by first | exact (let _ := @ScopeBoundary.nextAction.ext.wp; true) | exact false) := b
+action nextAction { flag := false }
+action useDefault { flag := detectView }
+action priorToTactic { flag := false }
+action examine {
+  flag := by first | exact (let _ := @priorToTactic.ext.wp; true) | exact false
+}
+def initial : State FieldConcreteType := { flag := false }
+#guard (__veil_exec_action% {} {} initial examine) == [.success () { flag := true }]
+#guard (__veil_exec_action% {} {} initial useDefault) == [.success () { flag := true }]
+
 /-- error: Error in action invalid: Unknown identifier `noSuchValue` -/
 #guard_msgs in
-parallel_actions {
-  action valid { assert flag }
-  action invalid { flag := noSuchValue }
-}
-
-run_cmd do
-  let env ← getEnv
-  unless !(env.contains `FailedFirstBlock.valid) && !(env.contains `FailedFirstBlock.invalid) do
-    throwError "failed block leaked a declaration"
-  if (← globalEnv.get).assertions.find.toArray.any (fun (_, a) => a.ctx.procedure == `valid) then
-    throwError "failed block leaked an assertion"
-
+action invalid { flag := noSuchValue }
 action valid { flag := true }
 
-end FailedFirstBlock
+run_cmd do
+  unless (← getEnv).contains `ScopeBoundary.deferred.ext.wp &&
+      (← getEnv).contains `ScopeBoundary.eager.ext.wp &&
+      (← getEnv).contains `ScopeBoundary.valid do throwError "incorrect command scope"
+
+end ScopeBoundary

@@ -394,26 +394,108 @@ def elabProcedure : CommandElab := fun stx => do
     | _ => throwUnsupportedSyntax
     localEnv.modifyModule (fun _ => new_mod)
 
-@[command_elab Veil.parallelActions]
-def elabParallelActions : CommandElab := fun stx => do
-  let `(command| parallel_actions { $cmds:command* }) := stx | throwUnsupportedSyntax
-  let mod ← getCurrentModule
-  mod.throwIfSpecAlreadyFinalized
-  let actions ← cmds.mapM fun cmd => do
-    let (info, binders, body) ← match cmd with
-      | `(command| action $nm:ident $br:explicitBinders ? { $l:doSeq }) => pure (ProcedureInfo.action nm.getId, br, l)
-      | `(command| procedure $nm:ident $br:explicitBinders ? { $l:doSeq }) => pure (ProcedureInfo.procedure nm.getId, br, l)
-      | _ => throwErrorAt cmd "parallel_actions expects an action or procedure with an imperative body"
-    return { info, binders, body, ref := cmd : ParallelAction }
-  let initialEnv ← getEnv
+initialize registerTraceClass `veil.parallelActions
+
+/-- Only ordinary imperative statements and first-order terms are scheduled.
+A tactic, custom macro, field notation, or explicit generated name can inspect
+an earlier declaration's verification interface or attributes. Such a command
+is elaborated with the complete preceding environment. -/
+private def workerSyntax : NameSet := .ofList [
+  `null, `num, `hygieneInfo, `Lean.explicitBinders, `Lean.bracketedExplicitBinders,
+  `Lean.unbracketedExplicitBinders, `Lean.binderIdent,
+  `Lean.Parser.Term.doSeqIndent, `Lean.Parser.Term.doSeqBracketed, `Lean.Parser.Term.doSeqItem,
+  `Lean.Parser.Term.doReassign, `Lean.Parser.Term.doLet, `Lean.Parser.Term.doLetArrow, `Lean.Parser.Term.doIdDecl,
+  `Lean.Parser.Term.doReturn, `Lean.Parser.Term.doExpr, `Lean.Parser.Term.doIf,
+  `Lean.Parser.Term.doIfProp, `Lean.Parser.Term.letIdDeclNoBinders, `Lean.Parser.Term.letIdDecl,
+  `Lean.Parser.Term.letDecl, `Lean.Parser.Term.letId, `Lean.Parser.Term.letPatDecl,
+  `Lean.Parser.Term.letConfig, `Lean.Parser.Term.app, `Lean.Parser.Term.paren,
+  `Lean.Parser.Term.hygienicLParen, `Lean.Parser.Term.forall, `Lean.Parser.Term.arrow,
+  `Lean.Parser.Term.typeAscription, `Lean.Parser.Term.unit, `termIfThenElse,
+  `«term_+_», `«term_-_», `«term_*_», `«term_=_», `«term_≠_», `«term_==_»,
+  `«term_<_», `«term_≤_», `«term_>_», `«term_≥_», `«term_∧_», `«term_∨_»,
+  `«term¬_», `«term!_», `«term_&&_», `«term_||_», `«term∃_,_»,
+  ``Veil.requireDo, ``Veil.assertDo, ``Veil.kw_require, ``Veil.kw_assert]
+
+private partial def workerAssertionSites? (stx : Syntax) (identOK : Name → Bool) : Option Nat := do
+  match stx with
+  | .atom .. => return 0
+  | .ident _ _ n _ => guard (n.isAtomic && identOK n); return 0
+  | .node _ k args =>
+    guard (workerSyntax.contains k)
+    args.foldlM (init := if k == ``Veil.requireDo || k == ``Veil.assertDo then 1 else 0)
+      fun n s => return n + (← workerAssertionSites? s identOK)
+  | .missing => none
+
+private def prepareWorker? (stx : Syntax) (identOK : Name → Bool) : Option ParallelAction := do
+  let (info, binders, spec, body) ← match stx with
+    | `(command| action $nm:ident $br:explicitBinders ? { $l:doSeq }) => pure (ProcedureInfo.action nm.getId, br, none, l)
+    | `(command| procedure $nm:ident $br:explicitBinders ? { $l:doSeq }) => pure (ProcedureInfo.procedure nm.getId, br, none, l)
+    | `(command| action $nm:ident $br:explicitBinders ? $spec:doSeq { $l:doSeq }) =>
+      pure (ProcedureInfo.action nm.getId, br, some spec, l)
+    | `(command| procedure $nm:ident $br:explicitBinders ? $spec:doSeq { $l:doSeq }) =>
+      pure (ProcedureInfo.procedure nm.getId, br, some spec, l)
+    | _ => none
+  guard info.name.isAtomic
+  if let some br := binders then discard <| workerAssertionSites? br identOK
+  let assertionSites ← workerAssertionSites? body identOK
+  return { info, binders, spec, body, ref := stx, assertionSites }
+
+/-- Elaborate using the ordinary command entry point, with a separate message
+log and transaction for each command as in the frontend. -/
+private def elabSingleAction (stx : Syntax) : CommandElabM Unit := do
+  let initial ← get
+  modify ({ · with messages := {} })
+  withReader (fun ctx => { ctx with cmdPos := stx.getPos?.getD ctx.cmdPos }) <| elabCommand stx
+  modify fun s => { s with
+    messages := initial.messages ++ s.messages
+    env := if s.messages.hasErrors then initial.env else s.env }
+
+private def elabWorkerRun (run : Array ParallelAction) : CommandElabM Unit := do
+  if run.isEmpty then return
+  if h : run.size = 1 then return ← elabSingleAction run[0].ref
+  let initial ← get
+  modify ({ · with messages := {} })
   try
+    let mod ← getCurrentModule
+    mod.throwIfSpecAlreadyFinalized
     let mod ← mod.ensureStateIsDefined
-    let mod ← mod.defineParallelActions actions
+    let mod ← mod.defineParallelActions run
+    if (← get).messages.hasErrors then throwAbortCommand
+    modify fun s => { s with messages := initial.messages ++ s.messages }
     localEnv.modifyModule (fun _ => mod)
+    trace[veil.parallelActions] "elaborated concurrently: {run.map (·.info.name)}"
   catch e =>
-    -- The block may be the first command to generate the state declarations.
-    setEnv initialEnv
-    throw e
+    if e.isInterrupt then throw e
+    -- Discard the speculative declarations, diagnostics and info trees. Each
+    -- command is then committed or diagnosed at its own source location.
+    set initial
+    trace[veil.parallelActions] "retrying in source order: {run.map (·.info.name)}"
+    for decl in run do elabSingleAction decl.ref
+
+@[command_elab Veil.actionRun]
+def elabActionRun : CommandElab := fun stx => do
+  let commands := #[stx[0]] ++ stx[1].getArgs
+  unless Elab.async.get (← getOptions) do return ← commands.forM elabSingleAction
+  let mut run := #[]
+  for cmd in commands do
+    let mod ← getCurrentModule
+    let env ← getEnv
+    let opts ← getOptions
+    let ns ← getCurrNamespace
+    let opens ← getOpenDecls
+    -- An arbitrary Lean function may evaluate a user tactic in an autoParam.
+    -- Veil's own ghost defaults only recover the current theory and state.
+    let identOK := fun n =>
+      mod._declarations.contains n ||
+      (ResolveName.resolveGlobalName env opts ns opens n).all fun (name, _) =>
+        (env.findConstVal? name).all fun v => !(v.type.find? (·.isAppOf ``autoParam)).isSome
+    if let some decl := prepareWorker? cmd identOK then
+      run := run.push decl
+    else
+      elabWorkerRun run
+      run := #[]
+      elabSingleAction cmd
+  elabWorkerRun run
 
 @[command_elab Veil.transitionDefinition]
 def elabTransition : CommandElab := fun stx => do

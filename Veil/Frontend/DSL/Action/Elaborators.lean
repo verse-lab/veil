@@ -1319,13 +1319,14 @@ def Module.defineProcedure (mod : Module) (pi : ProcedureInfo) (br : Option (TSy
   let ps := ProcedureSpecification.mk pi (← explicitBindersToParameters br pi.name) extraParams spec l stx
   mod.defineProcedureCore pi eDo ps true
 
-/-- The declarations accepted by a parallel block. Other commands are kept
-outside the block so their arbitrary environment changes remain ordered. -/
+/-- A source action or procedure prepared for concurrent elaboration. -/
 structure ParallelAction where
   info : ProcedureInfo
   binders : Option (TSyntax ``Lean.explicitBinders)
+  spec : Option ActionSyntax
   body : ActionSyntax
   ref : Syntax
+  assertionSites : Nat
 
 /-- Publish the executable views in a native Lean declaration branch. Nested
 matcher declarations and generated Decidable type abbreviations then follow
@@ -1345,7 +1346,7 @@ private def ParallelAction.elaborate (decl : ParallelAction) (mod : Module) :
       let (nm, body) ← elabProcedureInMode pi .external
       discard <| addVeilDefinitionAsync nm body (compile := false)
     return extra
-  return .mk pi (← explicitBindersToParameters decl.binders pi.name) extra none decl.body decl.ref
+  return .mk pi (← explicitBindersToParameters decl.binders pi.name) extra decl.spec decl.body decl.ref
 
 private def completeActionView (name : Name) (attr? : Option Name := none) : TermElabM Unit := do
   let name := (← getCurrNamespace) ++ name
@@ -1393,11 +1394,14 @@ private def restoreActionAuxiliaries (owners : NameTrie Environment)
 
 /-- Reserve the action name before forking. Lookup of an earlier action
 (including one introduced by macro expansion) waits on its environment
-branch. A failed block restores its entry environment. -/
+branch. The caller retries failed runs through the individual command elaborators. -/
 def Module.defineParallelActions (mod : Module) (actions : Array ParallelAction) : CommandElabM Module := do
-  let first := (← globalEnv.get).assertions.maxId
+  let mut next := (← globalEnv.get).assertions.maxId
   let mut tasks := #[]
-  for decl in actions, i in [0:actions.size] do
+  for decl in actions do
+    let first := next
+    let sites := decl.assertionSites
+    next := next + sites
     let name := (← getCurrNamespace) ++ decl.info.name
     if (← getEnv).contains name then throwErrorAt decl.ref "declaration {name} already exists"
     let branch ← (← getEnv).addConstAsync name .defn
@@ -1409,10 +1413,11 @@ def Module.defineParallelActions (mod : Module) (actions : Array ParallelAction)
         snapshotTasks := #[]
         infoState := { enabled := s.infoState.enabled }
         traceState := { tid } }
-      modifyEnv (parallelActionAssertions.setState · (some { next := first + i, stride := actions.size }))
+      modifyEnv (parallelActionAssertions.setState · (some { next := first }))
       let spec? ← try
           let spec ← decl.elaborate mod
-          if (← get).messages.hasErrors then pure none
+          let allocated := ((parallelActionAssertions.getState (← getEnv)).get!).entries.size
+          if (← get).messages.hasErrors || allocated != sites then pure none
           else
             branch.commitCheckEnv (← getEnv)
             pure (some spec)
