@@ -8,6 +8,21 @@ public meta section
 open Lean Parser Elab Command Term
 namespace Veil
 
+/-- Freeze notation that would lose its macro rules outside the declaring file
+or scope. Leave global syntax to the temporal elaborators: for example, they
+interpret the dots in `Enabled (send · dst)` as unbound action arguments. -/
+private partial def exportFormula (env : Environment) (stx : Syntax) : MacroM Syntax := do
+  let .node info kind args := stx | return stx
+  let macros := macroAttribute.getEntries env kind
+  if let rule :: _ := macros then
+    let root? := (macroAttribute.ext.ext.getState env).stateStack.getLast?
+    let global := root?.any fun root => (root.state.table.findD kind []).any (·.declName == rule.declName)
+    let localRule := (env.setExporting false).contains rule.declName && (env.getModuleIdxFor? rule.declName).isNone
+    if localRule || !global then
+      if let some expanded ← withRef stx (expandMacro? stx) then
+        return ← Macro.withIncRecDepth stx (exportFormula env expanded)
+  return .node info kind (← Macro.withIncRecDepth stx (args.mapM (exportFormula env)))
+
 /-- Declare a temporal property for proving, model checking, or both. -/
 @[command_elab Veil.temporalDeclaration]
 def elabTemporalDeclaration : CommandElab := fun stx => do
@@ -28,7 +43,7 @@ def elabTemporalDeclaration : CommandElab := fun stx => do
     | some n => pure n.getPropertyName
     | none => fragmentDefaultName (.mkSimple s!"temporal_{mod.temporalProperties.size}")
   -- Expand local notation while its macro rules are still in scope.
-  let formula := ⟨← liftMacroM (expandMacros formula)⟩
+  let formula := ⟨← liftMacroM (exportFormula (← getEnv) formula)⟩
   let tp : TemporalProperty :=
     { name, formula, target, userSyntax := stx, openDecls := ← getOpenDecls,
       checkPending := target.needsCheck,
