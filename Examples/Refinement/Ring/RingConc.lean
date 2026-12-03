@@ -81,7 +81,7 @@ set_option veil.solver "grind+smt"
 set_option veil.smt.trust false
 #gen_spec
 
-/-! The concrete safety property is proved by CSLib simulation in `RefinementProof.lean`.
+/-! The concrete safety property is proved by CSLib simulation in `Refinement.lean`.
 The direct concrete VC proofs from the dissertation are not needed for that proof. -/
 
 end RingConc
