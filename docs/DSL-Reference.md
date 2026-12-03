@@ -636,7 +636,7 @@ action or an unchanged state at each index. Prove the initial-state obligation
 and use `simulation_of_stuttering_steps` to match the actions.
 `map_stuttering_execution` then lifts the result to infinite executions.
 
-The [Paxos proof](../Examples/Refinement/Paxos/Refinement.lean) composes two
+The [Paxos proof](../Examples/Refinement/Paxos/Refinement/PaxosToConsensus.lean) composes two
 such simulations. A phase 1b response raises an acceptor's promise, a first
 phase 2b response casts a vote, and a repeated response stutters. A first quorum
 decision maps to Consensus's `Choose` action. The
@@ -665,7 +665,7 @@ The Lean proof `correct` states that `result.refines = true` if and only if
 there exists an initialized CSLib simulation respecting this map. This checks
 the safety specification `Init /\ [][Next]_vars` on a finite reachable graph.
 Fairness clauses would require a temporal check. The finite-instance file
-checks both maps from Lamport’s lecture. [Paxos model checks](../Examples/Refinement/Paxos/ModelCheck.lean)
+checks both maps from Lamport’s lecture. [Paxos model checks](../Examples/Refinement/Paxos/Refinement/ModelCheck.lean)
 
 #### Synthesizing Invariants
 

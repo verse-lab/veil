@@ -1,12 +1,12 @@
 module
 
-public import Examples.Refinement.Paxos.Consensus
-public import Examples.Refinement.Paxos.Voting
-public import Examples.Refinement.Paxos.Paxos
+public import Examples.Refinement.Paxos.Models.Consensus
+public import Examples.Refinement.Paxos.Models.Voting
+public import Examples.Refinement.Paxos.Models.Paxos
 public import Veil.Refinement.ModelCheck
-meta import Examples.Refinement.Paxos.Consensus
-meta import Examples.Refinement.Paxos.Voting
-meta import Examples.Refinement.Paxos.Paxos
+meta import Examples.Refinement.Paxos.Models.Consensus
+meta import Examples.Refinement.Paxos.Models.Voting
+meta import Examples.Refinement.Paxos.Models.Paxos
 meta import Veil.Refinement.ModelCheck
 
 open PaxosRefinement
@@ -15,7 +15,7 @@ set_option synthInstance.maxSize 4096
 veil module LectureConsensus
 
 -- Matches `MCConsensus.tla` with `MCConsensus.cfg`.
--- From the project root, run `lake build Examples.Refinement.Paxos.ModelCheck`.
+-- From the project root, run `lake build Examples.Refinement.Paxos.Refinement.ModelCheck`.
 -- Veil and TLC both complete with 4 distinct states and agree on Inv.
 --
 -- `Fin 3` represents Value = {a, b, c}. The `Inv` safety clause checks

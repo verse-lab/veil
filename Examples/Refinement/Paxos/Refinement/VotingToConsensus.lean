@@ -1,6 +1,18 @@
 module
 
-public import Examples.Refinement.Paxos.Proof.Steps
+public import Examples.Refinement.Paxos.Refinement.Transitions
+public import Veil.Refinement.Stuttering
+
+veil module LectureConsensus
+
+-- Veil's generated verification conditions establish agreement parametrically.
+prove_veil_invariant_goal initializer Inv using wp by
+  done
+
+prove_veil_invariant_goal Choose Inv using wp by
+  done
+
+end LectureConsensus
 
 @[expose] public section
 namespace PaxosRefinement.Proof
@@ -24,35 +36,6 @@ structure VotingInv (s : Voting A B V Q num) : Prop where
   unique : ∀ a c b v w, s.votes a b v = true → s.votes c b w = true → v = w
   safe : ∀ a b v, s.votes a b v = true → Safe s b v
 
-/-- Votes accumulate. Once an acceptor promises a higher ballot, its votes at
-a lower ballot cannot change, even if it has never voted there. -/
-structure Progress (s t : Voting A B V Q num) : Prop where
-  vote : ∀ a b v, s.votes a b v = true → t.votes a b v = true
-  bal : ∀ a, ballotRank num (s.maxBal a) ≤ ballotRank num (t.maxBal a)
-  frozen : ∀ a b v, num b + 1 < ballotRank num (s.maxBal a) →
-    t.votes a b v = true → s.votes a b v = true
-
-omit [Membership A Q] in
-theorem promiseProgress (s : Voting A B V Q num) (a : A) (b : B)
-    (h : ballotRank num (s.maxBal a) ≤ num b + 1) : Progress s (promise s a b) := by
-  constructor
-  · exact fun _ _ _ h => h
-  · intro x
-    by_cases e : a = x
-    · subst x; simpa [promise, setAt, ballotRank] using h
-    · simp [promise, setAt, e]
-  · exact fun _ _ _ _ h => h
-
-omit [Membership A Q] in
-theorem castProgress (s : Voting A B V Q num) (a : A) (b : B) (v : V)
-    (h : ballotRank num (s.maxBal a) ≤ num b + 1) : Progress s (castVote s a b v) := by
-  refine ⟨?_, (promiseProgress s a b h).bal, ?_⟩
-  · intro x y z hold; simp [castVote, hold]
-  · intro x y z hlt hv
-    by_cases e : a = x ∧ b = y ∧ v = z
-    · obtain ⟨rfl, rfl, rfl⟩ := e; omega
-    · simpa [castVote, e] using hv
-
 theorem Progress.safe {s t : Voting A B V Q num} (p : Progress s t) {b v}
     (h : Safe s b v) : Safe t b v := by
   intro d hd
@@ -61,18 +44,6 @@ theorem Progress.safe {s t : Voting A B V Q num} (p : Progress s t) {b v}
   rcases hq a ha with hv | ⟨hlt, hn⟩
   · exact Or.inl (p.vote _ _ _ hv)
   · exact Or.inr ⟨Nat.lt_of_lt_of_le hlt (p.bal a), fun w hw => hn w (p.frozen _ _ _ hlt hw)⟩
-
-theorem Progress.shows {s t : Voting A B V Q num} (p : Progress s t) {q : Q} {b v}
-    (h : ShowsSafeAt num s.votes s.maxBal q b v) :
-    ShowsSafeAt num t.votes t.maxBal q b v := by
-  obtain ⟨hbal, c, hc, hv, hn⟩ := h
-  refine ⟨fun a ha => Nat.le_trans (hbal a ha) (p.bal a), c, hc, ?_, ?_⟩
-  · intro n he
-    obtain ⟨a, ha, hw⟩ := hv n he
-    exact ⟨a, ha, p.vote _ _ _ hw⟩
-  · intro d hd hdb a ha w hw
-    have := hbal a ha
-    exact hn d hd hdb a ha w (p.frozen _ _ _ (by change num b + 1 ≤ _ at this; omega) hw)
 
 private theorem showsSafe {s : Voting A B V Q num} (inv : VotingInv s)
     (inj : ∀ b c, num b = num c → b = c) {q : Q} {b v}
@@ -172,4 +143,30 @@ theorem votingMatch {s t : Voting A B V Q num} (p : Progress s t) (inv : VotingI
     apply Bool.eq_iff_iff.mpr; simp only [decide_eq_true_eq]; exact ⟨mono, fun h => Classical.byContradiction fun hn => fresh ⟨w, h, hn⟩⟩
 
 end
+
+open Veil CSLib RelationalTransitionSystem Classical
+
+variable {A B V Q : Type} [Inhabited A] [Inhabited B] [Inhabited V] [Inhabited Q]
+  [Membership A Q] {num : B → Nat}
+
+theorem votingInitial (assumptions : (votingSystem A B V Q num).assumptions {}) {s : Voting A B V Q num}
+    (h : (votingSystem A B V Q num).init {} s) : VotingInv s ∧ (consensusSystem V).init {} (toConsensus s) := by
+  obtain rfl := (votingInit _).mp h
+  refine ⟨⟨by simp, by simp⟩, (consensusInit _).mpr ?_⟩
+  apply congrArg LectureConsensus.State.mk
+  funext v
+  apply Eq.symm
+  apply decide_eq_false
+  rintro ⟨_, q, hq⟩
+  obtain ⟨a, ha, _⟩ := assumptions.1 q q
+  exact Bool.noConfusion (hq a ha)
+
+theorem votingRefinesConsensus (h : (votingSystem A B V Q num).assumptions {}) :
+    LTS.IsSimulation ((votingSystem A B V Q num).stutteringLTS {}) ((consensusSystem V).stutteringLTS {})
+      (fun s t => VotingInv s ∧ toConsensus s = t) := by
+  apply simulation_of_stuttering_steps
+  intro s inv label t step
+  obtain ⟨p, post⟩ := votingPreserves inv h.2 step
+  exact ⟨post, votingMatch p post h.1 h.2⟩
+
 end PaxosRefinement.Proof

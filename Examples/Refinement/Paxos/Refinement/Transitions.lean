@@ -1,13 +1,12 @@
 module
 
-public import Examples.Refinement.Paxos.Consensus
-public import Examples.Refinement.Paxos.Voting
-public import Examples.Refinement.Paxos.Paxos
+public import Examples.Refinement.Paxos.Models.Consensus
+public import Examples.Refinement.Paxos.Models.Voting
+public import Examples.Refinement.Paxos.Models.Paxos
 
 /-!
-Forward simulations for Lamport's lecture specifications. All state and step
-types below come from the three Veil modules. Each simulation permits a
-stuttering step, as in the source TLA+ specifications.
+Characterizations of the three Veil models’ initial states and transitions,
+and the monotonicity of votes and promises used by both simulations.
 -/
 
 @[expose] public section
@@ -161,6 +160,38 @@ theorem chooseStep (s t : Consensus V) (v : V) :
   simp only [consensusSystem, LectureConsensus.relationalTransitionSystem, LectureConsensus.Next, LectureConsensus.NextAct]
   erw [LectureConsensus.Choose.ext.derived_eq _ _ V _ v]
   unfold_consensus
+
+end
+
+section
+variable {A B V Q : Type} {num : B → Nat}
+
+/-- Votes accumulate. Once an acceptor promises a higher ballot, its votes at
+a lower ballot cannot change, even if it has never voted there. -/
+structure Progress (s t : Voting A B V Q num) : Prop where
+  vote : ∀ a b v, s.votes a b v = true → t.votes a b v = true
+  bal : ∀ a, ballotRank num (s.maxBal a) ≤ ballotRank num (t.maxBal a)
+  frozen : ∀ a b v, num b + 1 < ballotRank num (s.maxBal a) →
+    t.votes a b v = true → s.votes a b v = true
+
+theorem promiseProgress (s : Voting A B V Q num) (a : A) (b : B)
+    (h : ballotRank num (s.maxBal a) ≤ num b + 1) : Progress s (promise s a b) := by
+  constructor
+  · exact fun _ _ _ h => h
+  · intro x
+    by_cases e : a = x
+    · subst x; simpa [promise, setAt, ballotRank] using h
+    · simp [promise, setAt, e]
+  · exact fun _ _ _ _ h => h
+
+theorem castProgress (s : Voting A B V Q num) (a : A) (b : B) (v : V)
+    (h : ballotRank num (s.maxBal a) ≤ num b + 1) : Progress s (castVote s a b v) := by
+  refine ⟨?_, (promiseProgress s a b h).bal, ?_⟩
+  · intro x y z hold; simp [castVote, hold]
+  · intro x y z hlt hv
+    by_cases e : a = x ∧ b = y ∧ v = z
+    · obtain ⟨rfl, rfl, rfl⟩ := e; omega
+    · simpa [castVote, e] using hv
 
 end
 end PaxosRefinement.Proof

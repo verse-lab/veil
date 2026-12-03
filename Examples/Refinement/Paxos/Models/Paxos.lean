@@ -1,6 +1,6 @@
 module
 
-public import Examples.Refinement.Paxos.Definitions
+public import Examples.Refinement.Paxos.Models.Definitions
 
 /-! Lamport’s Paxos specification from the Paxos lecture.
 

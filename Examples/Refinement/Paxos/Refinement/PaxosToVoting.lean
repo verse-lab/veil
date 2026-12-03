@@ -1,6 +1,7 @@
 module
 
-public import Examples.Refinement.Paxos.Proof.Voting
+public import Examples.Refinement.Paxos.Refinement.Transitions
+public import Veil.Refinement.Stuttering
 
 @[expose] public section
 namespace PaxosRefinement.Proof
@@ -12,6 +13,18 @@ variable {A B V Q : Type} [Membership A Q] {num : B → Nat}
 
 def toVoting (s : Paxos A B V Q num) : Voting A B V Q num :=
   ⟨fun a b v => s.msgs (.phase2b a b v), s.maxBal⟩
+
+theorem Progress.shows {s t : Voting A B V Q num} (p : Progress s t) {q : Q} {b v}
+    (h : ShowsSafeAt num s.votes s.maxBal q b v) :
+    ShowsSafeAt num t.votes t.maxBal q b v := by
+  obtain ⟨hbal, c, hc, hv, hn⟩ := h
+  refine ⟨fun a ha => Nat.le_trans (hbal a ha) (p.bal a), c, hc, ?_, ?_⟩
+  · intro n he
+    obtain ⟨a, ha, hw⟩ := hv n he
+    exact ⟨a, ha, p.vote _ _ _ hw⟩
+  · intro d hd hdb a ha w hw
+    have := hbal a ha
+    exact hn d hd hdb a ha w (p.frozen _ _ _ (by change num b + 1 ≤ _ at this; omega) hw)
 
 abbrev Report (s : Paxos A B V Q num) (a : A) (b : B) (c : Option B) (w : Option V) :=
   num b + 1 ≤ ballotRank num (s.maxBal a) ∧ ballotRank num c < num b + 1 ∧
@@ -239,4 +252,21 @@ theorem paxosMatch {s t : Paxos A B V Q num} (inv : PaxosInv s)
       · exact fun _ _ _ hw => same hw
 
 end
+
+open Veil CSLib RelationalTransitionSystem Classical
+
+variable {A B V Q : Type} [Inhabited A] [Inhabited B] [Inhabited V] [Inhabited Q]
+  [Membership A Q] {num : B → Nat}
+
+theorem paxosInitial {s : Paxos A B V Q num} (h : (paxosSystem A B V Q num).init {} s) :
+    PaxosInv s ∧ (votingSystem A B V Q num).init {} (toVoting s) := by
+  obtain rfl := (paxosInit _).mp h
+  refine ⟨?_, (votingInit _).mpr rfl⟩
+  constructor <;> simp [ballotRank]
+
+theorem paxosRefinesVoting (h : (paxosSystem A B V Q num).assumptions {}) :
+    LTS.IsSimulation ((paxosSystem A B V Q num).stutteringLTS {}) ((votingSystem A B V Q num).stutteringLTS {})
+      (fun s t => PaxosInv s ∧ toVoting s = t) :=
+  simulation_of_stuttering_steps fun _ inv _ _ step => paxosMatch inv h.2 step
+
 end PaxosRefinement.Proof
