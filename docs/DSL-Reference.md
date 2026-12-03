@@ -655,7 +655,7 @@ let ⟨result, correct⟩ ←
   checkRefinement (finitePaxos 1) (finiteVoting 1) (paxosToVoting (maxBallot := 1))
 ```
 
-The checker runs Veil’s sequential breadth-first search on `refinementProduct`.
+The checker runs Veil’s parallel breadth-first search on `refinementProduct`.
 A valid product state pairs a concrete state with its image. A concrete
 initial state whose image is not initial, or a reachable edge whose image
 neither stutters nor takes one abstract step, leads to an error state.

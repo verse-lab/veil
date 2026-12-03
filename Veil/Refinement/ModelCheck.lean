@@ -1,7 +1,8 @@
 module
 
 public import Veil.Refinement.Stuttering
-public import Veil.Core.Tools.ModelChecker.Concrete.Sequential
+public import Veil.Core.Tools.ModelChecker.Concrete.MapReduce
+public import Veil.Util.Multiprocessing
 
 /-!
 # Model checking a supplied refinement map
@@ -197,7 +198,7 @@ private def resultOfSearch (states : List (ProductState σ τ l))
       | error why => exact (safe why hr).elim
       | paired _ _ => rfl⟩
 
-/-- Run Veil's sequential model checker on the product. Full product states serve as
+/-- Run Veil's parallel model checker on the product. Full product states serve as
 keys so hash collisions preserve distinct states. A cancelled or incomplete search
 raises an IO error instead of returning a refinement verdict. -/
 def checkRefinement [DecidableEq σ] [Hashable σ] [DecidableEq τ] [Hashable τ]
@@ -215,18 +216,19 @@ def checkRefinement [DecidableEq σ] [Hashable σ] [DecidableEq τ] [Hashable τ
     earlyTerminationConditions := [] }
   let ⟨progressId, cancelTk⟩ ← allocProgressInstance (.modelCheck {})
   try
-    let ⟨ctx, _⟩ ← breadthFirstSearchSequential (T := LabelHashMap l) (σₕ := S)
-      params sys 60000 progressId cancelTk
+    let ⟨ctx, _⟩ ← breadthFirstSearchParallel (T := LabelHashMap l) (σₕ := S)
+      (Shard := HAMTMapShard S (LogEntry S l)) params sys { numSubTasks := ← getNumCores }
+      progressId cancelTk
     match done : ctx.val.base.finished with
     | some .exploredAllReachableStates =>
-      return resultOfSearch c a project ctx.val.log.keys (by
+      return resultOfSearch c a project ctx.val.globalSeen.toList (by
         intro p
-        rw [Std.HashMap.mem_keys]
+        rw [ShardedUSize.mem_toList]
         constructor
         · intro hp
           obtain ⟨s, hs, rfl⟩ := ctx.property.1.visited_sound p hp
           exact hs
-        · exact SequentialSearchContext.bfs_completeness sys params ctx.property.1 done
+        · exact MapReduceSearchContextMainInvariants.bfs_completeness ctx.property.1 done
             (fun _ _ _ _ eq => eq) p)
     | _ =>
       throw (IO.userError "Refinement search ended before exploring the reachable product")
