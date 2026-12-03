@@ -179,15 +179,46 @@ private def Module.assembleLabelCasesLemma [Monad m] [MonadQuotation m] [MonadEx
     | params =>
       let br ← parametersToExplicitBinders params
       `(term| (∃ $br, $P ($constructor $(← explicitBindersToTerms br)*))))
-  let label := mkIdent `label
+  let l := Lean.mkIdent `l
+  let h := Lean.mkIdent `h
+  let label := Lean.mkIdent `label
+  let conclusion ← `(term| ∃ $label:ident : $labelT, $P $label)
+  let branches ← mod.actions.zipIdx.mapM fun (a, i) => do
+    let ctor := Lean.mkIdent a.name
+    let args := (Array.range a.params.size).map fun j =>
+      mkVeilImplementationDetailIdent (Name.mkSimple s!"arg{j}")
+    let witnesses : Array Term := (args.push h).map (⟨·.raw⟩)
+    let mut proof : Term ←
+      if args.isEmpty then pure ⟨h.raw⟩ else `(term| ⟨$witnesses,*⟩)
+    -- The ith branch follows i right injections, then selects the left disjunct if a tail remains.
+    if i + 1 < mod.actions.size then
+      proof ← `(term| Or.inl $proof)
+    for _ in [:i] do
+      proof ← `(term| Or.inr $proof)
+    let forward ← `(inductionAlt| | $ctor:ident $args:ident* => exact $proof)
+    let labelCtor := Lean.mkIdent (labelTypeName ++ a.name)
+    let witness ← `(term| $labelCtor $args:ident*)
+    let existsProof ← `(term| Exists.intro (p := $P) $witness $h)
+    let backward ←
+      if args.isEmpty then `(term| fun $h:ident => $existsProof)
+      else `(term| fun | ⟨$witnesses,*⟩ => $existsProof)
+    pure (forward, backward)
+  let (alts, backwardBranches) := branches.unzip
+  let forward ←
+    if alts.isEmpty then `(tacticSeq| rintro ⟨$l:ident, $h:ident⟩; cases $l:ident)
+    else `(tacticSeq| rintro ⟨$l:ident, $h:ident⟩; cases $l:ident with $alts:inductionAlt*)
+  -- Match repeatedOr's right-associated shape, with the last branch as the base case.
+  let backward ← match backwardBranches.back? with
+    | none => `(term| False.elim)
+    | some last => backwardBranches.pop.foldrM (init := last) fun left right =>
+      `(term| fun $h:ident => Or.elim (c := $conclusion) $h $left $right)
+  let proof ← `(term| by
+    constructor
+    · $forward:tacticSeq
+    · exact $backward)
   let casesLemma ← `(command|set_option linter.unusedSectionVars false in
     theorem $labelCases ($P : $labelT -> Prop) :
-      (∃ $label:ident : $labelT, $P $label) ↔
-      $(← repeatedOr exs) :=
-    by
-      constructor
-      { rintro ⟨$(mkIdent `l), $(mkIdent `r)⟩; rcases $(mkIdent `l):ident <;> (try solve | grind | aesop) }
-      { (try solve | grind | aesop) })
+      $conclusion ↔ $(← repeatedOr exs) := $proof)
   let derivedDef : DerivedDefinition := { name := labelCasesName, kind := .stateLike, params := #[], extraParams := #[], derivedFrom := {labelTypeName}, stx := casesLemma }
   let mod ← mod.registerDerivedDefinition derivedDef
   return (casesLemma, mod)

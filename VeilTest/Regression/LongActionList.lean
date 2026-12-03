@@ -59,3 +59,64 @@ example (th : ρ) (s₀ s₁ : σ) (h : (veil_term% NextStep) s₀ s₁) : True 
   trivial
 
 end LongActionList
+
+open Lean Elab Command in
+private meta def addToggleActions (count : Nat) : CommandElabM Unit := do
+  let flag := mkIdent `flag
+  for i in [:count] do
+    let name := mkIdent (Name.mkSimple s!"a{i + 1}")
+    elabCommand (← `(command| action $name:ident { $flag:ident := !$flag:ident }))
+
+veil module LongActionList64
+
+individual flag : Bool
+after_init { flag := false }
+run_cmd addToggleActions 64
+invariant flag ∨ ¬ flag
+
+#guard_msgs in
+#gen_spec
+
+example (th : ρ) (s₀ s₁ : σ) (h : (veil_term% NextStep) s₀ s₁) : True := by
+  __liveness_narrow_action
+  guard_hyp h :~ _ ∨ _
+  trivial
+
+end LongActionList64
+
+veil module LongActionList128
+
+individual flag : Bool
+after_init { flag := false }
+run_cmd addToggleActions 128
+invariant flag ∨ ¬ flag
+
+#guard_msgs in
+#gen_spec
+
+example (th : ρ) (s₀ s₁ : σ) (h : (veil_term% NextStep) s₀ s₁) : True := by
+  __liveness_narrow_action
+  guard_hyp h :~ _ ∨ _
+  trivial
+
+end LongActionList128
+
+veil module LongActionListWithParams64
+
+individual flag : Bool
+after_init { flag := false }
+
+run_cmd do
+  let flag := Lean.mkIdent `flag
+  for i in [:64] do
+    let name := Lean.mkIdent (Lean.Name.mkSimple s!"a{i + 1}")
+    Lean.Elab.Command.elabCommand
+      (← `(command| action $name:ident (bit : Bool) { $flag:ident := bit }))
+
+invariant flag ∨ ¬ flag
+
+-- Each action contributes an existential branch to the generated Label.cases.
+#guard_msgs in
+#gen_spec
+
+end LongActionListWithParams64

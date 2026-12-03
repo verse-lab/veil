@@ -1,6 +1,22 @@
 module
 
+public import Smt.Reconstruct.Prop.Core
 public meta import Veil.Frontend.DSL.Module.Util.Basic
+public meta import Veil.Util.GeneratedNames
+
+namespace Veil
+
+/-- Turn membership in a constructor list into the enum's completeness disjunction. -/
+public theorem enumCompleteOfMem {α : Type} {x : α} {xs : List α} (h : x ∈ xs) :
+    orN (xs.map (x = ·)) := by
+  induction xs with
+  | nil => exact False.elim (List.not_mem_nil h)
+  | cons y ys ih =>
+    cases ys with
+    | nil => simpa [orN] using h
+    | cons z zs => exact (List.mem_cons.mp h).imp id ih
+
+end Veil
 
 public meta section
 
@@ -34,7 +50,8 @@ def mkEnumAxiomatisation {m} [Monad m] [MonadQuotation m]
 
 /-- Generate a concrete inductive type and instances for an enum-like type.
     Used for both user-defined enums and generated ActionTag types. -/
-def mkEnumConcreteType {m} [Monad m] [MonadQuotation m] (id : Ident) (elems : Array Ident) : m (Array (TSyntax `command)) := do
+def mkEnumConcreteType {m} [Monad m] [MonadQuotation m] [MonadResolveName m]
+    (id : Ident) (elems : Array Ident) : m (Array (TSyntax `command)) := do
   let name := Ident.toEnumConcreteType id
   let ctors ← elems.mapM fun el => `(Lean.Parser.Command.ctor| | $el:ident )
   let baseClasses := #[``DecidableEq].map Lean.mkIdent
@@ -48,10 +65,22 @@ def mkEnumConcreteType {m} [Monad m] [MonadQuotation m] (id : Ident) (elems : Ar
   -- show that the concrete type satisfies the axiomatisation
   let concElems : Array Ident := elems.map fun el => Lean.mkIdent (name.getId ++ el.getId)
   let instFields ← (elems.zip concElems).mapM fun (el, concEl) => `(Lean.Parser.Term.structInstField| $el:ident := $concEl:ident)
-  let distinctField ← `(Lean.Parser.Term.structInstField| $enumDistinct:ident :=  (by (try decide); (try grind)))
+  -- The Enumeration deriving handler has already proved that the constructor list has no duplicates.
+  let distinctField ← if elems.isEmpty then
+      `(Lean.Parser.Term.structInstField| $enumDistinct:ident := by decide)
+    else do
+      let enumName := (← getCurrNamespace) ++ name.getId
+      let nodup := mkCIdent (generatedName `Enumeration enumName `enumList_nodup)
+      `(Lean.Parser.Term.structInstField| $enumDistinct:ident := by
+          exact ($(mkCIdent ``distinctN_pairwise_neq) _).2 $nodup)
   let completeField ← do
     let x := mkVeilImplementationDetailIdent `x
-    `(Lean.Parser.Term.structInstField| $enumComplete:ident := (by intro $x:ident <;> cases $x:ident <;> (first | decide | grind)))
+    if elems.isEmpty then
+      `(Lean.Parser.Term.structInstField| $enumComplete:ident := by intro $x:ident; cases $x:ident)
+    else
+      `(Lean.Parser.Term.structInstField| $enumComplete:ident := by
+          intro $x:ident
+          exact $(mkCIdent ``enumCompleteOfMem) ($(mkCIdent ``Enumeration.complete) $x))
   let fields := instFields ++ #[distinctField, completeField]
   let instanceAx ← `(command|scoped instance : $(Ident.toEnumClass id) $name where $[$fields]*)
   -- derive instances for the concrete type
@@ -61,6 +90,6 @@ def mkEnumConcreteType {m} [Monad m] [MonadQuotation m] (id : Ident) (elems : Ar
   let ordInst ← `(command| instance : $(mkIdent ``Ord) $name := $(mkIdent ``Veil.Ord.ofFinEncodable) $name)
   let transOrdInst ← `(command| instance : $(mkIdent ``Std.TransOrd) $name := $(mkIdent ``Veil.Std.TransOrd.ofFinEncodable) $name)
   let lawfulEqOrdInst ← `(command| instance : $(mkIdent ``Std.LawfulEqOrd) $name := $(mkIdent ``Veil.Std.LawfulEqOrd.ofFinEncodable) $name)
-  return #[indType, reprInst, toJsonInst, instanceAx, derivedInsts, ordInst, transOrdInst, lawfulEqOrdInst]
+  return #[indType, reprInst, toJsonInst, derivedInsts, instanceAx, ordInst, transOrdInst, lawfulEqOrdInst]
 
 end Veil

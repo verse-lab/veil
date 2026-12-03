@@ -1088,7 +1088,30 @@ def elabFinEncodableInjOnly : TermElab := fun stx _ => do
   elabVeilCommand cmd
   return true
 
-@[no_expose] def mkFinEncodableInjOnlyInstCmd (declName : Name) : CommandElabM Bool :=
+@[no_expose] def mkFinEncodableInjOnlyInstCmd (declName : Name) : CommandElabM Bool := do
+  let ctorIdxName := declName.mkStr "ctorIdx"
+  if (← isEnumType declName) && (← getEnv).contains ctorIdxName then
+    -- The constructor list gives the bound and recovers the value from its index.
+    let enumListName := generatedName `Enumeration declName `enumList
+    unless (← getEnv).contains enumListName do Veil.Deriving.mkEnumList declName
+    let lookup := mkCIdent (generatedName `Enumeration declName `enumList_getElem?_ctorIdx_eq)
+    let idx := mkCIdent ctorIdxName
+    let enumList := mkCIdent enumListName
+    let enumType := mkCIdent declName
+    let cmd ← liftTermElabM do
+      let instName ← mkIdent <$> mkInstName ``FinEncodableInjOnly declName
+      `(command|
+        @[instance_reducible, instance] def $instName : FinEncodableInjOnly $enumType where
+          $(mkIdent `card):ident := List.length $enumList
+          $(mkIdent `encode):ident := fun x => ⟨$idx x,
+            $(mkCIdent ``enumList_getElem?_ctorIdx_eq_implies_ctorIdx_lt) $lookup x⟩
+          $(mkIdent `encode_inj):ident := by
+            intro x y h
+            have hIdx : $idx x = $idx y := congrArg Fin.val h
+            have hLookup := congrArg (fun i : Nat => $enumList[i]?) hIdx
+            exact Option.some.inj (($lookup x).symm.trans (hLookup.trans ($lookup y))))
+    elabVeilCommand cmd
+    return true
   mkFinEncodableInjOnlyInstCmdDeforested declName
 
 @[no_expose] def mkFinEncodableInjOnlyHandler := onlyHandleOne mkFinEncodableInjOnlyInstCmd
