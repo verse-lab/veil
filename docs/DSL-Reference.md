@@ -445,6 +445,16 @@ one variable each. The `temporal` docstring explains how Veil reads the atoms,
 including partially applied actions such as `𝒲ℱ (send n)`, and the
 `(only := check)` and `(only := verify)` options.
 
+An imported temporal property retains the global names, instance choices and scoped
+notation from its declaring file. This also applies to arguments of an action supplied
+by a sibling file. For example, in `Enabled (send · dst)` the assembling file supplies
+the action labels, while the property file determines the meaning of `dst`.
+
+The proof and model-checking elaborators infer binder types in the context of the whole
+formula. In a file extending an unfinished model, write a domain such as `∀ n : node, …`
+if a proof-side binder's only type constraint would come from a sibling action.
+Model checking can still supply an enumeration when it instantiates the module's sorts.
+
 ### 10. Verification Commands
 
 To enable verification, we need to finalize the module specification:

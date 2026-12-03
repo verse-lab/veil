@@ -421,7 +421,7 @@ private def exportBinderTypes (params : Array Parameter) (xs : Array Expr) : Met
     let some x := xs[i]? | throwError "missing binder {p.name} while exporting its type"
     return { p with «type» := ← exportBinderTypeSyntax (← Meta.inferType x) }
 
-private def exportDeclarationBinders (decl : Name) (offset : Nat) (params : Array Parameter) :
+def exportDeclarationBinders (decl : Name) (offset : Nat) (params : Array Parameter) :
     MetaM (Array Parameter) := do
   unless params.any hasUserBinderType do return params
   let info ← getConstInfo decl

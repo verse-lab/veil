@@ -3,6 +3,7 @@ module
 public meta import Lean
 public meta import Lentil.Basic
 public meta import Veil.Util.Meta
+public meta import Veil.Frontend.DSL.Module.TemporalScope
 
 public meta section
 open Lean Parser
@@ -327,6 +328,13 @@ def TemporalTarget.needsVerify : TemporalTarget → Bool
 `p`, a `Lentil.pred`, is what `prove_temporal_by` proves, and its deep definition `p.ast`, an
 `Lasso.Formula` syntax tree, is what `#temporal_check` checks. -/
 structure TemporalProperty where
+  declaringModule : Name
+  visibleActions : Array Name
+  /-- Global references and local notation resolved before the formula crosses a file boundary. -/
+  exportedFormula : TSyntax `tlfml
+  /-- Instance search at the declaration, including local and scoped instances. -/
+  instanceScope? : Option TemporalInstanceScope := none
+  expandedMacro : Bool
   /-- Name resolution at the declaration of this deferred formula. -/
   openDecls : List OpenDecl := []
   name : Name

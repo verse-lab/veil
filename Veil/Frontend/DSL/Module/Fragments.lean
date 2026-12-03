@@ -64,13 +64,16 @@ def restore? (name : Name) : CommandElabM (Option Module) := do
 pending temporal formulas, which have no Lean constant until the action labels
 and transition system are available at finalization. -/
 def publish (mod : Module) : CommandElabM Unit := do
+  let exportProperty (tp : TemporalProperty) : CommandElabM TemporalProperty := do
+    let scope ← liftCoreM <| exportTemporalInstances tp.declaringModule (mod.name ++ tp.name)
+    return { tp with instanceScope? := some scope }
   let fragment ← match (← localEnv.get).openedFragment? with
-    | none => pure (.schema mod : Fragment)
+    | none => pure (.schema { mod with temporalProperties := ← mod.temporalProperties.mapM exportProperty } : Fragment)
     | some base => do
       let ds : Declarations := {
         procedures := mod.procedures.extract base.procedures.size mod.procedures.size
         assertions := mod.assertions.extract base.assertions.size mod.assertions.size
-        temporalProperties := mod.temporalProperties.extract base.temporalProperties.size mod.temporalProperties.size
+        temporalProperties := ← (mod.temporalProperties.extract base.temporalProperties.size mod.temporalProperties.size).mapM exportProperty
         derived := mod._derivedDefinitions.valuesArray.filter (!base._declarations.contains ·.name) }
       if ds.procedures.isEmpty && ds.assertions.isEmpty && ds.temporalProperties.isEmpty && ds.derived.isEmpty then return
       pure (.declarations ds)
