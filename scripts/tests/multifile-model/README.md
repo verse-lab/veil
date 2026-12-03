@@ -14,4 +14,4 @@ For assertion IDs, use the model checker's JSON encoder and a JavaScript consume
 lake lean scripts/tests/multifile-model/WireIds.lean | node scripts/tests/multifile-model/check-ids.mjs
 ```
 
-Lean checks that the two assertion sites have distinct IDs. Node parses the resulting JSON, compares the IDs, and reports that they are equal.
+Lean checks that the two assertion sites have distinct IDs. Node parses the resulting JSON, compares the IDs, and reports that they remain distinct. IDs outside the JavaScript safe integer range travel as decimal strings.

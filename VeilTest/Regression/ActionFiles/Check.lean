@@ -27,6 +27,17 @@ run_cmd do
   let sites ← getAssertions
   for (id, name, file) in [(left, `enable, "Enable.lean"), (right, `disable, "Disable.lean")] do
     let some a := sites[id]? | throwError "missing assertion {id}"
+    for wireId in [id, (7 : Int)] do
+      let expected := if wireId == id then Json.str (toString id) else toJson wireId
+      let violation := toJson (ModelChecker.ViolationKind.assertionFailure wireId)
+      let stop := toJson (ModelChecker.EarlyTerminationReason.assertionFailed (0 : Nat) wireId)
+      let sources : Std.HashMap AssertionId AssertionSourceInfo := Std.HashMap.ofList [(wireId, a.source)]
+      for result in [violation, stop] do
+        unless (result.getObjVal? "exception_id").toOption == some expected do
+          throwError "incorrect JSON encoding for assertion {wireId}"
+        let enriched := enrichJsonWithAssertions result sources
+        unless (enriched.getObjVal? "assertion_info").toOption == some (toJson a.source) do
+          throwError "lost assertion source while decoding {wireId}"
     unless a.source.procedureName == name && a.source.file.endsWith file && a.source.line == 7 do
       throwError "wrong assertion site {a.source.file}:{a.source.line}"
 
