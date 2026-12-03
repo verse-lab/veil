@@ -180,6 +180,19 @@ private def Module.assembleLabelCasesLemma [Monad m] [MonadQuotation m] [MonadEx
       let br ← parametersToExplicitBinders params
       `(term| (∃ $br, $P ($constructor $(← explicitBindersToTerms br)*))))
   let label := mkIdent `label
+  let h := mkIdent `h
+  -- Eliminate the disjunction in constructor order and recover each label
+  -- from its predicate proof. This keeps the generated proof independent of
+  -- tactic search limits on wide action lists.
+  let branches ← mod.actions.mapM fun a => do
+    let mut body ← `(term| ⟨_, $h⟩)
+    for _ in a.params do
+      body ← `(term| Exists.elim $h (fun _ $h => $body))
+    `(term| fun $h => $body)
+  let reverseProof ← match branches.back? with
+    | none => `(term| False.elim)
+    | some last => branches.pop.foldrM (init := last) fun branch rest =>
+      `(term| fun $h => Or.elim $h $branch $rest)
   let casesLemma ← `(command|set_option linter.unusedSectionVars false in
     theorem $labelCases ($P : $labelT -> Prop) :
       (∃ $label:ident : $labelT, $P $label) ↔
@@ -187,7 +200,7 @@ private def Module.assembleLabelCasesLemma [Monad m] [MonadQuotation m] [MonadEx
     by
       constructor
       { rintro ⟨$(mkIdent `l), $(mkIdent `r)⟩; rcases $(mkIdent `l):ident <;> (try solve | grind | aesop) }
-      { (try solve | grind | aesop) })
+      { exact $reverseProof:term })
   let derivedDef : DerivedDefinition := { name := labelCasesName, kind := .stateLike, params := #[], extraParams := #[], derivedFrom := {labelTypeName}, stx := casesLemma }
   let mod ← mod.registerDerivedDefinition derivedDef
   return (casesLemma, mod)
