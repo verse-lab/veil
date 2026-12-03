@@ -3,5 +3,9 @@ public import VeilTest.Regression.ActionFiles.State
 
 -- This action depends only on the common state file.
 veil module Counter
-action enable { enabled := true }
+action enable {
+  assert ¬ broken
+  enabled := true
+}
+invariant true
 end Counter

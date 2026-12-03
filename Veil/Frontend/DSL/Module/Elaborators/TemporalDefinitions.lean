@@ -366,7 +366,7 @@ def Module.generateTemporalDefinition (mod : Module) (tp : TemporalProperty) (si
   let sideName := if side.needsCheck then "check" else "verify"
   withTraceNode (`veil.perf.elaborator.temporal ++ tp.name) (fun _ => return s!"temporal {tp.name} ({sideName})") do
     let define := if side.needsCheck then mod.defineTemporalCheck tp else mod.defineTemporalVerify tp
-    let mod ← match ← commitIfNoErrors define with
+    let mod ← match ← commitIfNoErrors (withScope (fun s => { s with openDecls := tp.openDecls }) define) with
       | .ok mod => pure mod
       | .error errs => mod.dropTemporalDefinition tp side errs
     return mod.modifyTemporalProperty tp.name (·.clearPending side)

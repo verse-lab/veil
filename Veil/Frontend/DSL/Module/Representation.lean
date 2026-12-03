@@ -269,6 +269,21 @@ def StateComponent.declarationKind (sc : StateComponent) : DeclarationKind := .s
 /-- Get the list syntax for the domain terms of a field. -/
 def StateComponent.domainList [Monad m] [MonadQuotation m] (sc : StateComponent) : m Term := `([ $[$sc.domainTerms],* ])
 
+/-- Where a declaration of a module is: its file, as `Lean.Elab.getFileName` gives it where the module
+is declared, and its position there, as in LSP (0-based line, UTF-16 character) -/
+structure DeclSource where
+  /-- The name that model checking results give it -/
+  name : String
+  file : String
+  line : Nat
+  character : Nat
+deriving Inhabited, BEq, Lean.ToJson
+
+def DeclSource.ofSyntax [Monad m] [MonadLog m] (name : String) (stx : Syntax) : m (Option DeclSource) := do
+  let some pos := stx.getPos? | return none
+  let p := (← getFileMap).utf8PosToLspPos pos
+  return some { name, file := ← getFileName, line := p.line, character := p.character }
+
 structure StateAssertion where
   kind : StateAssertionKind
   name : Name
@@ -282,6 +297,7 @@ structure StateAssertion where
   /-- The user-written syntax that resulted in the declaration of this
   assertion. -/
   userSyntax : Syntax
+  source? : Option DeclSource := none
 deriving Inhabited
 
 def StateAssertion.declarationKind (sa : StateAssertion) : DeclarationKind := .stateAssertion sa.kind
@@ -311,6 +327,8 @@ def TemporalTarget.needsVerify : TemporalTarget → Bool
 `p`, a `Lentil.pred`, is what `prove_temporal_by` proves, and its deep definition `p.ast`, an
 `Lasso.Formula` syntax tree, is what `#temporal_check` checks. -/
 structure TemporalProperty where
+  /-- Name resolution at the declaration of this deferred formula. -/
+  openDecls : List OpenDecl := []
   name : Name
   /-- The formula as written. The shallow definition elaborates it through Lentil's `[tlfml| …]`,
   the deep one through `[ltl| …]`. -/
@@ -360,6 +378,7 @@ structure ProcedureSpecification where
   /-- The user-written syntax that resulted in the declaration of this
   procedure. -/
   userSyntax : Syntax
+  source? : Option DeclSource := none
 deriving Inhabited, BEq
 
 def ProcedureInfo.declarationKind (pi : ProcedureInfo) : DeclarationKind := .procedure pi

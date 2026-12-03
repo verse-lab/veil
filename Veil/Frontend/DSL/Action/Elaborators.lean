@@ -1181,7 +1181,7 @@ def Module.registerProcedureSpecification [Monad m] [MonadError m] (mod : Module
   mod.throwIfAlreadyDeclared ps.name
   return { mod with procedures := mod.procedures.push ps, _declarations := mod._declarations.insert ps.name (.procedure ps.info) }
 
-def Module.registerDerivedActionDefinition [Monad m] [MonadQuotation m] [MonadExceptOf Exception m] [AddErrorMessageContext m] (mod : Module) (base : ProcedureSpecification) (mode? : Option Mode) : m (Module × DeclarationKind) := do
+private def Module.registerDerivedActionDefinition [Monad m] [MonadQuotation m] [MonadExceptOf Exception m] [AddErrorMessageContext m] (mod : Module) (base : ProcedureSpecification) (mode? : Option Mode) : m (Module × DeclarationKind) := do
   let derivedName := base.info.nameInMode mode?
   mod.throwIfAlreadyDeclared derivedName
   let derivedDefKind := match mode? with | .none => .actionDoLike | .some _ => .actionLike
@@ -1275,6 +1275,8 @@ def Module.defineProcedureCore (mod : Module) (pi : ProcedureInfo)
     -- call them, and its WP generation needs their `wp_eq` lemmas.
     unless deferWP do mod.generateDeferredWPs
     -- We register the `internal` view of the action as the "real" one
+    let label := if pi == .initializer then "after_init" else pi.name.toString
+    let ps := { ps with source? := ← DeclSource.ofSyntax label ps.userSyntax }
     let mod ← mod.registerProcedureSpecification ps
     -- The `.do` and `.ext` views are marked as derived definitions
     let (mod, _doKind) ← mod.registerDerivedActionDefinition ps .none
@@ -1310,7 +1312,7 @@ def Module.defineProcedure (mod : Module) (pi : ProcedureInfo) (br : Option (TSy
   let actionBinders ← (← mod.declarationBaseParams (.procedure pi)).mapM (·.binder)
   let (extraParams, eDo) ← liftTermElabMWithBinders actionBinders $ fun vs => elabProcedureBody vs pi br l
   let (mod, extraParams) ← liftTermElabM $ mod.canonicalizeExtraParams extraParams
-  let ps := ProcedureSpecification.mk pi (← explicitBindersToParameters br pi.name) extraParams spec l stx
+  let ps := ProcedureSpecification.mk pi (← explicitBindersToParameters br pi.name) extraParams spec l stx none
   mod.defineProcedureCore pi eDo ps true
 
 /-- When `act` is given in the transition form, `act.ext.tr` will be defined
@@ -1334,7 +1336,7 @@ def Module.defineTransition (mod : Module) (pi : ProcedureInfo) (br : Option (TS
         Meta.mkLambdaFVars (#[mode] ++ xs) body.expr
     instantiateMVars tmp
   -- FIXME: How to define the `l` in `ps`? Might need to change the definition of `ProcedureSpecification`
-  let ps := ProcedureSpecification.mk pi (← explicitBindersToParameters br pi.name) extraParams .none /- this is not correct -/ ⟨t.raw⟩ stx
+  let ps := ProcedureSpecification.mk pi (← explicitBindersToParameters br pi.name) extraParams .none /- this is not correct -/ ⟨t.raw⟩ stx none
   let _nmTr_fullyQualified ← liftTermElabM $ addVeilDefinition (toTransitionName <| toActName pi.name .external) eTr
   mod.defineProcedureCore pi eDo ps false
 

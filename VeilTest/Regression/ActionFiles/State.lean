@@ -2,5 +2,9 @@ module
 public import Veil
 veil module Counter
 individual enabled : Bool
-after_init { enabled := false }
+individual broken : Bool
+after_init {
+  enabled := false
+  broken := false
+}
 end Counter

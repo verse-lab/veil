@@ -525,6 +525,47 @@ read an updated field. Transition-relation VCs go directly to their solver.
 Use `set_option veil.frame false` before VC generation to disable automatic
 framing. Assertion-freedom VCs and symbolic traces use their primary discharger.
 
+
+#### Splitting a specification across Lean files
+
+Put the state in one file. Generate it there with `#gen_state`, or let
+`after_init` generate it. Close the module with `end`. Files that import
+this file can reopen the same `veil module` and declare actions, procedures,
+relational transitions, ghosts, invariants, or temporal properties using the
+usual commands. Import a sibling when referring to a declaration it supplies.
+
+For example, `Counter/Enable.lean` can contain
+
+```lean
+module
+public import Counter.State
+
+veil module Counter
+action enable { enabled := true }
+end Counter
+```
+
+A separate `Counter/Spec.lean` assembles the model
+
+```lean
+module
+public import Counter.Enable
+public import Counter.Disable
+public import Counter.Properties
+
+veil module Counter
+#gen_spec
+end Counter
+```
+
+Lake can compile independent files concurrently and reuse their compiled
+actions across edits. Put `#gen_spec` after importing every contribution.
+Temporal formulas acquire their proof and model-checking definitions against
+the assembled action set. Give properties explicit names when referring to
+them from other files. Veil qualifies generated property names in extension
+files with the Lean module name. For interpreted checking, also `meta import`
+the files supplying executable definitions.
+
 #### Keeping invariant proofs in separate files
 
 Finalize the specification with `#gen_spec` and close it with `end M`. This also

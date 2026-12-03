@@ -412,31 +412,46 @@ private def exportBinderTypeSyntax (ty : Expr) : MetaM Term := do
     if t.isOfKind ``Parser.Term.explicitUniv then return t.setArg 0 id
     return t⟩
 
-/-- Recover the types of user-written binders from the checked Lean declaration.
-Module parameters precede the procedure's extra instances and action arguments.
-Veil supplies the syntax of its generated binders. -/
-private def exportBinderTypes (decl : Name) (offset : Nat) (params : Array Parameter) :
-    MetaM (Array Parameter) := do
-  let isUserBinder (p : Parameter) := p.kind matches
-    .userParameter | .moduleTypeclass .userDefined | .definitionParameter _ .explicit
-  unless params.any isUserBinder do return params
-  let info ← getConstInfo decl
-  Meta.forallBoundedTelescope info.type (some (offset + params.size)) fun xs _ => do
-    params.mapIdxM fun i p => do
-      unless isUserBinder p do return p
-      let some x := xs[offset + i]? | throwError "missing binder {p.name} in {decl}"
-      let binderType ← Meta.inferType x
-      return { p with «type» := ← exportBinderTypeSyntax binderType }
+private def hasUserBinderType (p : Parameter) : Bool :=
+  p.kind matches .userParameter | .moduleTypeclass .userDefined | .definitionParameter _ .explicit
 
-/-- The source syntax of a parameter may depend on local notation and open namespaces.
-Store binder types from the defining file so importers can use the same checks. -/
-private def Module.withExportedBinderTypes (mod : Module) : MetaM Module := do
-  let parameters ← exportBinderTypes (mod.name ++ initializerName) 0 mod.parameters
+private def exportBinderTypes (params : Array Parameter) (xs : Array Expr) : MetaM (Array Parameter) := do
+  params.mapIdxM fun i p => do
+    unless hasUserBinderType p do return p
+    let some x := xs[i]? | throwError "missing binder {p.name} while exporting its type"
+    return { p with «type» := ← exportBinderTypeSyntax (← Meta.inferType x) }
+
+private def exportDeclarationBinders (decl : Name) (offset : Nat) (params : Array Parameter) :
+    MetaM (Array Parameter) := do
+  unless params.any hasUserBinderType do return params
+  let info ← getConstInfo decl
+  Meta.forallBoundedTelescope info.type (some (offset + params.size)) fun xs _ =>
+    exportBinderTypes params (xs.extract offset xs.size)
+
+/-- Resolve user binder types in their defining file, including for a state-only
+schema that has no initializer yet. Imported declarations already have exported types. -/
+private def Module.withExportedBinderTypes (mod : Module) : TermElabM Module := do
+  let base? := (← localEnv.get).openedFragment?
+  let parameters ← if base?.isSome || !mod.parameters.any hasUserBinderType then pure mod.parameters
+    else if let some proc := mod.procedures[0]? then
+      exportDeclarationBinders (mod.name ++ proc.name) 0 mod.parameters
+    else
+      Term.elabBinders (← mod.parameters.mapM Parameter.binder) (exportBinderTypes mod.parameters ·)
   let procedures ← mod.procedures.mapM fun proc => do
-    let params ← exportBinderTypes (mod.name ++ proc.name)
+    if base?.any (·.isDeclared proc.name) then return proc
+    let params ← exportDeclarationBinders (mod.name ++ proc.name)
       (parameters.size + proc.extraParams.size) proc.params
     return { proc with params }
-  return { mod with parameters, procedures }
+  let mut derived := mod._derivedDefinitions
+  for (name, d) in mod._derivedDefinitions do
+    if base?.any (·.isDeclared name) || !d.params.any hasUserBinderType then continue
+    let decl := mod.name ++ name
+    -- Internal procedures have metadata for an external view but no such constant.
+    unless (← getEnv).contains decl do continue
+    let offset := (← mod.declarationBaseParams d.declarationKind).size + d.extraParams.size
+    let params ← exportDeclarationBinders decl offset d.params
+    derived := derived.insert name { d with params }
+  return { mod with parameters, procedures, _derivedDefinitions := derived }
 
 /-- Finish the defining file's deferred work before leaving the Veil module. -/
 private def prepareModuleClose (mod : Module) : CommandElabM Unit := do
@@ -445,11 +460,12 @@ private def prepareModuleClose (mod : Module) : CommandElabM Unit := do
     let prepared ← mod.ensureVerificationSpec stx
     Verifier.awaitAssertionChecks
     let exported ← liftTermElabM prepared.withExportedBinderTypes
-    saveFinalizedSpec exported (← ExecutionWorkflow.getDeclSources prepared)
+    saveFinalizedSpec exported (← ModuleFragments.count mod.name)
   else
     -- A partial module can have deferred action definitions without a spec.
     mod.generateDeferredWPs
-    ActionParts.publish mod
+    if mod.isStateDefined then
+      ModuleFragments.publish (← liftTermElabM mod.withExportedBinderTypes)
 
 private def publishRequestedChecks (mod : Module) : CommandElabM Unit := do
   reportPublicationError (Verifier.publishRequestedTheorems mod.name)

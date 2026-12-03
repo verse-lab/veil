@@ -24,16 +24,16 @@ def elabTemporalDeclaration : CommandElab := fun stx => do
       | `verify => pure .verify
       | `check => pure .check
       | _ => throwErrorAt t "expected `verify` (only prove the property) or `check` (only model check it)"
-  let name := name?.elim (Name.mkSimple s!"temporal_{mod.temporalProperties.size}") (·.getPropertyName)
-  mod.throwIfAlreadyDeclared name
+  let name ← match name? with
+    | some n => pure n.getPropertyName
+    | none => fragmentDefaultName (.mkSimple s!"temporal_{mod.temporalProperties.size}")
+  -- Expand local notation while its macro rules are still in scope.
+  let formula := ⟨← liftMacroM (expandMacros formula)⟩
   let tp : TemporalProperty :=
-    { name, formula, target, userSyntax := stx,
+    { name, formula, target, userSyntax := stx, openDecls := ← getOpenDecls,
       checkPending := target.needsCheck,
       verifyPending := target.needsVerify }
-  mod := { mod with
-    temporalProperties := mod.temporalProperties.push tp
-    _declarations := mod._declarations.insert name .temporalProperty }
-
+  mod ← mod.registerTemporalProperty tp
   localEnv.modifyModule (fun _ => mod)
 
 private def Module.getStatementForTemporalTheorems [Monad m] [MonadQuotation m] [MonadExceptOf Exception m] [AddErrorMessageContext m]
