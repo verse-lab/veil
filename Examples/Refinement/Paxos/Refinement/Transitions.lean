@@ -66,105 +66,80 @@ abbrev Highest (s : Paxos A B V Q num) (q : Q) (b : B) (v : V) : Prop :=
     ∃ a c, (a ∈ q ∧ s.msgs (.phase1b a b (some c) (some v))) ∧
       ∀ a' c' w, a' ∈ q → s.msgs (.phase1b a' b (some c') w) → num c' ≤ num c
 
-local macro "unfold_voting" : tactic =>
-  `(tactic| simp only [votingSystem, LectureVoting.relationalTransitionSystem,
-    nextSimp, LectureVoting.NextAct, LectureVoting.IncreaseMaxBal.ext.derived_eq, LectureVoting.VoteFor.ext.derived_eq,
-    LectureVoting.instAbstractFieldRepresentation, canonicalFieldRepresentation,
-    LectureVoting.FieldAbstractType, LectureVoting.State.Label.toDomain, LectureVoting.State.Label.toCodomain,
-    CanonicalField.set, IsSubStateOf.getFrom, IsSubStateOf.setIn, instIsSubStateOfRefl,
-    IsSubReaderOf.readFrom, instIsSubReaderOfRefl])
-
-local macro "unfold_paxos" : tactic =>
-  `(tactic| simp only [paxosSystem, LecturePaxos.relationalTransitionSystem,
-    nextSimp, LecturePaxos.NextAct, LecturePaxos.Phase1a.ext.derived_eq, LecturePaxos.Phase1b.ext.derived_eq, LecturePaxos.Phase2a.ext.derived_eq, LecturePaxos.Phase2b.ext.derived_eq,
-    LecturePaxos.instAbstractFieldRepresentation, canonicalFieldRepresentation,
-    LecturePaxos.FieldAbstractType, LecturePaxos.State.Label.toDomain, LecturePaxos.State.Label.toCodomain,
-    CanonicalField.set, IsSubStateOf.getFrom, IsSubStateOf.setIn, instIsSubStateOfRefl,
-    IsSubReaderOf.readFrom, instIsSubReaderOfRefl])
-
-local macro "unfold_consensus" : tactic =>
-  `(tactic| simp only [consensusSystem, LectureConsensus.relationalTransitionSystem,
-    nextSimp, LectureConsensus.NextAct, LectureConsensus.Choose.ext.derived_eq,
-    LectureConsensus.instAbstractFieldRepresentation, canonicalFieldRepresentation,
-    LectureConsensus.FieldAbstractType, LectureConsensus.State.Label.toDomain, LectureConsensus.State.Label.toCodomain,
-    CanonicalField.set, IsSubStateOf.getFrom, IsSubStateOf.setIn, instIsSubStateOfRefl,
-    IsSubReaderOf.readFrom, instIsSubReaderOfRefl])
-
+-- Expose the derived transition before simplifying its decidability instances.
+local macro "unfold_transition" : tactic =>
+  `(tactic|
+    (simp only [votingSystem, paxosSystem, consensusSystem,
+       LectureVoting.relationalTransitionSystem, LecturePaxos.relationalTransitionSystem,
+       LectureConsensus.relationalTransitionSystem, nextSimp,
+       LectureVoting.NextAct, LecturePaxos.NextAct, LectureConsensus.NextAct,
+       IsSubStateOf.getFrom, IsSubStateOf.setIn, instIsSubStateOfRefl,
+       IsSubReaderOf.readFrom, instIsSubReaderOfRefl]
+     <;> simp +instances only [nextSimp, CanonicalField.set,
+       LectureVoting.State.Label.toCodomain, LecturePaxos.State.Label.toCodomain,
+       LectureConsensus.State.Label.toCodomain, Veil.Util.neutralizeDecidableInst,
+       promise, castVote, send, reply, accept, VoteGuard, Covered, Highest, and_assoc]))
 
 theorem votingInit (s : Voting A B V Q num) :
-    (votingSystem A B V Q num).init {} s ↔ ⟨fun _ _ _ => false, fun _ => none⟩ = s := by
-  unfold_voting
+    (votingSystem A B V Q num).init {} s ↔ ⟨fun _ _ _ => false, fun _ => none⟩ = s := Iff.rfl
 
 theorem paxosInit (s : Paxos A B V Q num) :
     (paxosSystem A B V Q num).init {} s ↔
-      ⟨fun _ => none, fun _ => none, fun _ => none, fun _ => false⟩ = s := by
-  unfold_paxos
+      ⟨fun _ => none, fun _ => none, fun _ => none, fun _ => false⟩ = s := Iff.rfl
 
 theorem consensusInit (s : Consensus V) :
-    (consensusSystem V).init {} s ↔ ⟨fun _ => false⟩ = s := by
-  unfold_consensus
+    (consensusSystem V).init {} s ↔ ⟨fun _ => false⟩ = s := Iff.rfl
 
 theorem increaseStep (s t : Voting A B V Q num) (a : A) (b : B) :
     (votingSystem A B V Q num).tr {} s (.IncreaseMaxBal a b) t ↔
       ballotRank num (s.maxBal a) < ballotRank num (some b) ∧ promise s a b = t := by
-  simp only [votingSystem, LectureVoting.relationalTransitionSystem, LectureVoting.Next, LectureVoting.NextAct]
-  erw [LectureVoting.IncreaseMaxBal.ext.derived_eq _ _ A B V Q num _ a b]
-  unfold_voting
-  rfl
+  unfold_transition
 
 theorem voteStep (s t : Voting A B V Q num) (a : A) (b : B) (v : V) :
     (votingSystem A B V Q num).tr {} s (.VoteFor a b v) t ↔
       VoteGuard s a b v ∧ castVote s a b v = t := by
-  simp only [votingSystem, LectureVoting.relationalTransitionSystem, LectureVoting.Next, LectureVoting.NextAct]
-  erw [LectureVoting.VoteFor.ext.derived_eq _ _ A B V Q num _ a b v]
-  unfold_voting
-  simp only [VoteGuard, and_assoc, castVote]
+  unfold_transition
 
 theorem phase1aStep (s t : Paxos A B V Q num) (b : B) :
     (paxosSystem A B V Q num).tr {} s (.Phase1a b) t ↔ send s (.phase1a b) = t := by
-  simp only [paxosSystem, LecturePaxos.relationalTransitionSystem, LecturePaxos.Next, LecturePaxos.NextAct]
-  erw [LecturePaxos.Phase1a.ext.derived_eq _ _ A B V Q num _ b]
-  unfold_paxos
-  simp +instances only [send, Veil.Util.neutralizeDecidableInst]
+  unfold_transition
 
 theorem phase1bStep (s t : Paxos A B V Q num) (a : A) :
     (paxosSystem A B V Q num).tr {} s (.Phase1b a) t ↔
       ∃ b, (s.msgs (.phase1a b) ∧ ballotRank num (s.maxBal a) < ballotRank num (some b)) ∧
         reply s a b = t := by
-  simp only [paxosSystem, LecturePaxos.relationalTransitionSystem, LecturePaxos.Next, LecturePaxos.NextAct]
-  erw [LecturePaxos.Phase1b.ext.derived_eq _ _ A B V Q num _ a]
-  unfold_paxos
-  simp +instances only [reply, send, and_assoc, Veil.Util.neutralizeDecidableInst]
+  unfold_transition
 
 theorem phase2aStep (s t : Paxos A B V Q num) (b : B) (v : V) :
     (paxosSystem A B V Q num).tr {} s (.Phase2a b v) t ↔
       (∀ w, ¬s.msgs (.phase2a b w)) ∧
         ∃ q, Covered s q b ∧ Highest s q b v ∧ send s (.phase2a b v) = t := by
-  simp only [paxosSystem, LecturePaxos.relationalTransitionSystem, LecturePaxos.Next, LecturePaxos.NextAct]
-  erw [LecturePaxos.Phase2a.ext.derived_eq _ _ A B V Q num _ b v]
-  unfold_paxos
-  simp +instances only [send, Covered, Highest, Veil.Util.neutralizeDecidableInst]
+  unfold_transition
 
 theorem phase2bStep (s t : Paxos A B V Q num) (a : A) :
     (paxosSystem A B V Q num).tr {} s (.Phase2b a) t ↔
       ∃ b v, (s.msgs (.phase2a b v) ∧ ballotRank num (s.maxBal a) ≤ ballotRank num (some b)) ∧
         accept s a b v = t := by
-  simp only [paxosSystem, LecturePaxos.relationalTransitionSystem, LecturePaxos.Next, LecturePaxos.NextAct]
-  erw [LecturePaxos.Phase2b.ext.derived_eq _ _ A B V Q num _ a]
-  unfold_paxos
-  simp +instances only [accept, send, and_assoc, Veil.Util.neutralizeDecidableInst]
+  unfold_transition
 
 theorem chooseStep (s t : Consensus V) (v : V) :
     (consensusSystem V).tr {} s (.Choose v) t ↔
       (∀ w, ¬s.chosen w) ∧ ⟨fun w => decide (w = v)⟩ = t := by
-  simp only [consensusSystem, LectureConsensus.relationalTransitionSystem, LectureConsensus.Next, LectureConsensus.NextAct]
-  erw [LectureConsensus.Choose.ext.derived_eq _ _ V _ v]
-  unfold_consensus
+  unfold_transition
 
 end
 
 section
 variable {A B V Q : Type} {num : B → Nat}
+
+theorem setAt_rank_le {f : A → Option B} {a : A} {b : B}
+    (h : ballotRank num (f a) ≤ num b + 1) (x : A) :
+    ballotRank num (f x) ≤ ballotRank num (setAt f a (some b) x) := by
+  by_cases e : a = x <;> simp_all [setAt, ballotRank]
+
+theorem castVote_votes {s : Voting A B V Q num} {a b v x y z} :
+    (castVote s a b v).votes x y z = true ↔ (a = x ∧ b = y ∧ v = z) ∨ s.votes x y z = true := by
+  simp [castVote]
 
 /-- Votes accumulate. Once an acceptor promises a higher ballot, its votes at
 a lower ballot cannot change, even if it has never voted there. -/
@@ -174,24 +149,22 @@ structure Progress (s t : Voting A B V Q num) : Prop where
   frozen : ∀ a b v, num b + 1 < ballotRank num (s.maxBal a) →
     t.votes a b v = true → s.votes a b v = true
 
+theorem Progress.didNotVoteAt {s t : Voting A B V Q num} (p : Progress s t) {a b}
+    (locked : num b + 1 < ballotRank num (s.maxBal a)) (h : DidNotVoteAt s.votes a b) :
+    DidNotVoteAt t.votes a b :=
+  fun v hv => h v (p.frozen _ _ _ locked hv)
+
 theorem promiseProgress (s : Voting A B V Q num) (a : A) (b : B)
-    (h : ballotRank num (s.maxBal a) ≤ num b + 1) : Progress s (promise s a b) := by
-  constructor
-  · exact fun _ _ _ h => h
-  · intro x
-    by_cases e : a = x
-    · subst x; simpa [promise, setAt, ballotRank] using h
-    · simp [promise, setAt, e]
-  · exact fun _ _ _ _ h => h
+    (h : ballotRank num (s.maxBal a) ≤ num b + 1) : Progress s (promise s a b) :=
+  ⟨fun _ _ _ h => h, setAt_rank_le h, fun _ _ _ _ h => h⟩
 
 theorem castProgress (s : Voting A B V Q num) (a : A) (b : B) (v : V)
     (h : ballotRank num (s.maxBal a) ≤ num b + 1) : Progress s (castVote s a b v) := by
-  refine ⟨?_, (promiseProgress s a b h).bal, ?_⟩
-  · intro x y z hold; simp [castVote, hold]
-  · intro x y z hlt hv
-    by_cases e : a = x ∧ b = y ∧ v = z
-    · obtain ⟨rfl, rfl, rfl⟩ := e; omega
-    · simpa [castVote, e] using hv
+  refine ⟨fun _ _ _ old => castVote_votes.mpr (Or.inr old), setAt_rank_le h, ?_⟩
+  intro x y z locked hv
+  rcases castVote_votes.mp hv with ⟨rfl, rfl, rfl⟩ | old
+  · exact (Nat.not_lt_of_ge h locked).elim
+  · exact old
 
 end
 end PaxosRefinement.Proof

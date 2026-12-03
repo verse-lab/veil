@@ -9,10 +9,35 @@ namespace PaxosRefinement.Proof
 open Classical
 noncomputable section
 
-variable {A B V Q : Type} [Membership A Q] {num : B → Nat}
+variable {A B V Q : Type}
+
+section
+variable {num : B → Nat}
 
 def toVoting (s : Paxos A B V Q num) : Voting A B V Q num :=
   ⟨fun a b v => s.msgs (.phase2b a b v), s.maxBal⟩
+
+abbrev Report (s : Paxos A B V Q num) (a : A) (b : B) (c : Option B) (w : Option V) :=
+  num b + 1 ≤ ballotRank num (s.maxBal a) ∧ ballotRank num c < num b + 1 ∧
+  (∀ n, c = some n → ∃ v, w = some v ∧ s.msgs (.phase2b a n v) = true) ∧
+  (∀ d, ballotRank num c < num d + 1 → num d < num b → DidNotVoteAt (toVoting s).votes a d)
+
+private theorem Progress.report {s t : Paxos A B V Q num} (p : Progress (toVoting s) (toVoting t))
+    {a b c w} (r : Report s a b c w) : Report t a b c w := by
+  refine ⟨Nat.le_trans r.1 (p.bal a), r.2.1, ?_, ?_⟩
+  · intro n hn
+    obtain ⟨v, e, hv⟩ := r.2.2.1 n hn
+    exact ⟨v, e, p.vote _ _ _ hv⟩
+  · intro d hd hdb
+    exact p.didNotVoteAt (Nat.lt_of_lt_of_le (Nat.succ_lt_succ hdb) r.1) (r.2.2.2 d hd hdb)
+
+private theorem sent {s : Paxos A B V Q num} {m n} :
+    (send s m).msgs n = true ↔ m = n ∨ s.msgs n = true := by
+  by_cases e : m = n <;> simp [send, setAt, e]
+
+end
+
+variable [Membership A Q] {num : B → Nat}
 
 theorem Progress.shows {s t : Voting A B V Q num} (p : Progress s t) {q : Q} {b v}
     (h : ShowsSafeAt num s.votes s.maxBal q b v) :
@@ -22,14 +47,8 @@ theorem Progress.shows {s t : Voting A B V Q num} (p : Progress s t) {q : Q} {b 
   · intro n he
     obtain ⟨a, ha, hw⟩ := hv n he
     exact ⟨a, ha, p.vote _ _ _ hw⟩
-  · intro d hd hdb a ha w hw
-    have := hbal a ha
-    exact hn d hd hdb a ha w (p.frozen _ _ _ (by change num b + 1 ≤ _ at this; omega) hw)
-
-abbrev Report (s : Paxos A B V Q num) (a : A) (b : B) (c : Option B) (w : Option V) :=
-  num b + 1 ≤ ballotRank num (s.maxBal a) ∧ ballotRank num c < num b + 1 ∧
-  (∀ n, c = some n → ∃ v, w = some v ∧ s.msgs (.phase2b a n v) = true) ∧
-  (∀ d, ballotRank num c < num d + 1 → num d < num b → DidNotVoteAt (toVoting s).votes a d)
+  · intro d hd hdb a ha
+    exact p.didNotVoteAt (Nat.lt_of_lt_of_le (Nat.succ_lt_succ hdb) (hbal a ha)) (hn d hd hdb a ha)
 
 structure PaxosInv (s : Paxos A B V Q num) : Prop where
   bound : ∀ a, ballotRank num (s.maxVBal a) ≤ ballotRank num (s.maxBal a)
@@ -41,166 +60,91 @@ structure PaxosInv (s : Paxos A B V Q num) : Prop where
   issued : ∀ a b v, s.msgs (.phase2b a b v) = true →
     num b + 1 ≤ ballotRank num (s.maxVBal a) ∧ s.msgs (.phase2a b v) = true
 
+/-- What a step from `s` to `t` must establish about the one message it sends. -/
+private abbrev NewMessageOk (s t : Paxos A B V Q num) : Message A B V → Prop
+  | .phase1a _ => True
+  | .phase1b a b c w => Report t a b c w
+  | .phase2a b v => (∀ w, ¬s.msgs (.phase2a b w)) ∧
+      ∃ q : Q, ShowsSafeAt num (toVoting s).votes s.maxBal q b v
+  | .phase2b a b v => num b + 1 ≤ ballotRank num (t.maxVBal a) ∧ t.msgs (.phase2a b v) = true
+
+/-- Phase 2a's choice of value is safe: the highest ballot reported by the
+quorum bounds every report, and each report vouches for the ballots above it. -/
 private theorem certificate {s : Paxos A B V Q num} (inv : PaxosInv s) {q b v}
     (covered : Covered s q b) (highest : Highest s q b v) :
     ShowsSafeAt num (toVoting s).votes s.maxBal q b v := by
-  constructor
-  · intro a ha
-    obtain ⟨c, w, _, h⟩ := covered a ha
-    exact (inv.report _ _ _ _ h).1
+  have fromHighest (c₀ : Option B) (hlt : ballotRank num c₀ < num b + 1)
+      (vote : ∀ n, c₀ = some n → ∃ a ∈ q, s.msgs (.phase2b a n v) = true)
+      (below : ∀ x ∈ q, ∀ c w, s.msgs (.phase1b x b c w) → ballotRank num c ≤ ballotRank num c₀) :
+      ShowsSafeAt num (toVoting s).votes s.maxBal q b v := by
+    refine ⟨fun x hx => ?_, c₀, hlt, vote, fun d hd hdb x hx => ?_⟩ <;>
+      obtain ⟨c, w, _, h⟩ := covered x hx
+    · exact (inv.report _ _ _ _ h).1
+    · exact (inv.report _ _ _ _ h).2.2.2 d (Nat.lt_of_le_of_lt (below x hx c w h) hd) hdb
   rcases highest with empty | ⟨a, n, ⟨ha, hm⟩, hmax⟩
-  · refine ⟨none, Nat.zero_lt_succ _, ?_, ?_⟩
-    · simp
-    · intro d hd hdb x hx
-      obtain ⟨c, w, _, h⟩ := covered x hx
-      cases c with
-      | none => exact (inv.report _ _ _ _ h).2.2.2 _ hd hdb
-      | some n => exact (empty _ _ _ hx h).elim
+  · refine fromHighest none (Nat.zero_lt_succ _) nofun fun x hx c w h => ?_
+    cases c with
+    | none => exact Nat.le_refl _
+    | some j => exact (empty x j w hx h).elim
   · have rep := inv.report _ _ _ _ hm
-    refine ⟨some n, rep.2.1, ?_, ?_⟩
-    · intro j he; cases he
-      obtain ⟨u, e, hu⟩ := rep.2.2.1 n rfl
-      cases e; exact ⟨a, ha, hu⟩
-    · intro d hd hdb x hx
-      obtain ⟨c, w, _, h⟩ := covered x hx
-      apply (inv.report _ _ _ _ h).2.2.2 _ _ hdb
-      cases c with
-      | none => exact Nat.zero_lt_succ _
-      | some j =>
-        have hj := hmax _ _ _ hx h
-        change num n + 1 < num d + 1 at hd
-        change num j + 1 < num d + 1; omega
+    refine fromHighest (some n) rep.2.1 ?_ fun x hx c w h => ?_
+    · rintro _ ⟨⟩
+      obtain ⟨_, ⟨⟩, hv⟩ := rep.2.2.1 n rfl
+      exact ⟨a, ha, hv⟩
+    · cases c with
+      | none => exact Nat.zero_le _
+      | some j => exact Nat.succ_le_succ (hmax x j w hx h)
 
-omit [Membership A Q] in
-private theorem reportPersists {s t : Paxos A B V Q num} (p : Progress (toVoting s) (toVoting t))
-    {a b c w} (r : Report s a b c w) : Report t a b c w := by
-  refine ⟨Nat.le_trans r.1 (p.bal a), r.2.1, ?_, ?_⟩
-  · intro n hn
-    obtain ⟨v, e, hv⟩ := r.2.2.1 n hn
-    exact ⟨v, e, p.vote _ _ _ hv⟩
-  · intro d hd hdb v hv
-    apply r.2.2.2 d hd hdb v
-    exact p.frozen _ _ _ (Nat.lt_of_lt_of_le (Nat.succ_lt_succ hdb) r.1) hv
-
-omit [Membership A Q] in
-private theorem sent {s : Paxos A B V Q num} {m n} :
-    (send s m).msgs n = true ↔ m = n ∨ s.msgs n = true := by
-  by_cases e : m = n <;> simp [send, setAt, e]
-
-omit [Membership A Q] in
-private theorem view1a (s : Paxos A B V Q num) (b : B) :
-    toVoting (send s (.phase1a b)) = toVoting s := by
-  simp [toVoting, send, setAt]
-omit [Membership A Q] in
-private theorem view2a (s : Paxos A B V Q num) (b : B) (v : V) :
-    toVoting (send s (.phase2a b v)) = toVoting s := by
-  simp [toVoting, send, setAt]
-omit [Membership A Q] in
-private theorem view1b (s : Paxos A B V Q num) (a : A) (b : B) :
-    toVoting (reply s a b) = promise (toVoting s) a b := by
-  simp [toVoting, reply, send, setAt, promise]
-omit [Membership A Q] in
-private theorem view2b (s : Paxos A B V Q num) (a : A) (b : B) (v : V) :
-    toVoting (accept s a b v) = castVote (toVoting s) a b v := by
-  simp [toVoting, accept, send, setAt, castVote]
-
-private theorem persist {s t : Paxos A B V Q num} (m : Message A B V) (inv : PaxosInv s)
-    (p : Progress (toVoting s) (toVoting t))
-    (msgs : ∀ n, t.msgs n = true ↔ m = n ∨ s.msgs n = true)
+/-- A step that sends one sound message, makes Voting progress, and keeps the
+acceptors' last votes consistent preserves the invariant. -/
+private theorem persist {s t : Paxos A B V Q num} (inv : PaxosInv s) (m : Message A B V)
+    (msgs : t.msgs = (send s m).msgs) (p : Progress (toVoting s) (toVoting t))
     (vbal : ∀ a, ballotRank num (s.maxVBal a) ≤ ballotRank num (t.maxVBal a))
     (bound : ∀ a, ballotRank num (t.maxVBal a) ≤ ballotRank num (t.maxBal a))
     (last : ∀ a n, t.maxVBal a = some n → ∃ v, t.maxVal a = some v ∧ t.msgs (.phase2b a n v) = true)
-    (replyOk : ∀ a b c w, m = .phase1b a b c w → Report t a b c w)
-    (fresh : ∀ b v w, m = .phase2a b v → ¬s.msgs (.phase2a b w) = true)
-    (safe : ∀ b v, m = .phase2a b v → ∃ q : Q, ShowsSafeAt num (toVoting s).votes s.maxBal q b v)
-    (vote : ∀ a b v, m = .phase2b a b v →
-      num b + 1 ≤ ballotRank num (t.maxVBal a) ∧ t.msgs (.phase2a b v) = true) : PaxosInv t := by
+    (new : NewMessageOk (Q := Q) s t m) : PaxosInv t := by
+  have read (n) : t.msgs n = true ↔ m = n ∨ s.msgs n = true := msgs ▸ sent
   refine ⟨bound, last, ?_, ?_, ?_, ?_⟩
   · intro a b c w h
-    rcases (msgs _).mp h with e | old
-    · exact replyOk _ _ _ _ e
-    · exact reportPersists p (inv.report _ _ _ _ old)
+    rcases (read _).mp h with rfl | old
+    · exact new
+    · exact p.report (inv.report _ _ _ _ old)
   · intro b v w hv hw
-    rcases (msgs _).mp hv with ev | ov <;> rcases (msgs _).mp hw with ew | ow
-    · exact (Message.phase2a.inj (ev.symm.trans ew)).2
-    · exact (fresh _ _ _ ev ow).elim
-    · exact (fresh _ _ _ ew ov).elim
+    rcases (read _).mp hv with rfl | ov <;> rcases (read _).mp hw with e | ow
+    · cases e; rfl
+    · exact absurd ow (new.1 w)
+    · cases e; exact absurd ov (new.1 v)
     · exact inv.unique _ _ _ ov ow
   · intro b v h
-    obtain ⟨q, hq⟩ := ((msgs _).mp h).elim (safe _ _) (inv.shows _ _)
+    obtain ⟨q, hq⟩ : ∃ q : Q, ShowsSafeAt num (toVoting s).votes s.maxBal q b v := by
+      rcases (read _).mp h with rfl | old
+      · exact new.2
+      · exact inv.shows _ _ old
     exact ⟨q, p.shows hq⟩
   · intro a b v h
-    rcases (msgs _).mp h with e | old
-    · exact vote _ _ _ e
+    rcases (read _).mp h with rfl | old
+    · exact new
     · obtain ⟨hle, hsent⟩ := inv.issued _ _ _ old
-      exact ⟨Nat.le_trans hle (vbal _), (msgs _).mpr (Or.inr hsent)⟩
+      exact ⟨Nat.le_trans hle (vbal _), (read _).mpr (Or.inr hsent)⟩
 
-omit [Membership A Q] in
-private theorem unchanged (s : Voting A B V Q num) : Progress s s :=
-  ⟨fun _ _ _ h => h, fun _ => Nat.le_refl _, fun _ _ _ _ h => h⟩
+/-- Steps that leave every acceptor's last vote alone. -/
+private theorem persistWithoutVote {s t : Paxos A B V Q num} (inv : PaxosInv s) (m : Message A B V)
+    (msgs : t.msgs = (send s m).msgs) (p : Progress (toVoting s) (toVoting t))
+    (vbal : t.maxVBal = s.maxVBal) (val : t.maxVal = s.maxVal)
+    (new : NewMessageOk (Q := Q) s t m) : PaxosInv t := by
+  refine persist inv m msgs p (fun a => vbal ▸ Nat.le_refl _)
+    (fun a => vbal ▸ Nat.le_trans (inv.bound a) (p.bal a)) ?_ new
+  intro a n h
+  obtain ⟨v, e, hv⟩ := inv.lastVote a n (vbal ▸ h)
+  exact ⟨v, val ▸ e, p.vote _ _ _ hv⟩
 
-private theorem sendPreserves {s : Paxos A B V Q num} (inv : PaxosInv s) (m : Message A B V)
-    (view : toVoting (send s m) = toVoting s)
-    (noReply : ∀ a b c w, m ≠ .phase1b a b c w)
-    (noVote : ∀ a b v, m ≠ .phase2b a b v)
-    (fresh : ∀ b v w, m = .phase2a b v → ¬s.msgs (.phase2a b w) = true)
-    (safe : ∀ b v, m = .phase2a b v → ∃ q : Q, ShowsSafeAt num (toVoting s).votes s.maxBal q b v) :
-    PaxosInv (send s m) := by
-  apply persist m inv (view ▸ unchanged (toVoting s)) (fun _ => sent)
-    (fun _ => Nat.le_refl _) inv.bound
-  · intro a n h
-    obtain ⟨v, e, hv⟩ := inv.lastVote _ _ h
-    exact ⟨v, e, sent.mpr (Or.inr hv)⟩
-  · exact fun a b c w e => (noReply a b c w e).elim
-  · exact fresh
-  · exact safe
-  · exact fun a b v e => (noVote a b v e).elim
-
-private theorem replyPreserves {s : Paxos A B V Q num} (inv : PaxosInv s) (a : A) (b : B)
-    (h : ballotRank num (s.maxBal a) < num b + 1) : PaxosInv (reply s a b) := by
-  have p := promiseProgress (toVoting s) a b (Nat.le_of_lt h)
-  rw [← view1b] at p
-  apply persist (.phase1b a b (s.maxVBal a) (s.maxVal a)) inv p (fun _ => sent) (fun _ => Nat.le_refl _)
-  · intro x; exact Nat.le_trans (inv.bound x) (p.bal x)
-  · intro x n he
-    obtain ⟨v, e, hv⟩ := inv.lastVote x n he
-    exact ⟨v, e, p.vote _ _ _ hv⟩
-  · intro x j c w e; cases e
-    refine ⟨by simp [reply, setAt, ballotRank], Nat.lt_of_le_of_lt (inv.bound _) h, ?_, ?_⟩
-    · intro n hn
-      obtain ⟨v, e, hv⟩ := inv.lastVote _ _ hn
-      exact ⟨v, e, p.vote _ _ _ hv⟩
-    · intro d hd _ v hv
-      have old : s.msgs (.phase2b a d v) = true := by simpa [toVoting, reply, send, setAt] using hv
-      exact (Nat.not_lt_of_ge (inv.issued _ _ _ old).1) hd
-  · intros; contradiction
-  · intros; contradiction
-  · intros; contradiction
-
-private theorem acceptPreserves {s : Paxos A B V Q num} (inv : PaxosInv s) (a : A) (b : B) (v : V)
-    (prop : s.msgs (.phase2a b v) = true) (h : ballotRank num (s.maxBal a) ≤ num b + 1) :
-    PaxosInv (accept s a b v) := by
-  have p := castProgress (toVoting s) a b v h
-  rw [← view2b] at p
-  apply persist (.phase2b a b v) inv p (fun _ => sent)
-  · intro x; by_cases e : a = x
-    · subst x; simpa [accept, setAt, ballotRank] using Nat.le_trans (inv.bound a) h
-    · simp [accept, setAt, e]
-  · intro x; by_cases e : a = x
-    · simp [accept, setAt, e]
-    · simpa [accept, setAt, e] using inv.bound x
-  · intro x n hn
-    by_cases e : a = x
-    · subst x; simp [accept, setAt] at hn
-      subst n; exact ⟨v, by simp [accept, setAt], sent.mpr (Or.inl rfl)⟩
-    · have old : s.maxVBal x = some n := by simpa [accept, setAt, e] using hn
-      obtain ⟨w, hw, hv⟩ := inv.lastVote x n old
-      exact ⟨w, by simpa [accept, setAt, e] using hw, p.vote _ _ _ hv⟩
-  · intros; contradiction
-  · intros; contradiction
-  · intros; contradiction
-  · intro x j w e; cases e
-    exact ⟨by simp [accept, setAt, ballotRank], sent.mpr (Or.inr prop)⟩
+private theorem sendStutters {s : Paxos A B V Q num} (inv : PaxosInv s) {m : Message A B V}
+    (noVote : ∀ a b v, m ≠ .phase2b a b v) (new : NewMessageOk s (send s m) m) :
+    PaxosInv (send s m) ∧ toVoting s = toVoting (send s m) := by
+  have view : toVoting (send s m) = toVoting s := by simp [toVoting, send, setAt, noVote]
+  have p : Progress (toVoting s) (toVoting s) :=
+    ⟨fun _ _ _ h => h, fun _ => Nat.le_refl _, fun _ _ _ _ h => h⟩
+  exact ⟨persistWithoutVote inv m rfl (view ▸ p) rfl rfl new, view.symm⟩
 
 variable [Inhabited A] [Inhabited B] [Inhabited V] [Inhabited Q]
 
@@ -212,43 +156,59 @@ theorem paxosMatch {s t : Paxos A B V Q num} (inv : PaxosInv s)
   cases l with
   | Phase1a b =>
     obtain rfl := (phase1aStep ..).mp step
-    exact ⟨sendPreserves inv _ (view1a s b) (by simp) (by simp) (by simp) (by simp), Or.inl (view1a s b).symm⟩
+    exact (sendStutters inv (m := .phase1a b) (by simp) trivial).imp_right Or.inl
   | Phase1b a =>
     obtain ⟨b, ⟨_, h⟩, rfl⟩ := (phase1bStep ..).mp step
-    exact ⟨replyPreserves inv a b h, Or.inr ⟨.IncreaseMaxBal a b, (increaseStep ..).mpr ⟨h, (view1b ..).symm⟩⟩⟩
+    have view : toVoting (reply s a b) = promise (toVoting s) a b := by
+      simp [toVoting, reply, send, setAt, promise]
+    have p := view ▸ promiseProgress (toVoting s) a b (Nat.le_of_lt h)
+    refine ⟨persistWithoutVote inv _ rfl p rfl rfl ?_,
+      Or.inr ⟨.IncreaseMaxBal a b, (increaseStep ..).mpr ⟨h, view.symm⟩⟩⟩
+    refine ⟨by simp [reply, setAt, ballotRank], Nat.lt_of_le_of_lt (inv.bound a) h, ?_, ?_⟩
+    · intro n hn
+      obtain ⟨v, e, hv⟩ := inv.lastVote _ _ hn
+      exact ⟨v, e, p.vote _ _ _ hv⟩
+    · intro d hd _ v hv
+      rw [view] at hv
+      exact (Nat.not_lt_of_ge (inv.issued _ _ _ hv).1) hd
   | Phase2a b v =>
     obtain ⟨fresh, q, covered, highest, rfl⟩ := (phase2aStep ..).mp step
-    refine ⟨sendPreserves inv _ (view2a s b v) (by simp) (by simp) ?_ ?_, Or.inl (view2a ..).symm⟩
-    · intro j u w e; cases e; exact fresh w
-    · intro j u e; cases e; exact ⟨q, certificate inv covered highest⟩
+    exact (sendStutters inv (m := .phase2a b v) (by simp)
+      ⟨fresh, q, certificate inv covered highest⟩).imp_right Or.inl
   | Phase2b a =>
     obtain ⟨b, v, ⟨hm, hb⟩, rfl⟩ := (phase2bStep ..).mp step
-    refine ⟨acceptPreserves inv a b v hm hb, ?_⟩
-    rw [view2b]
+    have view : toVoting (accept s a b v) = castVote (toVoting s) a b v := by
+      simp [toVoting, accept, send, setAt, castVote]
+    have p := view ▸ castProgress (toVoting s) a b v hb
+    have post : PaxosInv (accept s a b v) := by
+      refine persist inv _ rfl p (setAt_rank_le (Nat.le_trans (inv.bound a) hb)) ?_ ?_
+        ⟨by simp [accept, setAt, ballotRank], sent.mpr (Or.inr hm)⟩
+      · intro x
+        by_cases e : a = x <;> simp [accept, setAt, e, inv.bound]
+      · intro x n hn
+        by_cases e : a = x
+        · subst x
+          obtain rfl : b = n := by simpa [accept, setAt] using hn
+          exact ⟨v, by simp [accept, setAt], sent.mpr (Or.inl rfl)⟩
+        · obtain ⟨w, hw, hv⟩ := inv.lastVote x n (by simpa [accept, setAt, e] using hn)
+          exact ⟨w, by simpa [accept, setAt, e] using hw, p.vote _ _ _ hv⟩
+    refine ⟨post, ?_⟩
+    rw [view]
     have same {x w} (hw : s.msgs (.phase2b x b w) = true) : w = v :=
       inv.unique _ _ _ (inv.issued _ _ _ hw).2 hm
-    by_cases existsVote : ∃ w, s.msgs (.phase2b a b w) = true
-    · obtain ⟨w, hw⟩ := existsVote
-      obtain rfl := same hw
-      have lo := Nat.le_trans (inv.issued _ _ _ hw).1 (inv.bound a)
+    by_cases hv : s.msgs (.phase2b a b v) = true
+    · -- Repeating a vote at the promised ballot leaves the Voting state unchanged.
+      have lo := Nat.le_trans (inv.issued _ _ _ hv).1 (inv.bound a)
       have eq : s.maxBal a = some b := by
+        have hrank := Nat.le_antisymm hb lo
         cases e : s.maxBal a with
-        | none => rw [e] at lo; contradiction
-        | some n =>
-          rw [e] at lo hb
-          change num b + 1 ≤ num n + 1 at lo
-          change num n + 1 ≤ num b + 1 at hb
-          rw [inj n b (by omega)]
-      left; unfold castVote toVoting
-      congr 1
-      · funext x y z; by_cases e : a = x ∧ b = y ∧ w = z
-        · obtain ⟨rfl, rfl, rfl⟩ := e; simpa [toVoting] using hw
-        · simp [e]
-      · funext x; by_cases e : a = x
-        · subst x; simpa [toVoting, setAt] using eq
-        · simp [setAt, e]
-    · right; refine ⟨.VoteFor a b v, (voteStep ..).mpr ⟨⟨hb, ?_, ?_, inv.shows _ _ hm⟩, rfl⟩⟩
-      · exact fun w h => existsVote ⟨w, h⟩
+        | none => simp [e, ballotRank] at hrank
+        | some n => exact congrArg some (inj _ _ (by simpa [e, ballotRank] using hrank))
+      left; symm
+      simp [castVote, toVoting, funext_iff, setAt, hv, eq]
+    · right
+      refine ⟨.VoteFor a b v, (voteStep ..).mpr ⟨⟨hb, ?_, ?_, inv.shows _ _ hm⟩, rfl⟩⟩
+      · exact fun w hw => hv (same hw ▸ hw)
       · exact fun _ _ _ hw => same hw
 
 end
@@ -261,8 +221,7 @@ variable {A B V Q : Type} [Inhabited A] [Inhabited B] [Inhabited V] [Inhabited Q
 theorem paxosInitial {s : Paxos A B V Q num} (h : (paxosSystem A B V Q num).init {} s) :
     PaxosInv s ∧ (votingSystem A B V Q num).init {} (toVoting s) := by
   obtain rfl := (paxosInit _).mp h
-  refine ⟨?_, (votingInit _).mpr rfl⟩
-  constructor <;> simp [ballotRank]
+  exact ⟨by constructor <;> simp [ballotRank], (votingInit _).mpr rfl⟩
 
 theorem paxosRefinesVoting (h : (paxosSystem A B V Q num).assumptions {}) :
     LTS.IsSimulation ((paxosSystem A B V Q num).stutteringLTS {}) ((votingSystem A B V Q num).stutteringLTS {})
