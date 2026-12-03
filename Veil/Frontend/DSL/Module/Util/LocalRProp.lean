@@ -984,7 +984,7 @@ private def hasOnlyGeneratedLocalRPropInstances (className : Name) : MetaM Bool 
       if n == className then
         unless generatedLocalRProp.hasTag env name do return false
         hasConjunction := hasConjunction || conjunctionLocalRProp.hasTag env name
-    | some .star => return false
+    | some .star => return false -- A wildcard entry could also match this class.
     | _ => pure ()
   return hasConjunction
 
@@ -999,12 +999,14 @@ private def getInvariantConjuncts (body : Expr) (count : Nat) : MetaM (Array Exp
     rest := rest.appArg!
   return conjuncts.push rest
 
-private def getInvariantLocalRProp (clause : Expr) (args : Array Expr) : MetaM Expr := do
+/-- Reuse the clause's elaborated arguments, including its own extracted
+Decidable instances, in the order expected by its generated certificate. -/
+private def getInvariantLocalRProp (clause : Expr) (theoryStateArgs : Array Expr) : MetaM Expr := do
   let some clauseName := clause.getAppFn.constName?
     | throwError "expected a named invariant clause"
   let clauseArgs := clause.getAppArgs
   let params := clauseArgs.extract 0 (clauseArgs.size - 2)
-  unless clauseArgs.size ≥ 2 && clauseArgs.extract params.size clauseArgs.size == args do
+  unless clauseArgs.size ≥ 2 && clauseArgs.extract params.size clauseArgs.size == theoryStateArgs do
     throwError "unexpected theory and state arguments for {clauseName}"
   let name := clauseName ++ `instLocalRProp
   let env ← getEnv
@@ -1017,6 +1019,33 @@ private def getInvariantLocalRProp (clause : Expr) (args : Array Expr) : MetaM E
     throwError "unexpected locality parameters for {clauseName}"
   return mkAppN (mkConst name) params
 
+/-- Abstract the theory and state fields once so every clause in the
+conjunction refers to the same field binders. -/
+private def mkInvariantConjunctionCore (coreProjections : Array Expr) (fieldCount : Nat) : MetaM Expr := do
+  let cores ← coreProjections.mapM fun projection => withReducibleAndInstances <| whnf projection
+  lambdaBoundedTelescope cores[0]! fieldCount fun fields _ => do
+    let bodies := cores.map (·.beta fields)
+    mkLambdaFVars fields (bodies.pop.foldr mkAnd bodies.back!)
+
+/-- Combine the clause equalities in assembly order. The first clause's RHS
+also supplies the field application template for the named simplified core. -/
+private def mkInvariantConjunctionEq (coreEqs : Array Expr) (theoryStateArgs : Array Expr) :
+    MetaM (Expr × Expr) := do
+  let leaves ← coreEqs.mapM fun coreEq => do
+    let proof := mkAppN coreEq theoryStateArgs
+    let some (_, lhs, rhs) := (← inferType proof).eq?
+      | throwError "expected an equality from the generated locality instance"
+    return (lhs, rhs, proof)
+  -- Supply all endpoints to `congrArg₂ And` so Lean need not infer the type
+  -- of the growing conjunction proof at each step of the right fold.
+  let prop := mkSort .zero
+  let u := Level.succ .zero
+  let andCongr := mkAppN (mkConst ``congrArg₂ [u, u, u]) #[prop, prop, prop, mkConst ``And]
+  let (_, _, proof) := leaves.pop.foldr (init := leaves.back!) fun (p, p', hp) (q, q', hq) =>
+    (mkAnd p q, mkAnd p' q', mkAppN andCongr #[p, p', q, q', hp, hq])
+  let (_, templateRhs, _) := leaves[0]!
+  return (templateRhs, proof)
+
 private def Module.simplifyAssembledInvariantCore (mod : Module) (nm : Name) : TermElabM Unit := do
   let className ← resolveGlobalConstNoOverloadCore localRPropTCName
   unless ← hasOnlyGeneratedLocalRPropInstances className do
@@ -1026,40 +1055,22 @@ private def Module.simplifyAssembledInvariantCore (mod : Module) (nm : Name) : T
   lambdaTelescope definition.value fun xs body => do
     unless xs.size ≥ 2 do throwError "expected theory and state binders for {nm}"
     let params := xs.extract 0 (xs.size - 2)
-    let args := xs.extract params.size xs.size
+    let theoryStateArgs := xs.extract params.size xs.size
     let clauses ← getInvariantConjuncts body mod.invariants.size
-    let instances ← clauses.mapM (getInvariantLocalRProp · args)
-    let projections ← instances.mapM (mkProjection · `core)
-    let cores ← projections.mapM fun projection => withReducibleAndInstances <| whnf projection
+    let instances ← clauses.mapM (getInvariantLocalRProp · theoryStateArgs)
+    let coreProjections ← instances.mapM (mkProjection · `core)
     let fieldCount := mod.immutableComponents.size + mod.mutableComponents.size
-    let core ← lambdaBoundedTelescope cores[0]! fieldCount fun fields _ => do
-      let bodies := cores.map (·.beta fields)
-      let body := bodies.pop.foldr (mkApp2 (mkConst ``And)) bodies.back!
-      mkLambdaFVars fields body
+    let core ← mkInvariantConjunctionCore coreProjections fieldCount
     let simplified ← normalizeLocalRPropCore core
     let coreName ← saveNormalizedLocalRPropCore nm params simplified
 
-    let coreEq ← mkProjection instances[0]! `core_eq
-    -- Use the same theory and state binder names and types as the legacy
-    -- theorem, including when `Invariants` names its theory binder `rd`.
-    forallTelescope (← inferType coreEq >>= instantiateMVars) fun eqArgs _ => do
-      let leaves ← instances.mapM fun instanceExpr => do
-        let eq ← mkProjection instanceExpr `core_eq
-        let proof := mkAppN eq eqArgs
-        let some (_, lhs, rhs) := (← inferType proof).eq?
-          | throwError "expected an equality from the generated locality instance"
-        return (lhs, rhs, proof)
-      let prop := mkSort .zero
-      let andConst := Lean.mkConst ``And
-      let level := Level.succ .zero
-      -- Supply the endpoints directly. Inferring them at each `congrArg₂`
-      -- would type-check the growing conjunction tails repeatedly.
-      let andCongr := mkAppN (mkConst ``congrArg₂ [level, level, level]) #[prop, prop, prop, andConst]
-      let (_, _, rawProof) := leaves.pop.foldr (init := leaves.back!) fun (p, p', hp) (q, q', hq) =>
-        (mkApp2 andConst p q, mkApp2 andConst p' q', mkAppN andCongr #[p, p', q, q', hp, hq])
-      let (_, rhs, _) := leaves[0]!
+    let coreEqs ← instances.mapM (mkProjection · `core_eq)
+    -- Take the proof binders from `core_eq` to preserve the exported theorem's
+    -- argument names, even though `Invariants` calls its theory binder `rd`.
+    forallTelescope (← inferType coreEqs[0]! >>= instantiateMVars) fun eqArgs _ => do
+      let (templateRhs, proof) ← mkInvariantConjunctionEq coreEqs eqArgs
       let lhs := mkAppN (mkConst nmFull) (params ++ eqArgs)
-      saveNormalizedLocalRPropEq nm coreName params eqArgs lhs rhs projections[0]! rawProof simplified
+      saveNormalizedLocalRPropEq nm coreName params eqArgs lhs templateRhs coreProjections[0]! proof simplified
 
 /-- Simplify the assembled invariant core directly when the generated
 certificates are active. Retain instance synthesis for other cases. -/
