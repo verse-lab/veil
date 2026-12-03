@@ -1,6 +1,9 @@
 module
 
+public import Examples.Refinement.Paxos.Consensus
+public import Examples.Refinement.Paxos.Voting
 public import Examples.Refinement.Paxos.Paxos
+public import Examples.Refinement.Paxos.Proof.Paxos
 public import Veil.Refinement.Stuttering
 
 /-!
@@ -11,6 +14,17 @@ the abstract state may stutter or take one enabled action. The public simulation
 and execution theorems use the local port of CSLib. All types, including the
 ballot type and quorum system, are parameters.
 -/
+
+veil module LectureConsensus
+
+-- Veil's generated verification conditions establish agreement parametrically.
+prove_veil_invariant_goal initializer Inv using wp by
+  done
+
+prove_veil_invariant_goal Choose Inv using wp by
+  done
+
+end LectureConsensus
 
 @[expose] public section
 namespace PaxosRefinement.Proof

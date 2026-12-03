@@ -1,6 +1,8 @@
 module
 
-public import Examples.TLA.PaxosRefinement
+public import Examples.Refinement.Paxos.Consensus
+public import Examples.Refinement.Paxos.Voting
+public import Examples.Refinement.Paxos.Paxos
 
 /-!
 Forward simulations for Lamport's lecture specifications. All state and step
