@@ -14,14 +14,20 @@ public meta import VeilTest.Performance.ParallelActionProbe
 open scoped VeilTest.ParallelActionProbe
 veil module Rendezvous
 individual flag : Bool
+ghost relation observed := flag = false
 set_option veil.deferVCGeneration true
 parallel_actions {
   procedure helper { return parallel_action_rendezvous% 0 }
-  action independent { flag := parallel_action_rendezvous% 1 }
+  action independent {
+    require parallel_action_guard% observed
+    flag := true
+  }
   action caller { let b ← helper; flag := b }
 }
 def initial : State FieldConcreteType := { flag := false }
 #guard (__veil_exec_action% {} {} initial caller) == [.success () { flag := true }]
+#guard (__veil_exec_action% {} {} initial independent) == [.success () { flag := true }]
+#guard (__veil_exec_action% {} {} { flag := true } independent.ext) == []
 end Rendezvous
 "#
   let result ← IO.Process.output { cmd := (← IO.appPath).toString, args := #["-j4", "--stdin"] } probe

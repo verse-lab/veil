@@ -10,12 +10,22 @@ private meta initialize started : IO.Ref (Bool × Bool) ← IO.mkRef (false, fal
 
 /-- The probe succeeds only if both term elaborators enter before either
 returns. Its timeout bounds a failure when scheduling regresses. -/
-scoped elab "parallel_action_rendezvous%" participant:num : term => do
+private meta def rendezvous (participant : Nat) : TermElabM Unit := do
   started.modify fun (left, right) =>
-    if participant.getNat == 0 then (true, right) else (left, true)
+    if participant == 0 then (true, right) else (left, true)
   for _ in [:1000] do
-    if (← started.get) == (true, true) then return mkConst ``Bool.true
+    if (← started.get) == (true, true) then return
     IO.sleep 10
   throwError "the other action body did not start"
+
+scoped elab "parallel_action_rendezvous%" participant:num : term => do
+  rendezvous participant.getNat
+  return mkConst ``Bool.true
+
+/-- Elaborate the guard and its automatic arguments before signaling the other worker. -/
+scoped elab "parallel_action_guard%" guard:term : term => do
+  let value ← elabTerm guard (some (.sort .zero))
+  rendezvous 1
+  return value
 
 end VeilTest.ParallelActionProbe
