@@ -554,6 +554,32 @@ warns you when this can happen.
 
 The search runs in the background and shows its progress in the infoview.
 
+Close each `veil module M` with `end M`. The close waits for the checks requested
+in this module and adds their proven verification conditions to Lean's environment.
+For example, after `#check_action keep`, its proved obligations are available
+after `end M` as theorems in namespace `M`. After `#gen_spec`, use `#gen_theorems`
+if you need the same theorems earlier in the module. Veil publishes a WP theorem (e.g. `keep_safe`)
+and a transition theorem (`keep_safe_tr`) by deriving the companion from the
+completed proof without another solver call. For a native `transition`, deriving
+the transition theorem from the WP proof requires the relation and invariant to
+observe the post-state only through this module's fields. Veil unfolds ghost
+relations to prove this. For a Lean helper, tag its definition or a locality
+lemma with `[substateSimp]`. Across Lean modules, expose the definition or use
+a public lemma. If locality remains unproved, Veil reports the goal and
+retains the WP theorem.
+
+If a goal would use the name of a model declaration, Veil adds a numeric
+suffix. When several goals would share a name, assertion checks take priority,
+followed by WP proofs and then transition proofs.
+For example, with invariants `[off]` and `[off_tr]`, `keep_off_tr` proves the
+WP goal for `[off_tr]` and `keep_off_tr_1` proves the transition goal for `[off]`.
+
+Place `set_option veil.deferVCGeneration true` before the actions to postpone
+their verification definitions. A verification command can generate them earlier.
+At `end M`, Veil generates any remaining definitions. For a finalized spec it
+also prepares the invariant obligations and waits for the automatic assertion
+checks. Invariant-preservation solvers run only for requested checks.
+
 If you need a theorem without using `#check_invariants`, run
 `#updr certify` followed by `#gen_theorems`. For this option, the other
 options, how the search works and its limits, see the
