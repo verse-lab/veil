@@ -1,7 +1,7 @@
 module
 
 public import Examples.Refinement.Ring.RingConc
-public import Examples.Refinement.Ring.Invariants
+public import Examples.Refinement.Ring.RingAbs
 public import Veil.Refinement.WeakSimulation
 
 @[expose] public section
@@ -17,9 +17,8 @@ at most one leader is ever elected: `leader.length ≤ 1`.
 `RingAbs.lean` (module `RingAbs`) is the *abstract* version of the same protocol,
 over an abstract `node` type equipped with a `TotalOrder` and a `Between` (ring)
 structure, using relational state `leader : node → Bool`, `pending : node → node →
-Bool`.  For the abstract version the inductive invariant — and therefore the
-abstract safety property `single_leader` — is already discharged (see
-`RingAbs.invariants_of_reachable`).
+Bool`. The first part of this file proves the abstract invariants for every
+reachable state in `RingAbs.invariants_of_reachable`.
 
 This file connects the two with CSLib's `LTS.IsSimulation` and transports the
 abstract safety property back to the concrete system. Sends are internal (τ),
@@ -39,6 +38,68 @@ These two orders are independent, exactly as `TotalOrder` and `Between` are
 independent type classes in `RingAbs`.
 
 -/
+
+/-! ## Abstract invariants -/
+
+section
+set_option veil.smt.trust false
+set_option veil.solver "smt"
+
+veil module RingAbs
+
+#check_invariants
+
+end RingAbs
+
+open Veil
+open scoped RingAbs
+open Classical
+
+namespace RingAbs
+variable {node : Type} [Inhabited node] [TotalOrder node] [Between node]
+
+local notation "RSInv" => @RingAbs.Invariants (RingAbs.Theory node)
+  (RingAbs.State (RingAbs.FieldAbstractType node)) node (Classical.typeDecidableEq node)
+  _ _ _ (RingAbs.FieldAbstractType node)
+
+theorem invariants_of_reachable {th : Theory node} {st : State (FieldAbstractType node)}
+    (hr : (relationalTransitionSystem node).reachable th st) : RSInv th st := by
+  induction hr with
+  | init s has hi =>
+    have htr := hi
+    simp only [relationalTransitionSystem, nextSimp] at htr
+    repeat' apply And.intro
+    all_goals first
+      | exact initializer_single_leader_tr _ _ _ _ th default s ⟨has, trivial⟩ htr
+      | exact initializer_leader_greatest_tr _ _ _ _ th default s ⟨has, trivial⟩ htr
+      | exact initializer_self_msg_greatest_tr _ _ _ _ th default s ⟨has, trivial⟩ htr
+      | exact initializer_drop_smaller_tr _ _ _ _ th default s ⟨has, trivial⟩ htr
+  | step s t hr hn ih =>
+    have has := (relationalTransitionSystem node).reachable_assumptions _ _ hr
+    obtain ⟨label, ht⟩ := hn
+    cases label with
+    | send a b =>
+      simp only [relationalTransitionSystem, Next, NextAct] at ht
+      erw [RingAbs.send.ext.derived_eq _ _ node _ a b] at ht
+      repeat' apply And.intro
+      all_goals first
+        | exact send_single_leader_tr _ _ _ _ a b th s t ⟨has, ih⟩ ht
+        | exact send_leader_greatest_tr _ _ _ _ a b th s t ⟨has, ih⟩ ht
+        | exact send_self_msg_greatest_tr _ _ _ _ a b th s t ⟨has, ih⟩ ht
+        | exact send_drop_smaller_tr _ _ _ _ a b th s t ⟨has, ih⟩ ht
+    | recv x a b =>
+      simp only [relationalTransitionSystem, Next, NextAct] at ht
+      erw [RingAbs.recv.ext.derived_eq _ _ node _ x a b] at ht
+      repeat' apply And.intro
+      all_goals first
+        | exact recv_single_leader_tr _ _ _ _ x a b th s t ⟨has, ih⟩ ht
+        | exact recv_leader_greatest_tr _ _ _ _ x a b th s t ⟨has, ih⟩ ht
+        | exact recv_self_msg_greatest_tr _ _ _ _ x a b th s t ⟨has, ih⟩ ht
+        | exact recv_drop_smaller_tr _ _ _ _ x a b th s t ⟨has, ih⟩ ht
+
+end RingAbs
+
+end
 
 open Veil RelationalTransitionSystem
 open scoped RingConc RingAbs

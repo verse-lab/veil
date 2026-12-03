@@ -640,7 +640,7 @@ The [Paxos proof](../Examples/Refinement/Paxos/Refinement.lean) composes two
 such simulations. A phase 1b response raises an acceptor's promise, a first
 phase 2b response casts a vote, and a repeated response stutters. A first quorum
 decision maps to Consensus's `Choose` action. The
-[Ring proof](../Examples/Refinement/Ring/RingRef.lean) uses visible receive
+[Ring proof](../Examples/Refinement/Ring/RefinementProof.lean) uses visible receive
 labels and silent sends. Its weak simulation transfers the abstract
 single-leader invariant to the concrete list of elected leaders.
 
