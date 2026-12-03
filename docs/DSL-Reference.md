@@ -623,6 +623,27 @@ enums and action tags, so their projections are available in both files.
 
 To check a single action, use `#check_action <name>`.
 
+#### Refinement proofs
+
+A Veil module exposes its successful actions through `relationalTransitionSystem`.
+A refinement proof fixes a theory for each system, maps initial states, and
+matches each concrete step from related states. The simulation predicate is
+`Veil.CSLib.LTS.IsSimulation`, ported from CSLib.
+
+For a TLA+ specification `Init /\ [][Next]_vars`, import
+`Veil.Refinement.Stuttering`. The adapter `stutteringLTS` allows one native
+action or an unchanged state at each index. Prove the initial-state obligation
+and use `simulation_of_stuttering_steps` to match the actions.
+`map_stuttering_execution` then lifts the result to infinite executions.
+
+The [Paxos proof](../Examples/Refinement/Paxos/Refinement.lean) composes two
+such simulations. A phase 1b response raises an acceptor's promise, a first
+phase 2b response casts a vote, and a repeated response stutters. A first quorum
+decision maps to Consensus's `Choose` action. The
+[Ring proof](../Examples/Refinement/Ring/RingRef.lean) uses visible receive
+labels and silent sends. Its weak simulation transfers the abstract
+single-leader invariant to the concrete list of elected leaders.
+
 #### Synthesizing Invariants
 
 `#updr` tries to prove your `safety` properties automatically. It searches
