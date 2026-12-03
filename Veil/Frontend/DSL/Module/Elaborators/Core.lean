@@ -11,6 +11,7 @@ public meta import Veil.Frontend.DSL.Module.VCGen.Induction
 public meta import Veil.Core.Tools.Verifier.TheoremDischarger
 public meta import Veil.Util.StreamingInfo
 public meta import Veil.Frontend.DSL.Action.Elaborators
+public meta import Veil.Frontend.DSL.Module.ActionParts
 public meta import Veil.Frontend.DSL.State.SubState
 public meta import Veil.Frontend.DSL.State.ConcreteRegistry
 public meta import Veil.Frontend.DSL.State.Instances
@@ -87,16 +88,19 @@ def elabModuleDeclaration : CommandElab := fun stx => do
     -- defaults to its namespace, so `end` restores the surrounding Lean defaults.
     let exposeAttr ← `(Parser.Term.attrInstance| expose)
     modifyScope fun scope => { scope with isPublic := true, attrs := exposeAttr :: scope.attrs }
-    let mod ← match ← getFinalizedSpec? name with
-      | some spec => do
-        -- Reopen the enum projections introduced by Veil in the defining file.
-        let mut enums := spec.mod.parameters.filterMap fun p =>
+    let finalized? ← getFinalizedSpec? name
+    let imported? ← match finalized? with
+      | some spec => pure (some spec.mod)
+      | none => ActionParts.restore? name
+    let mod ← match imported? with
+      | some mod => do
+        let mut enums := mod.parameters.filterMap fun p =>
           if p.kind == .sort .enumSort then some p.name else none
-        unless spec.mod.actions.isEmpty do enums := enums.push actionTagTypeName
+        if mod.isSpecFinalized && !mod.actions.isEmpty then enums := enums.push actionTagTypeName
         for enumName in enums do
           let className := mkIdent <| `_root_ ++ (← getCurrNamespace) ++ Name.toEnumClass enumName
           elabVeilCommand $ ← `(open $className:ident)
-        pure spec.mod
+        pure mod
       | none => match (← globalEnv.get).modules[name]? with
         | some mod => pure mod
         | none => Module.freshWithName name

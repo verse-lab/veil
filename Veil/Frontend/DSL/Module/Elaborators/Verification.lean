@@ -449,6 +449,7 @@ private def prepareModuleClose (mod : Module) : CommandElabM Unit := do
   else
     -- A partial module can have deferred action definitions without a spec.
     mod.generateDeferredWPs
+    ActionParts.publish mod
 
 private def publishRequestedChecks (mod : Module) : CommandElabM Unit := do
   reportPublicationError (Verifier.publishRequestedTheorems mod.name)

@@ -1181,7 +1181,7 @@ def Module.registerProcedureSpecification [Monad m] [MonadError m] (mod : Module
   mod.throwIfAlreadyDeclared ps.name
   return { mod with procedures := mod.procedures.push ps, _declarations := mod._declarations.insert ps.name (.procedure ps.info) }
 
-private def Module.registerDerivedActionDefinition [Monad m] [MonadQuotation m] [MonadExceptOf Exception m] [AddErrorMessageContext m] (mod : Module) (base : ProcedureSpecification) (mode? : Option Mode) : m (Module × DeclarationKind) := do
+def Module.registerDerivedActionDefinition [Monad m] [MonadQuotation m] [MonadExceptOf Exception m] [AddErrorMessageContext m] (mod : Module) (base : ProcedureSpecification) (mode? : Option Mode) : m (Module × DeclarationKind) := do
   let derivedName := base.info.nameInMode mode?
   mod.throwIfAlreadyDeclared derivedName
   let derivedDefKind := match mode? with | .none => .actionDoLike | .some _ => .actionLike
