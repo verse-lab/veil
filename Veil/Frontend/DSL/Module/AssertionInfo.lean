@@ -20,12 +20,15 @@ partial def enrichJsonWithAssertions (json : Json) (sources : Std.HashMap Assert
     let hasExceptionId := fieldsWithInfo.find? (·.1 == "exception_id")
     let newFields := match hasExceptionId with
       | some (_, exIdJson) =>
-        match exIdJson.getInt? with
-        | .ok exId =>
+        let id? := match exIdJson with
+          | .str text => text.toInt?
+          | other => other.getInt?.toOption
+        match id? with
+        | some exId =>
           match sources.get? exId with
           | some info => fieldsWithInfo ++ [("assertion_info", toJson info)]
           | none => fieldsWithInfo
-        | .error _ => fieldsWithInfo
+        | none => fieldsWithInfo
       | none => fieldsWithInfo
     -- Recursively process all values
     Json.mkObj (newFields.map fun (k, v) => (k, enrichJsonWithAssertions v sources))

@@ -69,6 +69,11 @@ elaborated, `state_pred (fun st => t)` with the state fields bound in `t` as in 
     (fun _ _ => `(uqc% ($t:term)))
   elabTerm (← `($(mkIdent ``Lentil.state_pred) fun ($st : $environmentState) => $body)) expectedType?
 
+/-- A sibling action needs a relation in action atoms, but must not capture an
+ordinary term that already had a meaning in the property file. A numeric name
+component keeps the generated binder outside the user identifier namespace. -/
+private def siblingActionBinder (actionName : Name) : Ident := mkIdent (.num actionName 0)
+
 /-- Elaborate a temporal action relation on the proof side. In a module's temporal property, the
 parameters of an action left open (`Module.resolveActionAtom?`) are existentially quantified: e.g. for
 `send (src dst : node)`, `send` becomes `fun s s' => ∃ src dst, send src dst s s'` and `send · d₀` becomes
@@ -80,7 +85,12 @@ parameters of an action left open (`Module.resolveActionAtom?`) are existentiall
       unless veil.temporal.moduleAtoms.get (← getOptions) do return none
       (← getCurrentModule).resolveActionAtom? a args)
     | elabTerm t expectedType?
-  if args.all Option.isSome then return ← elabTerm t expectedType?
+  let sibling := siblingActionBinder a.getId
+  let isSibling := (← resolveLocalName sibling.getId).isSome
+  let a := if isSibling then sibling else a
+  if args.all Option.isSome then
+    let app := if isSibling then ⟨Syntax.mkApp a (args.filterMap id)⟩ else t
+    return ← elabTerm app expectedType?
   -- Generate the existential quantifiers for the open parameters and construct the body of the relation
   let mut xs : Array Ident := #[]
   let mut actualArgs : Array Term := #[]
@@ -278,6 +288,7 @@ private def Module.defineTemporalVerify (mod : Module) (tp : TemporalProperty) :
   -- For action `poll` (no params), generate:
   --   let poll := @poll.ext.tr <modArgs> th
   let thIdent := mkVeilImplementationDetailIdent `th
+  let captured := tp.declaringModule != (← getMainModule) || tp.expandedMacro
   let mut letBindings : Array (Ident × Term) := #[]
   for act in mod.actions do
     let actTrName := mkIdent <| toTransitionName <| toExtName act.name
@@ -285,7 +296,9 @@ private def Module.defineTemporalVerify (mod : Module) (tp : TemporalProperty) :
     let specificFunBinders ← specificBinders.mapM bracketedBinderToFunBinder
     let appTerm ← `(@$actTrName $modArgs* $specificArgs* $thIdent)
     let rhs ← mkFunSyntax specificFunBinders appTerm
-    letBindings := letBindings.push (mkIdent act.name, rhs)
+    let binder := if captured && !tp.visibleActions.contains act.name
+      then siblingActionBinder act.name else mkIdent act.name
+    letBindings := letBindings.push (binder, rhs)
   -- State fields and ghosts need no bindings: each `⌜ t ⌝` sees them as an assertion does
   -- (`Veil.elabTlfmlStateAtom`).
   -- Assemble the body: let bindings + [tlfml| user_formula ]
@@ -365,8 +378,22 @@ def Module.generateTemporalDefinition (mod : Module) (tp : TemporalProperty) (si
     CommandElabM Module := do
   let sideName := if side.needsCheck then "check" else "verify"
   withTraceNode (`veil.perf.elaborator.temporal ++ tp.name) (fun _ => return s!"temporal {tp.name} ({sideName})") do
+    let captured := tp.declaringModule != (← getMainModule) || tp.expandedMacro
+    let tp := if captured then { tp with formula := tp.exportedFormula } else tp
     let define := if side.needsCheck then mod.defineTemporalCheck tp else mod.defineTemporalVerify tp
-    let mod ← match ← commitIfNoErrors define with
+    let generate := withScope (fun s => { s with openDecls := tp.openDecls }) do
+      if !captured then return ← define
+      let original := Meta.instanceExtension.getState (← getEnv)
+      let originalDefaults := Meta.defaultInstanceExtension.getState (← getEnv)
+      let (instances, defaults) ← liftCoreM <| match tp.instanceScope? with
+        | some scope => scope.restore tp.declaringModule
+        | none => localTemporalInstances (mod.name ++ tp.name)
+      modifyEnv fun env => Meta.instanceExtension.modifyState env fun _ => instances
+      modifyEnv fun env => Meta.defaultInstanceExtension.setState env defaults
+      try define finally
+        modifyEnv fun env => Meta.defaultInstanceExtension.setState env originalDefaults
+        modifyEnv fun env => Meta.instanceExtension.modifyState env fun _ => original
+    let mod ← match ← commitIfNoErrors generate with
       | .ok mod => pure mod
       | .error errs => mod.dropTemporalDefinition tp side errs
     return mod.modifyTemporalProperty tp.name (·.clearPending side)

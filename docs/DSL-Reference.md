@@ -445,6 +445,16 @@ one variable each. The `temporal` docstring explains how Veil reads the atoms,
 including partially applied actions such as `𝒲ℱ (send n)`, and the
 `(only := check)` and `(only := verify)` options.
 
+An imported temporal property retains the global names, instance choices and scoped
+notation from its declaring file. This also applies to arguments of an action supplied
+by a sibling file. For example, in `Enabled (send · dst)` the assembling file supplies
+the action labels, while the property file determines the meaning of `dst`.
+
+The proof and model-checking elaborators infer binder types in the context of the whole
+formula. In a file extending an unfinished model, write a domain such as `∀ n : node, …`
+if a proof-side binder's only type constraint would come from a sibling action.
+Model checking can still supply an enumeration when it instantiates the module's sorts.
+
 ### 10. Verification Commands
 
 To enable verification, we need to finalize the module specification:
@@ -524,6 +534,47 @@ The frame worker declines initialization goals and preservation goals that
 read an updated field. Transition-relation VCs go directly to their solver.
 Use `set_option veil.frame false` before VC generation to disable automatic
 framing. Assertion-freedom VCs and symbolic traces use their primary discharger.
+
+
+#### Splitting a specification across Lean files
+
+Put the state in one file. Generate it there with `#gen_state`, or let
+`after_init` generate it. Close the module with `end`. Files that import
+this file can reopen the same `veil module` and declare actions, procedures,
+relational transitions, ghosts, invariants, or temporal properties using the
+usual commands. Import a sibling when referring to a declaration it supplies.
+
+For example, `Counter/Enable.lean` can contain
+
+```lean
+module
+public import Counter.State
+
+veil module Counter
+action enable { enabled := true }
+end Counter
+```
+
+A separate `Counter/Spec.lean` assembles the model
+
+```lean
+module
+public import Counter.Enable
+public import Counter.Disable
+public import Counter.Properties
+
+veil module Counter
+#gen_spec
+end Counter
+```
+
+Lake can compile independent files concurrently and reuse their compiled
+actions across edits. Put `#gen_spec` after importing every contribution.
+Temporal formulas acquire their proof and model-checking definitions against
+the assembled action set. Give properties explicit names when referring to
+them from other files. Veil qualifies generated property names in extension
+files with the Lean module name. For interpreted checking, also `meta import`
+the files supplying executable definitions.
 
 #### Keeping invariant proofs in separate files
 

@@ -17,9 +17,22 @@ private meta def checkSameVerificationDefinitions (lhs rhs : Name) (procs : List
     MetaM Unit := withoutExporting do
   let env ← getEnv
   let rn (n : Name) := if lhs.isPrefixOf n then n.replacePrefix lhs rhs else n
+  -- Each copy of the model has its own assertion sites. Pair those in declaration
+  -- order before comparing generated terms, preserving distinct sites within a copy.
+  let sites ← Veil.getAssertions
+  let inModel (name : Name) := (sites.valuesArray.filter (·.source.moduleName == name)).qsort
+    (fun a b => a.ordinal < b.ordinal)
+  let (ls, rs) := (inModel lhs, inModel rhs)
+  unless ls.size == rs.size do throwError "different number of assertion sites"
+  let mut ids : Std.HashMap Nat Nat := {}
+  for (l, r) in ls.zip rs do
+    unless l.source.procedureName == r.source.procedureName && l.stx.reprint == r.stx.reprint do
+      throwError "assertion sites differ between {lhs} and {rhs}"
+    ids := ids.insert l.id.toNat r.id.toNat
   -- Module names occur in constants and in primitive projections.
   let rename (e : Expr) : MetaM Expr := Core.transform e (post := fun
     | .const n us => return .done (.const (rn n) us)
+    | .lit (.natVal n) => return .done (.lit (.natVal (ids.getD n n)))
     | .proj s i x => return .done (.proj (rn s) i x)
     | e => return .done e)
   let mut compared := 0
