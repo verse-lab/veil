@@ -1,5 +1,6 @@
 /-
-Copyright (c) 2025–2026 Fabrizio Montesi, Ching-Tsun Chou. All rights reserved.
+Copyright (c) 2025–2026 Fabrizio Montesi. All rights reserved.
+Copyright (c) 2025 Ching-Tsun Chou. All rights reserved.
 Copyright (c) 2018 Johannes Hölzl. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
@@ -12,14 +13,18 @@ The definitions in this file are ported from CSLib v4.35.0, commit
 and `Cslib/Foundations/Data/OmegaSequence/Defs.lean`.
 The relation closures and composition come from Mathlib's `Logic/Relation.lean`
 at `56a005855ea17e0b0958f73ec801ae140b0a1679`.
-We use a Veil namespace, Lean's coercion classes, and omit upstream automation attributes.
+The port uses a Veil namespace and Lean's `CoeFun` in place of Mathlib's
+`FunLike`. It omits the upstream `grind`, `mk_iff`, `refl`, and `trans` attributes.
 -/
 
 @[expose] public section
 namespace Veil.CSLib
-universe u v
+universe u v w
 
 namespace Relation
+
+variable {α : Type u} {β : Type v} {γ : Type w}
+
 def Comp (r : α → β → Prop) (p : β → γ → Prop) (a : α) (c : γ) : Prop :=
   ∃ b, r a b ∧ p b c
 
@@ -56,10 +61,14 @@ structure ωSequence (α : Type u) where
 
 instance : CoeFun (ωSequence α) (fun _ => Nat → α) := ⟨ωSequence.get⟩
 
+instance : Coe (Nat → α) (ωSequence α) where
+  coe f := ⟨f⟩
+
 /--
 A Labelled Transition System (LTS) for a type of states (`State`) and a type of transition
 labels (`Label`) consists of a labelled transition relation (`Tr`).
 -/
+@[ext]
 structure LTS (State : Type u) (Label : Type v) where
   /-- The transition relation. -/
   Tr : State → Label → State → Prop
@@ -70,6 +79,8 @@ class HasTau (Label : Type v) where
   τ : Label
 
 namespace LTS
+
+section MultiStep
 
 variable {State : Type u} {Label : Type v} (lts : LTS State Label)
 
@@ -120,9 +131,17 @@ theorem CanReach.refl (s : State) : lts.CanReach s s := by
   exists []
   apply MTr.refl
 
+end MultiStep
+
+section ToRelation
+
+variable {State : Type u} {Label : Type v}
+
 /-- Returns the relation that relates all states `s1` and `s2` via a fixed transition label `μ`. -/
 def Tr.toRelation (lts : LTS State Label) (μ : Label) : State → State → Prop :=
   fun s1 s2 => lts.Tr s1 μ s2
+
+end ToRelation
 
 /-- Saturated τ-transition relation. -/
 def τSTr [HasTau Label] (lts : LTS State Label) : State → State → Prop :=
