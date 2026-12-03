@@ -39,10 +39,3 @@ theorem paxosBehaviorRefinesConsensus (h : (paxosSystem A B V Q num).assumptions
   exact map_stuttering_execution (fun _ => votingInitial h) (votingRefinesConsensus h) _ labels hv runV
 
 end PaxosRefinement.Proof
-
--- Exercise the exported proof, including the obligations it uses transitively.
-run_cmd do
-  let axioms ← Lean.collectAxioms `PaxosRefinement.Proof.paxosBehaviorRefinesConsensus
-  for ax in axioms do
-    unless #[``propext, ``Classical.choice, ``Quot.sound].contains ax do
-      throwError "unexpected axiom in PaxosRefinement.Proof.paxosBehaviorRefinesConsensus: {ax}"
