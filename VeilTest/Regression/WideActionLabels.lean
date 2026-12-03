@@ -2,9 +2,8 @@ module
 
 public import Veil
 
-/-! A module with 24 one-parameter actions. `#gen_spec` derives `FinEncodableInjOnly` for
-its action labels, one constructor per action. The derivation's proof used to take time
-exponential in the number of such constructors, and ran out of heartbeats at 24. -/
+/-! Exercise `#gen_spec` with enough action labels to exceed proof search limits.
+This covers both `Label.cases` and the `FinEncodableInjOnly` derivation. -/
 
 veil module WideActionLabels
 
@@ -39,6 +38,46 @@ action a20 (n : node) { r n := true }
 action a21 (n : node) { r n := true }
 action a22 (n : node) { r n := true }
 action a23 (n : node) { r n := true }
+action a24 (n : node) { r n := true }
+action a25 (n : node) { r n := true }
+action a26 (n : node) { r n := true }
+action a27 (n : node) { r n := true }
+action a28 (n : node) { r n := true }
+action a29 (n : node) { r n := true }
+action a30 (n : node) { r n := true }
+action a31 (n : node) { r n := true }
+action a32 (n : node) { r n := true }
+action a33 (n : node) { r n := true }
+action a34 (n : node) { r n := true }
+action a35 (n : node) { r n := true }
+action a36 (n : node) { r n := true }
+action a37 (n : node) { r n := true }
+action a38 (n : node) { r n := true }
+action a39 (n : node) { r n := true }
+action a40 (n : node) { r n := true }
+action a41 (n : node) { r n := true }
+action a42 (n : node) { r n := true }
+action a43 (n : node) { r n := true }
+action a44 (n : node) { r n := true }
+action a45 (n : node) { r n := true }
+action a46 (n : node) { r n := true }
+action a47 (n : node) { r n := true }
+action a48 (n : node) { r n := true }
+action a49 (n : node) { r n := true }
+action a50 (n : node) { r n := true }
+action a51 (n : node) { r n := true }
+action a52 (n : node) { r n := true }
+action a53 (n : node) { r n := true }
+action a54 (n : node) { r n := true }
+action a55 (n : node) { r n := true }
+action a56 (n : node) { r n := true }
+action a57 (n : node) { r n := true }
+action a58 (n : node) { r n := true }
+action a59 (n : node) { r n := true }
+action a60 (n : node) { r n := true }
+action a61 (n : node) { r n := true }
+action a62 (n : node) { r n := true }
+action a63 (n : node) { r n := true }
 
 invariant [trivial] True
 
