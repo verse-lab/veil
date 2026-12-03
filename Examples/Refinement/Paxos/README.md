@@ -32,5 +32,14 @@ lake build Examples.Refinement.Paxos.Refinement.PaxosToConsensus
 lake build Examples.Refinement.Paxos.Refinement.ModelCheck
 ```
 
-The finite refinement checks cover 599 and 6,752 reachable states for Voting
-with two and three ballots, respectively, and 3,921 for the two-ballot Paxos model.
+All finite refinement checks use two values and minimal majority quorums. The
+four-acceptor instance uses each of the four possible three-acceptor quorums.
+TLC checks the same maps with the same bounds and reaches the same distinct-state counts.
+
+| Refinement | Acceptors | Ballots | Reachable states |
+| --- | ---: | ---: | ---: |
+| Voting → Consensus | 3 | 2 | 599 |
+| Voting → Consensus | 3 | 3 | 6,752 |
+| Paxos → Voting | 3 | 2 | 3,921 |
+| Voting → Consensus | 4 | 2 | 3,009 |
+| Paxos → Voting | 4 | 2 | 20,609 |

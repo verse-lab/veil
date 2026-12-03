@@ -118,7 +118,8 @@ invariant [phase2bSound]
     ballotRank ballotNumber (some b) ≤ ballotRank ballotNumber (maxVBal a) ∧
     msgs (.phase2a b v)
 
--- Match the deadlock check enabled by MCPaxosTiny.cfg.
+-- Make #model_check report any reachable state with no enabled action as a deadlock,
+-- matching TLC’s default in MCPaxosTiny.cfg.
 termination false
 
 #gen_spec

@@ -648,12 +648,12 @@ single-leader invariant to the concrete list of elected leaders.
 
 Use `#check_refinement` with the concrete system on the left, the abstract
 system on the right, and their state map after `via`. For example, the
-two-ballot Paxos instance reads votes from sent phase 2b messages.
+three-acceptor, two-ballot Paxos instance reads votes from sent phase 2b messages.
 
 ```lean
 open scoped Veil
 
-#check_refinement compiled (finitePaxos 1) refines (finiteVoting 1) via paxosToVoting
+#check_refinement compiled (finitePaxos 3 1) refines (finiteVoting 3 1) via paxosToVoting
 ```
 
 The command accepts executable system terms and can run outside a `veil module`.
@@ -667,7 +667,7 @@ Lean code can obtain the verdict and its proof directly.
 
 ```lean
 let ⟨result, correct⟩ ←
-  Veil.Refinement.checkRefinement (finitePaxos 1) (finiteVoting 1) paxosToVoting
+  Veil.Refinement.checkRefinement (finitePaxos 3 1) (finiteVoting 3 1) paxosToVoting
 ```
 
 The proof `correct` states that `result.refines = true` if and only if

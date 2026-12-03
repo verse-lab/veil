@@ -64,35 +64,36 @@ namespace PaxosRefinement
 open Veil Refinement
 open scoped LectureConsensus LectureVoting LecturePaxos
 
-abbrev Acceptor := Fin 3
+abbrev Acceptor (nodes : Nat) := Fin nodes
 abbrev Value := Fin 2
-abbrev Quorum := MinQuorum Acceptor
+abbrev Quorum (nodes : Nat) := MinQuorum (Acceptor nodes)
 abbrev Ballot (maxBallot : Nat) := Fin (maxBallot + 1)
 
-abbrev VotingState (maxBallot : Nat) :=
-  LectureVoting.State (LectureVoting.FieldConcreteType Acceptor (Ballot maxBallot)
-    Value Quorum Fin.val)
+abbrev VotingState (nodes maxBallot : Nat) [NeZero nodes] :=
+  LectureVoting.State (LectureVoting.FieldConcreteType (Acceptor nodes) (Ballot maxBallot)
+    Value (Quorum nodes) Fin.val)
 
-abbrev PaxosState (maxBallot : Nat) :=
-  LecturePaxos.State (LecturePaxos.FieldConcreteType Acceptor (Ballot maxBallot)
-    Value Quorum Fin.val)
+abbrev PaxosState (nodes maxBallot : Nat) [NeZero nodes] :=
+  LecturePaxos.State (LecturePaxos.FieldConcreteType (Acceptor nodes) (Ballot maxBallot)
+    Value (Quorum nodes) Fin.val)
 
 /-- Voting's quorum definition of the Consensus variable `chosen`. -/
-def votingToConsensus {maxBallot : Nat} (s : VotingState maxBallot) :
+def votingToConsensus {nodes maxBallot : Nat} [NeZero nodes] (s : VotingState nodes maxBallot) :
     LectureConsensus.State (LectureConsensus.FieldConcreteType Value) :=
-  let votes := (LectureVoting.instFieldRepresentation Acceptor (Ballot maxBallot)
-    Value Quorum Fin.val .votes).get s.votes
+  let votes := (LectureVoting.instFieldRepresentation (Acceptor nodes) (Ballot maxBallot)
+    Value (Quorum nodes) Fin.val .votes).get s.votes
   let chosen (v : Value) := decide
-    (∃ (b : Ballot maxBallot) (Q : Quorum), ∀ a ∈ Q, votes a b v)
+    (∃ (b : Ballot maxBallot) (Q : Quorum nodes), ∀ a ∈ Q, votes a b v)
   let rep := LectureConsensus.instFieldRepresentation Value .chosen
   { chosen := rep.setSingle (none, ()) chosen default }
 
 /-- Interpret every sent 2b as a vote and retain the promise of each acceptor. -/
-def paxosToVoting {maxBallot : Nat} (s : PaxosState maxBallot) : VotingState maxBallot :=
-  let paxosRep := LecturePaxos.instFieldRepresentation Acceptor (Ballot maxBallot)
-    Value Quorum Fin.val
-  let votingRep := LectureVoting.instFieldRepresentation Acceptor (Ballot maxBallot)
-    Value Quorum Fin.val
+def paxosToVoting {nodes maxBallot : Nat} [NeZero nodes] (s : PaxosState nodes maxBallot) :
+    VotingState nodes maxBallot :=
+  let paxosRep := LecturePaxos.instFieldRepresentation (Acceptor nodes) (Ballot maxBallot)
+    Value (Quorum nodes) Fin.val
+  let votingRep := LectureVoting.instFieldRepresentation (Acceptor nodes) (Ballot maxBallot)
+    Value (Quorum nodes) Fin.val
   let seen := (paxosRep .msgs).get s.msgs
   { maxBal := (votingRep .maxBal).setSingle (none, ()) ((paxosRep .maxBal).get s.maxBal) default
     votes := (votingRep .votes).setSingle (none, none, none, ())
@@ -100,26 +101,35 @@ def paxosToVoting {maxBallot : Nat} (s : PaxosState maxBallot) : VotingState max
 
 def finiteConsensus := LectureConsensus.enumerableTransitionSystem Value {}
 
-local macro "finiteVoting" n:num : term =>
-  `(veil_dsimp_field_reads% LectureVoting.enumerableTransitionSystem Acceptor
-    (Ballot $n) Value Quorum Fin.val {})
+local macro "finiteVoting" nodes:num maxBallot:num : term =>
+  `(veil_dsimp_field_reads% LectureVoting.enumerableTransitionSystem (Acceptor $nodes)
+    (Ballot $maxBallot) Value (Quorum $nodes) Fin.val {})
 
-def finitePaxos (maxBallot : Nat) :=
+def finitePaxos (nodes maxBallot : Nat) [NeZero nodes] :=
   letI : LogSwitch := ⟨false⟩
-  veil_dsimp_field_reads% LecturePaxos.enumerableTransitionSystem Acceptor
-    (Ballot maxBallot) Value Quorum Fin.val {}
+  veil_dsimp_field_reads% LecturePaxos.enumerableTransitionSystem (Acceptor nodes)
+    (Ballot maxBallot) Value (Quorum nodes) Fin.val {}
 
 -- The expected counts independently match TLC's complete reachable graphs.
 /-- info: ✅ No violation (explored 599 states) -/
 #guard_msgs in
-#check_refinement compiled (finiteVoting 1) refines finiteConsensus via votingToConsensus
+#check_refinement compiled (finiteVoting 3 1) refines finiteConsensus via votingToConsensus
 
 /-- info: ✅ No violation (explored 6752 states) -/
 #guard_msgs in
-#check_refinement compiled (finiteVoting 2) refines finiteConsensus via votingToConsensus
+#check_refinement compiled (finiteVoting 3 2) refines finiteConsensus via votingToConsensus
 
 /-- info: ✅ No violation (explored 3921 states) -/
 #guard_msgs in
-#check_refinement compiled (finitePaxos 1) refines (finiteVoting 1) via paxosToVoting
+#check_refinement compiled (finitePaxos 3 1) refines (finiteVoting 3 1) via paxosToVoting
+
+-- Four acceptors, two ballots and two values. MinQuorum now selects three of four acceptors.
+/-- info: ✅ No violation (explored 3009 states) -/
+#guard_msgs in
+#check_refinement compiled (finiteVoting 4 1) refines finiteConsensus via votingToConsensus
+
+/-- info: ✅ No violation (explored 20609 states) -/
+#guard_msgs in
+#check_refinement compiled (finitePaxos 4 1) refines (finiteVoting 4 1) via paxosToVoting
 
 end PaxosRefinement
