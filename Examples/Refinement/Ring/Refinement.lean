@@ -9,34 +9,20 @@ public import Veil.Refinement.WeakSimulation
 /-!
 # Refinement proof that `RingConc` satisfies `single_leader`
 
-`RingConc.lean` (module `RingConc`) is a *concrete* ring–leader–election
-specification over `Nat` node identifiers, with a `List Nat` leader register and
-a `List Message` message pool.  Its safety property `single_leader` states that
-at most one leader is ever elected: `leader.length ≤ 1`.
+`RingConc` uses `Nat` node identifiers, a list of elected leaders, and a list of
+pending messages. Its safety property `single_leader` bounds the leader list's
+length by one. `RingAbs` represents leaders and pending messages as Boolean
+relations on an abstract node type.
 
-`RingAbs.lean` (module `RingAbs`) is the *abstract* version of the same protocol,
-over an abstract `node` type equipped with a `TotalOrder` and a `Between` (ring)
-structure, using relational state `leader : node → Bool`, `pending : node → node →
-Bool`. The first part of this file proves the abstract invariants for every
-reachable state in `RingAbs.invariants_of_reachable`.
+For a fixed concrete node list `L`, the abstract node type is `{x : Nat // x ∈ L}`.
+Its `TotalOrder` compares node identifiers, matching `n ≤ m.payload` in concrete
+receives. Its `Between` structure uses positions in `L`, matching the cyclic
+successor `nextNode = RingList.next L`.
 
-This file connects the two with CSLib's `LTS.IsSimulation` and transports the
-abstract safety property back to the concrete system. Sends are internal (τ),
-receives are visible, and the abstract LTS uses CSLib's τ-saturation. Thus a
-concrete receive matches exactly one abstract receive, with internal steps
-allowed before and after it; a concrete send can stutter.
-
-The abstract `node` type is instantiated, for a fixed concrete background theory
-`allNodes = L`, with the subtype `{x : Nat // x ∈ L}`:
-
-* the abstract `TotalOrder` orders nodes by their underlying `Nat` value — this
-  matches the concrete comparison `n ≤ m.payload`;
-* the abstract `Between` (ring topology) orders nodes by their *position* in `L`
-  via `L.idxOf` — this matches the concrete successor function `nextNode = RingList.next L`.
-
-These two orders are independent, exactly as `TotalOrder` and `Between` are
-independent type classes in `RingAbs`.
-
+After proving the invariants of reachable abstract states, this file uses CSLib's
+`LTS.IsSimulation` and τ-saturation to transfer `single_leader` to `RingConc`.
+Sends are internal and can stutter. Each visible receive matches exactly one
+abstract receive, with internal steps allowed before and after it.
 -/
 
 /-! ## Abstract invariants -/
@@ -66,36 +52,28 @@ theorem invariants_of_reachable {th : Theory node} {st : State (FieldAbstractTyp
     (hr : (relationalTransitionSystem node).reachable th st) : RSInv th st := by
   induction hr with
   | init s has hi =>
-    have htr := hi
-    simp only [relationalTransitionSystem, nextSimp] at htr
-    repeat' apply And.intro
-    all_goals first
-      | exact initializer_single_leader_tr _ _ _ _ th default s ⟨has, trivial⟩ htr
-      | exact initializer_leader_greatest_tr _ _ _ _ th default s ⟨has, trivial⟩ htr
-      | exact initializer_self_msg_greatest_tr _ _ _ _ th default s ⟨has, trivial⟩ htr
-      | exact initializer_drop_smaller_tr _ _ _ _ th default s ⟨has, trivial⟩ htr
+    simp only [relationalTransitionSystem, nextSimp] at hi
+    exact ⟨initializer_single_leader_tr _ _ _ _ th default s ⟨has, trivial⟩ hi,
+      initializer_leader_greatest_tr _ _ _ _ th default s ⟨has, trivial⟩ hi,
+      initializer_self_msg_greatest_tr _ _ _ _ th default s ⟨has, trivial⟩ hi,
+      initializer_drop_smaller_tr _ _ _ _ th default s ⟨has, trivial⟩ hi⟩
   | step s t hr hn ih =>
     have has := (relationalTransitionSystem node).reachable_assumptions _ _ hr
     obtain ⟨label, ht⟩ := hn
+    simp only [relationalTransitionSystem, Next, NextAct] at ht
     cases label with
     | send a b =>
-      simp only [relationalTransitionSystem, Next, NextAct] at ht
       erw [RingAbs.send.ext.derived_eq _ _ node _ a b] at ht
-      repeat' apply And.intro
-      all_goals first
-        | exact send_single_leader_tr _ _ _ _ a b th s t ⟨has, ih⟩ ht
-        | exact send_leader_greatest_tr _ _ _ _ a b th s t ⟨has, ih⟩ ht
-        | exact send_self_msg_greatest_tr _ _ _ _ a b th s t ⟨has, ih⟩ ht
-        | exact send_drop_smaller_tr _ _ _ _ a b th s t ⟨has, ih⟩ ht
+      exact ⟨send_single_leader_tr _ _ _ _ a b th s t ⟨has, ih⟩ ht,
+        send_leader_greatest_tr _ _ _ _ a b th s t ⟨has, ih⟩ ht,
+        send_self_msg_greatest_tr _ _ _ _ a b th s t ⟨has, ih⟩ ht,
+        send_drop_smaller_tr _ _ _ _ a b th s t ⟨has, ih⟩ ht⟩
     | recv x a b =>
-      simp only [relationalTransitionSystem, Next, NextAct] at ht
       erw [RingAbs.recv.ext.derived_eq _ _ node _ x a b] at ht
-      repeat' apply And.intro
-      all_goals first
-        | exact recv_single_leader_tr _ _ _ _ x a b th s t ⟨has, ih⟩ ht
-        | exact recv_leader_greatest_tr _ _ _ _ x a b th s t ⟨has, ih⟩ ht
-        | exact recv_self_msg_greatest_tr _ _ _ _ x a b th s t ⟨has, ih⟩ ht
-        | exact recv_drop_smaller_tr _ _ _ _ x a b th s t ⟨has, ih⟩ ht
+      exact ⟨recv_single_leader_tr _ _ _ _ x a b th s t ⟨has, ih⟩ ht,
+        recv_leader_greatest_tr _ _ _ _ x a b th s t ⟨has, ih⟩ ht,
+        recv_self_msg_greatest_tr _ _ _ _ x a b th s t ⟨has, ih⟩ ht,
+        recv_drop_smaller_tr _ _ _ _ x a b th s t ⟨has, ih⟩ ht⟩
 
 end RingAbs
 
@@ -106,48 +84,42 @@ open scoped RingConc RingAbs
 
 namespace RingRef
 
+local notation "ConcreteState" => RingConc.State RingConc.FieldAbstractType
+local notation "AbstractState" node:max => RingAbs.State (RingAbs.FieldAbstractType node)
+
 /-! ## Characterizations of the concrete transition system -/
 
 /-- Abbreviation for the concrete (`RingConc`) transition system. -/
-noncomputable abbrev CC : RelationalTransitionSystem RingConc.Theory
-    (RingConc.State RingConc.FieldAbstractType) RingConc.Label :=
+noncomputable abbrev CC : RelationalTransitionSystem RingConc.Theory ConcreteState RingConc.Label :=
   RingConc.relationalTransitionSystem
 
 theorem cc_assumptions (th : RingConc.Theory) :
-    CC.assumptions th ↔ th.allNodes.Nodup ∧ 1 < th.allNodes.length := by
-  simp only [CC, RingConc.relationalTransitionSystem, invSimp, RingConc.Assumptions]
-  rfl
+    CC.assumptions th ↔ th.allNodes.Nodup ∧ 1 < th.allNodes.length := Iff.rfl
 
-theorem cc_init (th : RingConc.Theory) (s : RingConc.State RingConc.FieldAbstractType) :
-    CC.init th s ↔ (⟨[], []⟩ : RingConc.State RingConc.FieldAbstractType) = s := by
-  simp only [CC, RingConc.relationalTransitionSystem, nextSimp, RingConc.Init,
-    CanonicalField.set]
-  rfl
+theorem cc_init (th : RingConc.Theory) (s : ConcreteState) :
+    CC.init th s ↔ (⟨[], []⟩ : ConcreteState) = s := Iff.rfl
 
-theorem cc_send (th : RingConc.Theory) (s s' : RingConc.State RingConc.FieldAbstractType) :
+theorem cc_send (th : RingConc.Theory) (s s' : ConcreteState) :
     CC.tr th s RingConc.Label.send s' ↔
     ∃ n ∈ th.allNodes,
       if (⟨n, n, RingConc.nextNode n th⟩ : RingConc.Message) ∉ s.messages then
-        (⟨s.leader, s.messages.insertOrdered ⟨n, n, RingConc.nextNode n th⟩⟩ :
-          RingConc.State RingConc.FieldAbstractType) = s'
+        (⟨s.leader, s.messages.insertOrdered ⟨n, n, RingConc.nextNode n th⟩⟩ : ConcreteState) = s'
       else s = s' := by
   simp only [CC, RingConc.relationalTransitionSystem, nextSimp, RingConc.NextAct,
     RingConc.FieldAbstractType, CanonicalField.set]
 
-theorem cc_recv (th : RingConc.Theory) (s s' : RingConc.State RingConc.FieldAbstractType) :
+theorem cc_recv (th : RingConc.Theory) (s s' : ConcreteState) :
     CC.tr th s RingConc.Label.recv s' ↔
     ∃ m ∈ s.messages,
       if m.payload = m.dst ∧ m.dst ∉ s.leader then
-        (⟨m.dst :: s.leader, s.messages.erase m⟩ :
-          RingConc.State RingConc.FieldAbstractType) = s'
+        (⟨m.dst :: s.leader, s.messages.erase m⟩ : ConcreteState) = s'
       else if m.dst ≤ m.payload then
         if (⟨m.payload, m.dst, RingConc.nextNode m.dst th⟩ : RingConc.Message) ∉
             s.messages.erase m then
           (⟨s.leader, (s.messages.erase m).insertOrdered
-              ⟨m.payload, m.dst, RingConc.nextNode m.dst th⟩⟩ :
-            RingConc.State RingConc.FieldAbstractType) = s'
-        else (⟨s.leader, s.messages.erase m⟩ : RingConc.State RingConc.FieldAbstractType) = s'
-      else (⟨s.leader, s.messages.erase m⟩ : RingConc.State RingConc.FieldAbstractType) = s' := by
+              ⟨m.payload, m.dst, RingConc.nextNode m.dst th⟩⟩ : ConcreteState) = s'
+        else (⟨s.leader, s.messages.erase m⟩ : ConcreteState) = s'
+      else (⟨s.leader, s.messages.erase m⟩ : ConcreteState) = s' := by
   simp only [CC, RingConc.relationalTransitionSystem, nextSimp, RingConc.NextAct,
     RingConc.FieldAbstractType, CanonicalField.set]
 
@@ -162,23 +134,18 @@ variable {node : Type} [DecidableEq node] [Inhabited node] [TotalOrder node] [Be
 
 /-- Abbreviation for the abstract (`RingAbs`) transition system over `node`. -/
 noncomputable abbrev CA : RelationalTransitionSystem (RingAbs.Theory node)
-    (RingAbs.State (RingAbs.FieldAbstractType node)) (RingAbs.Label node) :=
+    (AbstractState node) (RingAbs.Label node) :=
   RingAbs.relationalTransitionSystem node
 
 omit [DecidableEq node] in
-theorem ca_init (th : RingAbs.Theory node) (s : RingAbs.State (RingAbs.FieldAbstractType node)) :
+theorem ca_init (th : RingAbs.Theory node) (s : AbstractState node) :
     (CA (node := node)).init th s ↔
-      (⟨fun _ => false, fun _ _ => false⟩ : RingAbs.State (RingAbs.FieldAbstractType node)) = s := by
-  simp only [CA, RingAbs.relationalTransitionSystem, nextSimp, RingAbs.Init,
-    CanonicalField.set]
-  rfl
+      (⟨fun _ => false, fun _ _ => false⟩ : AbstractState node) = s := Iff.rfl
 
-theorem ca_send (th : RingAbs.Theory node) (s s' : RingAbs.State (RingAbs.FieldAbstractType node))
-    (a b : node) :
+theorem ca_send (th : RingAbs.Theory node) (s s' : AbstractState node) (a b : node) :
     (CA (node := node)).tr th s (RingAbs.Label.send a b) s' ↔
       (∀ Z : node, a ≠ b ∧ (Z ≠ a ∧ Z ≠ b → Between.btw a b Z)) ∧
-      (⟨s.leader, fun x y => if a = x ∧ b = y then true else s.pending x y⟩ :
-        RingAbs.State (RingAbs.FieldAbstractType node)) = s' := by
+      (⟨s.leader, fun x y => if a = x ∧ b = y then true else s.pending x y⟩ : AbstractState node) = s' := by
   cases Subsingleton.elim ‹DecidableEq node› (Classical.typeDecidableEq node)
   simp only [CA, RingAbs.relationalTransitionSystem, RingAbs.Next, RingAbs.NextAct]
   erw [RingAbs.send.ext.derived_eq _ _ node _ a b]
@@ -186,23 +153,20 @@ theorem ca_send (th : RingAbs.Theory node) (s s' : RingAbs.State (RingAbs.FieldA
     IsSubStateOf.getFrom, IsSubStateOf.setIn]
   all_goals simp +instances only [Veil.Util.neutralizeDecidableInst]
 
-theorem ca_recv (th : RingAbs.Theory node) (s s' : RingAbs.State (RingAbs.FieldAbstractType node))
-    (sender a b : node) :
+theorem ca_recv (th : RingAbs.Theory node) (s s' : AbstractState node) (sender a b : node) :
     (CA (node := node)).tr th s (RingAbs.Label.recv sender a b) s' ↔
       (∀ Z : node, a ≠ b ∧ (Z ≠ a ∧ Z ≠ b → Between.btw a b Z)) ∧
       s.pending sender a = true ∧
       (if sender = a then
           (⟨fun x => if a = x then true else s.leader x,
-            fun x y => if sender = x ∧ a = y then false else s.pending x y⟩ :
-            RingAbs.State (RingAbs.FieldAbstractType node)) = s'
+            fun x y => if sender = x ∧ a = y then false else s.pending x y⟩ : AbstractState node) = s'
         else if TotalOrder.le a sender then
           (⟨s.leader, fun x y =>
               if sender = x ∧ b = y then true
-              else if sender = x ∧ a = y then false else s.pending x y⟩ :
-            RingAbs.State (RingAbs.FieldAbstractType node)) = s'
+              else if sender = x ∧ a = y then false else s.pending x y⟩ : AbstractState node) = s'
         else
           (⟨s.leader, fun x y => if sender = x ∧ a = y then false else s.pending x y⟩ :
-            RingAbs.State (RingAbs.FieldAbstractType node)) = s') := by
+            AbstractState node) = s') := by
   cases Subsingleton.elim ‹DecidableEq node› (Classical.typeDecidableEq node)
   simp only [CA, RingAbs.relationalTransitionSystem, RingAbs.Next, RingAbs.NextAct]
   erw [RingAbs.recv.ext.derived_eq _ _ node _ sender a b]
@@ -220,7 +184,7 @@ subtype of `Nat` consisting of members of `L`. -/
 /-- Nodes are the members of the concrete `allNodes` list. -/
 abbrev RNode (L : List Nat) := {x : Nat // x ∈ L}
 
-/-- Position of a node in `L`; used as the rank for the ring (`Between`) order. -/
+/-- The position of a node in `L` gives its rank for the ring (`Between`) order. -/
 abbrev RNode.rank {L : List Nat} (x : RNode L) : Nat := L.idxOf x.val
 
 theorem RNode.rank_lt {L : List Nat} (x : RNode L) : x.rank < L.length :=
@@ -229,10 +193,8 @@ theorem RNode.rank_lt {L : List Nat} (x : RNode L) : x.rank < L.length :=
 /-- `rank` is injective: distinct members of `L` sit at distinct positions. -/
 theorem RNode.rank_injective {L : List Nat} {x y : RNode L} (h : x.rank = y.rank) : x = y := by
   apply Subtype.ext
-  have hx : L[L.idxOf x.val]'x.rank_lt = x.val := List.getElem_idxOf x.rank_lt
-  have hy : L[L.idxOf y.val]'y.rank_lt = y.val := List.getElem_idxOf y.rank_lt
-  rw [← hx, ← hy]
-  simp only [RNode.rank] at h
+  change L.idxOf x.val = L.idxOf y.val at h
+  rw [← List.getElem_idxOf x.rank_lt, ← List.getElem_idxOf y.rank_lt]
   congr 1
 
 /-- The abstract `TotalOrder` on nodes orders them by their `Nat` value — matching
@@ -263,70 +225,64 @@ theorem nextNode_eq_next {th : RingConc.Theory} {n : Nat} (hn : n ∈ th.allNode
   simp only [RingConc.nextNode, instIsSubReaderOfRefl.readFrom_id]
   exact dite_eq_left hn
 
+private theorem nextNode_mem {th : RingConc.Theory} {n : Nat} (hn : n ∈ th.allNodes) :
+    RingConc.nextNode n th ∈ th.allNodes := by
+  rw [nextNode_eq_next hn]
+  exact RingList.next_mem _ _ _
+
 /-- The rank of the cyclic successor is the cyclic successor of the rank. -/
 theorem RNode.rank_next {L : List Nat} (hnodup : L.Nodup) (n : Nat) (hn : n ∈ L)
     (hmem : RingList.next L n hn ∈ L) :
-    RNode.rank (⟨RingList.next L n hn, hmem⟩ : RNode L) = (L.idxOf n + 1) % L.length := by
-  simp only [RNode.rank]
-  unfold RingList.next
-  exact List.Nodup.idxOf_getElem hnodup _ _
+    RNode.rank (⟨RingList.next L n hn, hmem⟩ : RNode L) = (L.idxOf n + 1) % L.length :=
+  List.Nodup.idxOf_getElem hnodup _ _
+
+-- A bounded position either advances by one or wraps to the start.
+private theorem succ_mod_eq {len i : Nat} (hi : i < len) :
+    (i + 1) % len = if i + 1 = len then 0 else i + 1 := by
+  split
+  · rename_i h
+    rw [h, Nat.mod_self]
+  · exact Nat.mod_eq_of_lt (by omega)
 
 /-- Pure arithmetic core of the `isNext` fact: with all ranks in `[0, len)`, the
 successor rank `(ra + 1) % len`, and `rZ` distinct from both, `Z` lies between. -/
 theorem btw_of_succ {len ra rb rZ : Nat} (hlen : 1 < len) (hra : ra < len) (hrZ : rZ < len)
     (hrb : rb = (ra + 1) % len) (hZa : rZ ≠ ra) (hZb : rZ ≠ rb) :
     (ra < rb ∧ rb < rZ) ∨ (rZ < ra ∧ ra < rb) ∨ (rb < rZ ∧ rZ < ra) := by
-  rcases Nat.lt_or_ge (ra + 1) len with h | h
-  · have : rb = ra + 1 := by rw [hrb, Nat.mod_eq_of_lt h]
-    omega
-  · have hra1 : ra + 1 = len := by omega
-    have : rb = 0 := by rw [hrb, hra1, Nat.mod_self]
-    omega
+  rw [succ_mod_eq hra] at hrb
+  split at hrb <;> omega
 
 /-- The successor rank differs from the rank, hence the node differs from its
 successor. -/
 theorem rank_ne_succ {len ra : Nat} (hlen : 1 < len) (hra : ra < len) :
     (ra + 1) % len ≠ ra := by
-  rcases Nat.lt_or_ge (ra + 1) len with h | h
-  · rw [Nat.mod_eq_of_lt h]; omega
-  · have : ra + 1 = len := by omega
-    rw [this, Nat.mod_self]; omega
+  rw [succ_mod_eq hra]
+  split <;> omega
 
 /-- The cyclic successor map `a ↦ (a + 1) % len` is injective on `[0, len)`. -/
 theorem succ_mod_inj {len a b : Nat} (ha : a < len) (hb : b < len)
     (h : (a + 1) % len = (b + 1) % len) : a = b := by
-  rcases Nat.lt_or_ge (a + 1) len with hA | hA <;> rcases Nat.lt_or_ge (b + 1) len with hB | hB
-  · rw [Nat.mod_eq_of_lt hA, Nat.mod_eq_of_lt hB] at h; omega
-  · have : b + 1 = len := by omega
-    rw [Nat.mod_eq_of_lt hA, this, Nat.mod_self] at h; omega
-  · have : a + 1 = len := by omega
-    rw [this, Nat.mod_self, Nat.mod_eq_of_lt hB] at h; omega
-  · have : a + 1 = len := by omega
-    have : b + 1 = len := by omega
-    omega
+  rw [succ_mod_eq ha, succ_mod_eq hb] at h
+  split at h <;> split at h <;> omega
 
-/-- The `isNext` fact: in the ring induced by positions in `L`, every node `Z`
-distinct from `n` and its successor `RingList.next L n` lies *between* them. -/
+/-- `isNext` holds for cyclic list successors in the ring order. -/
 theorem isNext_next {L : List Nat} (hnodup : L.Nodup) (hlen : 1 < L.length)
     (n : Nat) (hn : n ∈ L) (hnn : RingList.next L n hn ∈ L) (Z : RNode L) :
     (⟨n, hn⟩ : RNode L) ≠ ⟨RingList.next L n hn, hnn⟩ ∧
       (Z ≠ ⟨n, hn⟩ ∧ Z ≠ ⟨RingList.next L n hn, hnn⟩ →
         Between.btw (⟨n, hn⟩ : RNode L) ⟨RingList.next L n hn, hnn⟩ Z) := by
-  have hra : RNode.rank (⟨n, hn⟩ : RNode L) = L.idxOf n := rfl
-  have hrb : RNode.rank (⟨RingList.next L n hn, hnn⟩ : RNode L) = (L.idxOf n + 1) % L.length :=
-    RNode.rank_next hnodup n hn hnn
-  have hra_lt : L.idxOf n < L.length := List.idxOf_lt_length_of_mem hn
-  have hne : (⟨n, hn⟩ : RNode L) ≠ ⟨RingList.next L n hn, hnn⟩ := by
-    intro heq
-    have : RNode.rank (⟨n, hn⟩ : RNode L) = RNode.rank ⟨RingList.next L n hn, hnn⟩ := by rw [heq]
-    rw [hra, hrb] at this
-    exact rank_ne_succ hlen hra_lt this.symm
-  refine ⟨hne, ?_⟩
-  rintro ⟨hZa, hZb⟩
-  rw [RNode.btw_iff, hra, hrb]
-  apply btw_of_succ hlen hra_lt (RNode.rank_lt Z) rfl
-  · intro hc; exact hZa (RNode.rank_injective (by rw [hra, hc]))
-  · intro hc; exact hZb (RNode.rank_injective (by rw [hrb, hc]))
+  let a : RNode L := ⟨n, hn⟩
+  let b : RNode L := ⟨RingList.next L n hn, hnn⟩
+  have hb : b.rank = (a.rank + 1) % L.length := RNode.rank_next hnodup n hn hnn
+  change a ≠ b ∧ (Z ≠ a ∧ Z ≠ b → Between.btw a b Z)
+  constructor
+  · intro heq
+    have := congrArg RNode.rank heq.symm
+    exact rank_ne_succ hlen a.rank_lt (hb.symm.trans this)
+  · rintro ⟨hZa, hZb⟩
+    rw [RNode.btw_iff]
+    exact btw_of_succ hlen a.rank_lt Z.rank_lt hb
+      (fun h => hZa (RNode.rank_injective h)) (fun h => hZb (RNode.rank_injective h))
 
 /-- `isNext` holds between a node and its `nextNode` successor. -/
 theorem isNext_nextNode {th : RingConc.Theory} (hnodup : th.allNodes.Nodup)
@@ -344,23 +300,9 @@ theorem isNext_nextNode {th : RingConc.Theory} (hnodup : th.allNodes.Nodup)
 theorem nextNode_inj {th : RingConc.Theory} (hnodup : th.allNodes.Nodup)
     {x y : Nat} (hx : x ∈ th.allNodes) (hy : y ∈ th.allNodes)
     (h : RingConc.nextNode x th = RingConc.nextNode y th) : x = y := by
-  rw [nextNode_eq_next hx, nextNode_eq_next hy] at h
-  have hxx : RingList.next th.allNodes x hx ∈ th.allNodes := RingList.next_mem _ _ _
-  have hyy : RingList.next th.allNodes y hy ∈ th.allNodes := RingList.next_mem _ _ _
-  have hrank : (th.allNodes.idxOf x + 1) % th.allNodes.length =
-      (th.allNodes.idxOf y + 1) % th.allNodes.length := by
-    have e1 := RNode.rank_next hnodup x hx hxx
-    have e2 := RNode.rank_next hnodup y hy hyy
-    rw [← e1, ← e2]
-    congr 1
-    exact Subtype.ext h
-  have hidx : th.allNodes.idxOf x = th.allNodes.idxOf y :=
-    succ_mod_inj (List.idxOf_lt_length_of_mem hx) (List.idxOf_lt_length_of_mem hy) hrank
-  have hgx : th.allNodes[th.allNodes.idxOf x]'(List.idxOf_lt_length_of_mem hx) = x :=
-    List.getElem_idxOf _
-  have hgy : th.allNodes[th.allNodes.idxOf y]'(List.idxOf_lt_length_of_mem hy) = y :=
-    List.getElem_idxOf _
-  rw [← hgx, ← hgy]; congr 1
+  simp only [nextNode_eq_next hx, nextNode_eq_next hy, RingList.next, hnodup.getElem_inj] at h
+  have hidx := succ_mod_inj (List.idxOf_lt_length_of_mem hx) (List.idxOf_lt_length_of_mem hy) h
+  exact congrArg Subtype.val (RNode.rank_injective (x := ⟨x, hx⟩) (y := ⟨y, hy⟩) hidx)
 
 /-- `RNode L` is inhabited whenever `L` is nonempty. -/
 instance RNode.instInhabited (L : List Nat) [NeZero L.length] : Inhabited (RNode L) :=
@@ -378,9 +320,7 @@ fixed theory `th`).  It records:
 * concrete well-formedness invariants strong enough to be inductive and to
   recover `single_leader`.
 -/
-def rel (th : RingConc.Theory)
-    (sc : RingConc.State RingConc.FieldAbstractType)
-    (sa : RingAbs.State (RingAbs.FieldAbstractType (RNode th.allNodes))) : Prop :=
+def rel (th : RingConc.Theory) (sc : ConcreteState) (sa : AbstractState (RNode th.allNodes)) : Prop :=
   (∀ x : RNode th.allNodes, sa.leader x = true ↔ x.val ∈ sc.leader) ∧
   (∀ s d : RNode th.allNodes, sa.pending s d = true ↔
       ∃ m ∈ sc.messages, m.payload = s.val ∧ m.dst = d.val) ∧
@@ -397,12 +337,12 @@ theorem msg_unique {th : RingConc.Theory} (hnodup : th.allNodes.Nodup)
       m.dst = RingConc.nextNode m.src th)
     {m1 m2 : RingConc.Message} (h1 : m1 ∈ ms) (h2 : m2 ∈ ms)
     (hp : m1.payload = m2.payload) (hd : m1.dst = m2.dst) : m1 = m2 := by
-  obtain ⟨hs1, _, hdst1⟩ := hwf m1 h1
-  obtain ⟨hs2, _, hdst2⟩ := hwf m2 h2
-  have hsrc : m1.src = m2.src := by
-    apply nextNode_inj hnodup hs1 hs2
-    rw [← hdst1, ← hdst2, hd]
-  cases m1; cases m2; simp_all
+  obtain ⟨hs1, _, hd1⟩ := hwf m1 h1
+  obtain ⟨hs2, _, hd2⟩ := hwf m2 h2
+  have hsrc := nextNode_inj hnodup hs1 hs2 (hd1.symm.trans (hd.trans hd2))
+  cases m1
+  cases m2
+  simp_all
 
 /-! ### List utilities for `insertOrdered` -/
 
@@ -411,26 +351,104 @@ theorem perm_insertOrdered {α : Type} [Ord α] (x : α) (l : List α) :
   induction l with
   | nil => exact .refl _
   | cons a l ih =>
-    change List.Perm (if compare x a == .lt then x :: a :: l
-      else a :: l.insertOrdered x) (x :: a :: l)
+    unfold List.insertOrdered
     split
     · exact .refl _
     · exact (ih.cons a).trans (.swap ..)
 
 theorem mem_insertOrdered {α : Type} [Ord α] (x y : α) (l : List α) :
-    y ∈ l.insertOrdered x ↔ y = x ∨ y ∈ l := by
-  exact (perm_insertOrdered x l).mem_iff.trans List.mem_cons
+    y ∈ l.insertOrdered x ↔ y = x ∨ y ∈ l :=
+  (perm_insertOrdered x l).mem_iff.trans List.mem_cons
 
 theorem nodup_insertOrdered {α : Type} [Ord α] (x : α) (l : List α) :
-    (l.insertOrdered x).Nodup ↔ (x :: l).Nodup := by
-  exact (perm_insertOrdered x l).nodup_iff
+    (l.insertOrdered x).Nodup ↔ (x :: l).Nodup :=
+  (perm_insertOrdered x l).nodup_iff
+
+/-! ### Preserving the refinement relation under state updates -/
+
+/-- The guarded insertion in `sendToNext` preserves the leaders and adds exactly
+one membership alternative to the message pool, even when the message already exists. -/
+private theorem sendToNext_spec {leaders : List Nat} {messages : List RingConc.Message}
+    {msg : RingConc.Message} {sc' : ConcreteState} (hnodup : messages.Nodup)
+    (htr : if msg ∉ messages then (⟨leaders, messages.insertOrdered msg⟩ : ConcreteState) = sc'
+      else (⟨leaders, messages⟩ : ConcreteState) = sc') :
+    sc'.leader = leaders ∧ sc'.messages.Nodup ∧
+      ∀ m, m ∈ sc'.messages ↔ m = msg ∨ m ∈ messages := by
+  split at htr
+  · rename_i hnew
+    subst sc'
+    exact ⟨rfl, (nodup_insertOrdered ..).mpr (List.nodup_cons.mpr ⟨hnew, hnodup⟩),
+      fun m => mem_insertOrdered msg m messages⟩
+  · rename_i hnotNew
+    subst sc'
+    have hin := Decidable.of_not_not hnotNew
+    exact ⟨rfl, hnodup, fun m => (or_iff_right_of_imp (fun h : m = msg => h ▸ hin)).symm⟩
+
+/-- Adding a node to the concrete list sets its abstract leader flag. -/
+private theorem rel_addLeader {th : RingConc.Theory} {sc : ConcreteState}
+    {sa : AbstractState (RNode th.allNodes)} (hrel : rel th sc sa)
+    {a : RNode th.allNodes} (hnl : a.val ∉ sc.leader) :
+    rel th ⟨a.val :: sc.leader, sc.messages⟩
+      ⟨fun x => if a = x then true else sa.leader x, sa.pending⟩ := by
+  obtain ⟨hLead, hPend, hLNodup, hLsub, hMNodup, hMwf⟩ := hrel
+  refine ⟨fun x => ?_, hPend, List.nodup_cons.mpr ⟨hnl, hLNodup⟩, ?_, hMNodup, hMwf⟩
+  · simp [hLead x, Subtype.ext_iff]
+    exact or_congr_left eq_comm
+  · intro y hy
+    rcases List.mem_cons.mp hy with rfl | hy
+    · exact a.property
+    · exact hLsub y hy
+
+/-- Erasing a well-formed message clears exactly its `(payload, dst)` entry. -/
+private theorem rel_erase {th : RingConc.Theory} {sc : ConcreteState}
+    {sa : AbstractState (RNode th.allNodes)} (hrel : rel th sc sa) (hnodup : th.allNodes.Nodup)
+    {m : RingConc.Message} (hm : m ∈ sc.messages)
+    {sender dest : RNode th.allNodes} (hs : sender.val = m.payload) (hd : dest.val = m.dst) :
+    rel th ⟨sc.leader, sc.messages.erase m⟩
+      ⟨sa.leader, fun x y => if sender = x ∧ dest = y then false else sa.pending x y⟩ := by
+  obtain ⟨hLead, hPend, hLNodup, hLsub, hMNodup, hMwf⟩ := hrel
+  refine ⟨hLead, ?_, hLNodup, hLsub, hMNodup.erase m,
+    fun other hin => hMwf other (List.mem_of_mem_erase hin)⟩
+  intro x y
+  have herase : (∃ other ∈ sc.messages.erase m, other.payload = x.val ∧ other.dst = y.val) ↔
+      (∃ other ∈ sc.messages, other.payload = x.val ∧ other.dst = y.val) ∧
+        ¬(m.payload = x.val ∧ m.dst = y.val) := by
+    simp only [hMNodup.mem_erase_iff]
+    constructor
+    · rintro ⟨other, ⟨hne, hin⟩, hp, hd⟩
+      exact ⟨⟨other, hin, hp, hd⟩, fun ⟨hmp, hmd⟩ =>
+        hne (msg_unique hnodup hMwf hin hm (hp.trans hmp.symm) (hd.trans hmd.symm))⟩
+    · rintro ⟨⟨other, hin, hp, hdest⟩, hne⟩
+      refine ⟨other, ⟨?_, hin⟩, hp, hdest⟩
+      rintro rfl
+      exact hne ⟨hp, hdest⟩
+  dsimp only
+  rw [herase, ← hs, ← hd, ← hPend x y]
+  by_cases h : sender.val = x.val ∧ dest.val = y.val <;> simp [Subtype.ext_iff, h]
+
+/-- Sending a well-formed message sets its abstract `(payload, dst)` entry. -/
+private theorem rel_insertMsg {th : RingConc.Theory} {sc sc' : ConcreteState}
+    {sa : AbstractState (RNode th.allNodes)} (hrel : rel th sc sa)
+    (sender src dest : RNode th.allNodes) (hdst : dest.val = RingConc.nextNode src.val th)
+    (htr : let msg : RingConc.Message := ⟨sender.val, src.val, dest.val⟩
+      if msg ∉ sc.messages then (⟨sc.leader, sc.messages.insertOrdered msg⟩ : ConcreteState) = sc'
+      else sc = sc') :
+    rel th sc' ⟨sa.leader, fun x y => if sender = x ∧ dest = y then true else sa.pending x y⟩ := by
+  obtain ⟨hLead, hPend, hLNodup, hLsub, hMNodup, hMwf⟩ := hrel
+  obtain ⟨hL, hnd, hmem⟩ := sendToNext_spec (msg := ⟨sender.val, src.val, dest.val⟩) hMNodup htr
+  refine ⟨fun x => (hLead x).trans (by rw [hL]), ?_, hL ▸ hLNodup, hL ▸ hLsub, hnd, ?_⟩
+  · intro x y
+    simp [hmem, or_and_right, exists_or, hPend x y, Subtype.ext_iff]
+  · intro m hm
+    rcases (hmem m).mp hm with rfl | hm
+    · exact ⟨src.property, sender.property, hdst⟩
+    · exact hMwf m hm
 
 /-! ## The CSLib simulation -/
 
 theorem ca_assumptions_true {node : Type} [DecidableEq node] [Inhabited node]
     [TotalOrder node] [Between node] (th : RingAbs.Theory node) :
-    (CA (node := node)).assumptions th := by
-  simp only [CA, RingAbs.relationalTransitionSystem, invSimp, RingAbs.Assumptions]
+    (CA (node := node)).assumptions th := trivial
 
 /-- Observations intentionally hide sends and expose receives. -/
 inductive Observation where
@@ -456,311 +474,85 @@ noncomputable def abstractLTS (th : RingConc.Theory) [NeZero th.allNodes.length]
 
 /-- The initial concrete and abstract states satisfy the refinement relation. -/
 theorem initially_related (th : RingConc.Theory) [NeZero th.allNodes.length]
-    (sc : RingConc.State RingConc.FieldAbstractType) (hinit : CC.init th sc) :
+    (sc : ConcreteState) (hinit : CC.init th sc) :
     ∃ sa, (CA (node := RNode th.allNodes)).init ⟨⟩ sa ∧ rel th sc sa := by
-  rw [cc_init] at hinit
-  subst hinit
-  refine ⟨⟨fun _ => false, fun _ _ => false⟩, ?_, ?_⟩
-  · rw [ca_init]
-  · refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> simp
+  obtain rfl := (cc_init th sc).mp hinit
+  exact ⟨⟨fun _ => false, fun _ _ => false⟩, (ca_init ..).mpr rfl, by simp [rel]⟩
 
-/-- Every concrete step is matched by zero, one, or two abstract steps.
-This is CSLib's simulation predicate into its saturated abstract LTS. Each
-visible receive matches one abstract receive surrounded by internal sends. -/
+/-- Each concrete send matches an internal abstract send, which is idempotent
+when the token is already pending. Each visible receive matches one abstract
+receive, possibly followed by an internal send. -/
 theorem sim (th : RingConc.Theory) (hnodup : th.allNodes.Nodup)
     (hlen : 1 < th.allNodes.length) [NeZero th.allNodes.length] :
     Veil.CSLib.LTS.IsSimulation (concreteLTS th) (abstractLTS th).saturate (rel th) := by
   intro sc sa hrel event sc' htr
   obtain ⟨label, rfl, htr⟩ := htr
   change ∃ sa', (abstractLTS th).STr sa (observeConcrete label) sa' ∧ rel th sc' sa'
-  obtain ⟨hLead, hPend, hLNodup, hLsub, hMNodup, hMwf⟩ := hrel
   cases label with
   | send =>
-    rw [cc_send] at htr
-    obtain ⟨n, hn, htr⟩ := htr
-    have hnn : RingConc.nextNode n th ∈ th.allNodes := by
-      rw [nextNode_eq_next hn]; exact RingList.next_mem _ _ _
-    set nodeN : RNode th.allNodes := ⟨n, hn⟩ with hnodeN
-    set nodeNN : RNode th.allNodes := ⟨RingConc.nextNode n th, hnn⟩ with hnodeNN
-    set msg : RingConc.Message := ⟨n, n, RingConc.nextNode n th⟩ with hmsg
-    split at htr
-    · -- `msg ∉ messages`: take a single abstract `send` step.
-      rename_i h_notin
-      subst htr
-      refine ⟨⟨sa.leader,
-          fun x y => if nodeN = x ∧ nodeNN = y then true else sa.pending x y⟩, ?_, ?_⟩
-      · refine Veil.CSLib.LTS.STr.single ⟨RingAbs.Label.send nodeN nodeNN, rfl, ?_⟩
-        rw [ca_send]
-        exact ⟨fun Z => isNext_nextNode hnodup hlen n hn hnn Z, rfl⟩
-      · refine ⟨hLead, ?_, hLNodup, hLsub, ?_, ?_⟩
-        · -- pending correspondence
-          intro s d
-          dsimp only
-          by_cases hc : nodeN = s ∧ nodeNN = d
-          · obtain ⟨rfl, rfl⟩ := hc
-            rw [ite_eq_left ⟨rfl, rfl⟩]
-            exact iff_of_true rfl ⟨msg, (mem_insertOrdered _ _ _).mpr (Or.inl rfl), rfl, rfl⟩
-          · rw [ite_eq_right hc, hPend s d]
-            constructor
-            · rintro ⟨m', hm', hP⟩
-              exact ⟨m', (mem_insertOrdered _ _ _).mpr (Or.inr hm'), hP⟩
-            · rintro ⟨m', hm', hP⟩
-              rcases (mem_insertOrdered _ _ _).mp hm' with rfl | hin
-              · exact absurd ⟨Subtype.ext hP.1, Subtype.ext hP.2⟩ hc
-              · exact ⟨m', hin, hP⟩
-        · -- messages nodup
-          rw [nodup_insertOrdered]
-          exact List.nodup_cons.mpr ⟨h_notin, hMNodup⟩
-        · -- messages well-formed
-          intro m' hm'
-          rcases (mem_insertOrdered _ _ _).mp hm' with rfl | hin
-          · exact ⟨hn, hn, by rw [hmsg]⟩
-          · exact hMwf m' hin
-    · -- `msg ∈ messages`: concrete state unchanged, no abstract step.
-      rename_i _h_in
-      refine ⟨sa, .refl, ?_⟩
-      rw [← htr]
-      exact ⟨hLead, hPend, hLNodup, hLsub, hMNodup, hMwf⟩
+    obtain ⟨n, hn, htr⟩ := (cc_send ..).mp htr
+    let a : RNode th.allNodes := ⟨n, hn⟩
+    let b : RNode th.allNodes := ⟨RingConc.nextNode n th, nextNode_mem hn⟩
+    refine ⟨_, .single ⟨.send a b, rfl, ?_⟩, rel_insertMsg hrel a a b rfl htr⟩
+    exact (ca_send ..).mpr ⟨isNext_nextNode hnodup hlen n hn _, rfl⟩
   | recv =>
-    rw [cc_recv] at htr
-    obtain ⟨m, hm, htr⟩ := htr
-    obtain ⟨hsrc_mem, hpay_mem, hdst_eq⟩ := hMwf m hm
-    have hdst_mem : m.dst ∈ th.allNodes := by
-      rw [hdst_eq, nextNode_eq_next hsrc_mem]; exact RingList.next_mem _ _ _
-    have hnnd : RingConc.nextNode m.dst th ∈ th.allNodes := by
-      rw [nextNode_eq_next hdst_mem]; exact RingList.next_mem _ _ _
-    set a : RNode th.allNodes := ⟨m.dst, hdst_mem⟩ with ha
-    set sender : RNode th.allNodes := ⟨m.payload, hpay_mem⟩ with hsender
-    set b : RNode th.allNodes := ⟨RingConc.nextNode m.dst th, hnnd⟩ with hb
-    set msg2 : RingConc.Message := ⟨m.payload, m.dst, RingConc.nextNode m.dst th⟩ with hmsg2
-    have hpend_m : sa.pending sender a = true := (hPend sender a).mpr ⟨m, hm, rfl, rfl⟩
-    have hisNext : ∀ Z, (a ≠ b) ∧ (Z ≠ a ∧ Z ≠ b → Between.btw a b Z) :=
-      fun Z => isNext_nextNode hnodup hlen m.dst hdst_mem hnnd Z
-    -- no message of `erase m` matches `m`'s `(payload, dst)` pair
-    have key_erase : ∀ m'' ∈ sc.messages.erase m,
-        ¬(m''.payload = m.payload ∧ m''.dst = m.dst) := by
-      rintro m'' hm'' ⟨hp, hd⟩
-      have hmem'' : m'' ∈ sc.messages := ((List.Nodup.mem_erase_iff hMNodup).mp hm'').2
-      exact ((List.Nodup.mem_erase_iff hMNodup).mp hm'').1
-        (msg_unique hnodup hMwf hmem'' hm hp hd)
+    obtain ⟨m, hm, htr⟩ := (cc_recv ..).mp htr
+    have ⟨hLead, hPend, _, _, _, hMessages⟩ := hrel
+    obtain ⟨hsrc, hpay, hdst⟩ := hMessages m hm
+    have hmem : m.dst ∈ th.allNodes := hdst ▸ nextNode_mem hsrc
+    let sender : RNode th.allNodes := ⟨m.payload, hpay⟩
+    let a : RNode th.allNodes := ⟨m.dst, hmem⟩
+    let b : RNode th.allNodes := ⟨RingConc.nextNode m.dst th, nextNode_mem hmem⟩
+    have hpend : sa.pending sender a = true := (hPend sender a).mpr ⟨m, hm, rfl, rfl⟩
+    have hnext := isNext_nextNode hnodup hlen m.dst hmem (nextNode_mem hmem)
+    have herase := rel_erase hrel hnodup hm (sender := sender) (dest := a) rfl rfl
+    have hrecv := fun {sa'} hupdate =>
+      show (abstractLTS th).Tr sa .receive sa' from
+        ⟨.recv sender a b, rfl, (ca_recv ..).mpr ⟨hnext, hpend, hupdate⟩⟩
     split at htr
-    · -- CASE A: receiver gets its own token and is not yet a leader → elect it.
-      rename_i hcondA
-      obtain ⟨hpd, hdnl⟩ := hcondA
-      have hsa : sender = a := Subtype.ext hpd
-      subst htr
-      refine ⟨⟨fun x => if a = x then true else sa.leader x,
-          fun x y => if sender = x ∧ a = y then false else sa.pending x y⟩, ?_, ?_⟩
-      · refine Veil.CSLib.LTS.STr.single ⟨RingAbs.Label.recv sender a b, rfl, ?_⟩
-        rw [ca_recv]
-        refine ⟨fun Z => hisNext Z, hpend_m, ?_⟩
-        rw [ite_eq_left hsa]
-      · refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-        · -- leader correspondence
-          intro x
-          dsimp only
-          by_cases hx : a = x
-          · rw [ite_eq_left hx]; subst hx
-            exact iff_of_true rfl (List.mem_cons_self ..)
-          · rw [ite_eq_right hx, hLead x]
-            constructor
-            · exact fun h => List.mem_cons_of_mem _ h
-            · intro h
-              rcases List.mem_cons.mp h with he | h
-              · exact absurd (Subtype.ext he.symm : a = x) hx
-              · exact h
-        · -- pending correspondence
-          intro s d
-          dsimp only
-          by_cases hc : sender = s ∧ a = d
-          · obtain ⟨rfl, rfl⟩ := hc
-            rw [ite_eq_left ⟨rfl, rfl⟩]
-            exact iff_of_false (by simp)
-              (fun ⟨m', hm', hp, hd⟩ => key_erase m' hm' ⟨hp, hd⟩)
-          · rw [ite_eq_right hc, hPend s d]
-            constructor
-            · rintro ⟨m', hm', hP⟩
-              refine ⟨m', (List.Nodup.mem_erase_iff hMNodup).mpr ⟨?_, hm'⟩, hP⟩
-              rintro rfl
-              exact hc ⟨Subtype.ext hP.1, Subtype.ext hP.2⟩
-            · rintro ⟨m', hm', hP⟩
-              exact ⟨m', ((List.Nodup.mem_erase_iff hMNodup).mp hm').2, hP⟩
-        · exact List.nodup_cons.mpr ⟨hdnl, hLNodup⟩
-        · intro y hy
-          rcases List.mem_cons.mp hy with rfl | h
-          · exact hdst_mem
-          · exact hLsub y h
-        · exact List.Nodup.erase m hMNodup
-        · intro m' hm'
-          exact hMwf m' ((List.Nodup.mem_erase_iff hMNodup).mp hm').2
-    · rename_i hcondA_neg
+    · -- The node elects itself for the first time.
+      rename_i helect
+      subst sc'
+      refine ⟨_, .single (hrecv ?_), rel_addLeader herase (a := a) helect.2⟩
+      rw [ite_eq_left (Subtype.ext helect.1 : sender = a)]
+    · rename_i hnoElect
       split at htr
-      · -- receiver does not elect itself but forwards (`m.dst ≤ m.payload`).
+      · -- The receiver forwards after erasing the incoming message.
         rename_i hle
-        -- Characterize `sc'` uniformly across whether `msg2` was already present.
-        have hsc'L : sc'.leader = sc.leader := by split at htr <;> rw [← htr]
-        have hsc'M : ∀ m'', m'' ∈ sc'.messages ↔
-            (m'' = msg2 ∨ m'' ∈ sc.messages.erase m) := by
-          split at htr
-          · rename_i hni; rw [← htr]; intro m''; exact mem_insertOrdered _ _ _
-          · rename_i hi; rw [← htr]; intro m''
-            refine ⟨Or.inr, ?_⟩
-            rintro (rfl | h)
-            · exact Classical.byContradiction hi
-            · exact h
-        have hsc'Nodup : sc'.messages.Nodup := by
-          split at htr
-          · rename_i hni; rw [← htr, nodup_insertOrdered]
-            exact List.nodup_cons.mpr ⟨hni, List.Nodup.erase m hMNodup⟩
-          · rename_i hi; rw [← htr]; exact List.Nodup.erase m hMNodup
-        have hex : ∀ (s d : RNode th.allNodes),
-            (∃ m'' ∈ sc'.messages, m''.payload = s.val ∧ m''.dst = d.val) ↔
-            ((msg2.payload = s.val ∧ msg2.dst = d.val) ∨
-             ∃ m'' ∈ sc.messages.erase m, m''.payload = s.val ∧ m''.dst = d.val) := by
-          intro s d
-          constructor
-          · rintro ⟨m'', hm'', hP⟩
-            rcases (hsc'M m'').mp hm'' with rfl | h
-            · exact Or.inl hP
-            · exact Or.inr ⟨m'', h, hP⟩
-          · rintro (hP | ⟨m'', h, hP⟩)
-            · exact ⟨msg2, (hsc'M msg2).mpr (Or.inl rfl), hP⟩
-            · exact ⟨m'', (hsc'M m'').mpr (Or.inr h), hP⟩
-        have hwf_common : ∀ m'' ∈ sc'.messages,
-            m''.src ∈ th.allNodes ∧ m''.payload ∈ th.allNodes ∧
-            m''.dst = RingConc.nextNode m''.src th := by
-          intro m'' hm''
-          rcases (hsc'M m'').mp hm'' with rfl | h
-          · exact ⟨hdst_mem, hpay_mem, rfl⟩
-          · exact hMwf m'' ((List.Nodup.mem_erase_iff hMNodup).mp h).2
-        by_cases hpd : m.payload = m.dst
-        · -- corner: receiver already a leader re-forwards its own token.
-          have hsa : sender = a := Subtype.ext hpd
-          have hdl : m.dst ∈ sc.leader := by
-            by_contra h; exact hcondA_neg ⟨hpd, h⟩
-          refine ⟨⟨fun x => if a = x then true else sa.leader x,
-              fun x y => if a = x ∧ b = y then true
-                else if a = x ∧ a = y then false else sa.pending x y⟩, ?_, ?_⟩
-          · -- two abstract steps: clear the self-token, then re-emit it.
-            refine Veil.CSLib.LTS.STr.tr
-              (s3 := ⟨fun x => if a = x then true else sa.leader x,
-                fun x y => if a = x ∧ a = y then false else sa.pending x y⟩)
-              .refl ?_ ?_
-            · refine ⟨RingAbs.Label.recv a a b, rfl, ?_⟩
-              rw [ca_recv]
-              exact ⟨fun Z => hisNext Z, hsa ▸ hpend_m, by rw [ite_eq_left rfl]⟩
-            · refine Veil.CSLib.Relation.ReflTransGen.single ⟨RingAbs.Label.send a b, rfl, ?_⟩
-              rw [ca_send]
-              exact ⟨fun Z => hisNext Z, rfl⟩
-          · refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-            · intro x; rw [hsc'L]; dsimp only
-              by_cases hx : a = x
-              · rw [ite_eq_left hx]; refine iff_of_true rfl ?_; rw [← hx]; exact hdl
-              · rw [ite_eq_right hx]; exact hLead x
-            · intro s d; dsimp only
-              by_cases hc1 : a = s ∧ b = d
-              · obtain ⟨rfl, rfl⟩ := hc1
-                rw [ite_eq_left ⟨rfl, rfl⟩, hex a b]
-                exact iff_of_true rfl (Or.inl ⟨hpd, rfl⟩)
-              · by_cases hc2 : a = s ∧ a = d
-                · obtain ⟨rfl, rfl⟩ := hc2
-                  rw [ite_eq_right hc1, ite_eq_left ⟨rfl, rfl⟩, hex a a]
-                  apply iff_of_false (by simp)
-                  rintro (hPm | ⟨m'', h, hP⟩)
-                  · exact (hisNext a).1 (Subtype.ext hPm.2).symm
-                  · exact key_erase m'' h ⟨hP.1.trans hpd.symm, hP.2⟩
-                · rw [ite_eq_right hc1, ite_eq_right hc2, hex s d, hPend s d]
-                  constructor
-                  · rintro ⟨m', hm', hP⟩
-                    refine Or.inr ⟨m', (List.Nodup.mem_erase_iff hMNodup).mpr ⟨?_, hm'⟩, hP⟩
-                    rintro rfl
-                    exact hc2 ⟨hsa ▸ Subtype.ext hP.1, Subtype.ext hP.2⟩
-                  · rintro (hPm | ⟨m', h, hP⟩)
-                    · exact absurd ⟨hsa ▸ Subtype.ext hPm.1, Subtype.ext hPm.2⟩ hc1
-                    · exact ⟨m', ((List.Nodup.mem_erase_iff hMNodup).mp h).2, hP⟩
-            · rw [hsc'L]; exact hLNodup
-            · rw [hsc'L]; exact hLsub
-            · exact hsc'Nodup
-            · exact hwf_common
-        · -- genuine forward: receiver is smaller, passes the token on.
-          have hsna : sender ≠ a := fun h => hpd (congrArg Subtype.val h)
-          refine ⟨⟨sa.leader, fun x y =>
-              if sender = x ∧ b = y then true
-              else if sender = x ∧ a = y then false else sa.pending x y⟩, ?_, ?_⟩
-          · refine Veil.CSLib.LTS.STr.single ⟨RingAbs.Label.recv sender a b, rfl, ?_⟩
-            rw [ca_recv]
-            refine ⟨fun Z => hisNext Z, hpend_m, ?_⟩
-            rw [ite_eq_right hsna, ite_eq_left (show TotalOrder.le a sender from hle)]
-          · refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-            · rw [hsc'L]; exact hLead
-            · intro s d; dsimp only
-              by_cases hc1 : sender = s ∧ b = d
-              · obtain ⟨rfl, rfl⟩ := hc1
-                rw [ite_eq_left ⟨rfl, rfl⟩, hex sender b]
-                exact iff_of_true rfl (Or.inl ⟨rfl, rfl⟩)
-              · by_cases hc2 : sender = s ∧ a = d
-                · obtain ⟨rfl, rfl⟩ := hc2
-                  rw [ite_eq_right hc1, ite_eq_left ⟨rfl, rfl⟩, hex sender a]
-                  apply iff_of_false (by simp)
-                  rintro (hPm | ⟨m'', h, hP⟩)
-                  · exact (hisNext a).1 (Subtype.ext hPm.2).symm
-                  · exact key_erase m'' h ⟨hP.1, hP.2⟩
-                · rw [ite_eq_right hc1, ite_eq_right hc2, hex s d, hPend s d]
-                  constructor
-                  · rintro ⟨m', hm', hP⟩
-                    refine Or.inr ⟨m', (List.Nodup.mem_erase_iff hMNodup).mpr ⟨?_, hm'⟩, hP⟩
-                    rintro rfl
-                    exact hc2 ⟨Subtype.ext hP.1, Subtype.ext hP.2⟩
-                  · rintro (hPm | ⟨m', h, hP⟩)
-                    · exact absurd ⟨Subtype.ext hPm.1, Subtype.ext hPm.2⟩ hc1
-                    · exact ⟨m', ((List.Nodup.mem_erase_iff hMNodup).mp h).2, hP⟩
-            · rw [hsc'L]; exact hLNodup
-            · rw [hsc'L]; exact hLsub
-            · exact hsc'Nodup
-            · exact hwf_common
-      · -- CASE C: receiver is larger than the token's owner → drop it.
+        refine ⟨_, ?_, rel_insertMsg herase sender a b rfl htr⟩
+        by_cases heq : sender = a
+        · -- An existing leader receives its own token. The matching receive keeps it
+          -- elected, then an internal send re-emits the token as in the concrete step.
+          have hleader : sa.leader a = true := (hLead a).mpr (by
+            by_contra hn
+            exact hnoElect ⟨congrArg Subtype.val heq, hn⟩)
+          have hkeep : (fun x => if a = x then true else sa.leader x) = sa.leader := by
+            funext x
+            by_cases hx : a = x
+            · subst x
+              simp [hleader]
+            · simp [hx]
+          exact .tr .refl (hrecv (by rw [ite_eq_left heq, hkeep]))
+            (.single ⟨.send sender b, rfl, (ca_send ..).mpr ⟨heq ▸ hnext, rfl⟩⟩)
+        · refine .single (hrecv ?_)
+          rw [ite_eq_right heq, ite_eq_left (show TotalOrder.le a sender from hle)]
+      · -- The receiver drops the smaller token.
         rename_i hnle
-        have hsna : sender ≠ a := by
-          intro h
-          have : m.payload = m.dst := congrArg Subtype.val h
-          exact hnle (by omega)
-        subst htr
-        refine ⟨⟨sa.leader,
-            fun x y => if sender = x ∧ a = y then false else sa.pending x y⟩, ?_, ?_⟩
-        · refine Veil.CSLib.LTS.STr.single ⟨RingAbs.Label.recv sender a b, rfl, ?_⟩
-          rw [ca_recv]
-          refine ⟨fun Z => hisNext Z, hpend_m, ?_⟩
-          rw [ite_eq_right hsna, ite_eq_right (show ¬ TotalOrder.le a sender from hnle)]
-        · refine ⟨hLead, ?_, hLNodup, hLsub, List.Nodup.erase m hMNodup, ?_⟩
-          · intro s d; dsimp only
-            by_cases hc : sender = s ∧ a = d
-            · obtain ⟨rfl, rfl⟩ := hc
-              rw [ite_eq_left ⟨rfl, rfl⟩]
-              exact iff_of_false (by simp)
-                (fun ⟨m', hm', hp, hd⟩ => key_erase m' hm' ⟨hp, hd⟩)
-            · rw [ite_eq_right hc, hPend s d]
-              constructor
-              · rintro ⟨m', hm', hP⟩
-                refine ⟨m', (List.Nodup.mem_erase_iff hMNodup).mpr ⟨?_, hm'⟩, hP⟩
-                rintro rfl
-                exact hc ⟨Subtype.ext hP.1, Subtype.ext hP.2⟩
-              · rintro ⟨m', hm', hP⟩
-                exact ⟨m', ((List.Nodup.mem_erase_iff hMNodup).mp hm').2, hP⟩
-          · intro m' hm'
-            exact hMwf m' ((List.Nodup.mem_erase_iff hMNodup).mp hm').2
+        subst sc'
+        refine ⟨_, .single (hrecv ?_), herase⟩
+        have hne : sender ≠ a := fun h => hnle (Nat.le_of_eq (congrArg Subtype.val h).symm)
+        rw [ite_eq_right hne, ite_eq_right (show ¬TotalOrder.le a sender from hnle)]
 
 /-! ## Transporting the abstract safety property to the concrete system -/
 
 /-- A `Nodup` list all of whose elements are equal has length at most one. -/
 theorem length_le_one {α : Type} {l : List α} (hnd : l.Nodup)
     (hp : ∀ a ∈ l, ∀ b ∈ l, a = b) : l.length ≤ 1 := by
-  match l, hnd, hp with
-  | [], _, _ => simp
-  | [_], _, _ => simp
-  | a :: b :: t, hnd, hp =>
-      have hab : a = b := hp a (by simp) b (by simp)
-      subst hab
-      simp at hnd
+  match l with
+  | [] | [_] => simp
+  | a :: b :: _ =>
+    have : a = b := hp a (by simp) b (by simp)
+    simp_all
 
 /-- **Main theorem.**  Every reachable state of the concrete `RingConc`
 specification has at most one leader — its safety property `single_leader`,
@@ -768,34 +560,19 @@ established here purely by refinement to `RingAbs`. -/
 theorem single_leader_holds :
     CC.isInvariant (fun _th st => st.leader.length ≤ 1) := by
   intro th st hreach
-  -- The background theory of any reachable state satisfies the assumptions.
-  have hass := RelationalTransitionSystem.reachable_assumptions _ _ _ hreach
-  rw [cc_assumptions] at hass
-  obtain ⟨hnodup, hlen⟩ := hass
+  have ⟨hnodup, hlen⟩ := (cc_assumptions th).mp (CC.reachable_assumptions th st hreach)
   haveI : NeZero th.allNodes.length := ⟨by omega⟩
-  -- The CSLib simulation into the τ-saturated abstract system.
-  have S := sim th hnodup hlen
-  -- The abstract `single_leader` invariant, specialized to our node type.
-  have habs : ∀ sa, (CA (node := RNode th.allNodes)).reachable
-      (⟨⟩ : RingAbs.Theory (RNode th.allNodes)) sa →
-      (∀ N M : RNode th.allNodes, sa.leader N = true ∧ sa.leader M = true → N = M) := by
-    intro sa hr
-    exact (RingAbs.invariants_of_reachable hr).1
-  -- The refinement relation lets the abstract invariant bound the concrete leader list.
-  have hrel : ∀ sc sa, rel th sc sa →
-      (∀ N M : RNode th.allNodes, sa.leader N = true ∧ sa.leader M = true → N = M) →
-      sc.leader.length ≤ 1 := by
-    rintro sc sa ⟨hLead, _, hLNodup, hLsub, _, _⟩ hsingle
-    apply length_le_one hLNodup
-    intro x hx y hy
-    have hX : sa.leader ⟨x, hLsub x hx⟩ = true := (hLead _).mpr hx
-    have hY : sa.leader ⟨y, hLsub y hy⟩ = true := (hLead _).mpr hy
-    exact congrArg Subtype.val (hsingle _ _ ⟨hX, hY⟩)
-  exact invariant_of_weakSimulation
+  refine invariant_of_weakSimulation
     (abstract := CA (node := RNode th.allNodes)) (thAbstract := ⟨⟩)
+    (pConcrete := fun st => st.leader.length ≤ 1)
     (fun _ => ca_assumptions_true _)
     (fun sc _ hi => initially_related th sc hi)
-    (fun _ => S) habs hrel hreach
+    (fun _ => sim th hnodup hlen)
+    (fun _ hr => (RingAbs.invariants_of_reachable hr).1) ?_ hreach
+  rintro sc sa ⟨hLead, _, hLNodup, hLsub, _, _⟩ hsingle
+  refine length_le_one hLNodup fun x hx y hy => ?_
+  exact congrArg Subtype.val
+    (hsingle ⟨x, hLsub x hx⟩ ⟨y, hLsub y hy⟩ ⟨(hLead _).mpr hx, (hLead _).mpr hy⟩)
 
 /-- The same result, phrased against the safety predicate `RingConc.single_leader`
 *generated* by `RingConc.lean`'s `safety [single_leader] leader.length ≤ 1` declaration.
@@ -804,7 +581,7 @@ directly from `single_leader_holds`. -/
 theorem single_leader_safety :
     CC.isInvariant (fun th st =>
       RingConc.single_leader
-        (ρ := RingConc.Theory) (σ := RingConc.State RingConc.FieldAbstractType)
+        (ρ := RingConc.Theory) (σ := ConcreteState)
         (χ := RingConc.FieldAbstractType)
         (χ_rep := RingConc.instAbstractFieldRepresentation)
         (χ_rep_lawful := RingConc.instLawfulAbstractFieldRepresentation) th st) :=
