@@ -8,6 +8,16 @@ open Lean Parser Elab Command Term Meta Tactic
 
 namespace Veil
 
+/-- Mark instances whose core is supplied by Veil's locality generator. -/
+private initialize generatedLocalRProp : TagAttribute ←
+  registerTagAttribute `veil_generated_local_rprop "A Veil-generated LocalRProp instance"
+
+/-- Identify the default conjunction instance so removing it also disables the fast path. -/
+private initialize conjunctionLocalRProp : TagAttribute ←
+  registerTagAttribute `veil_conjunction_local_rprop "Veil's default LocalRProp conjunction instance"
+
+initialize registerTraceClass `veil.localRProp.assembly
+
 /-! ## LocalRProp Typeclass Declaration -/
 
 -- The return type may be `Prop` or the value type of a ghost function. The
@@ -68,7 +78,8 @@ def Module.declareLocalRPropTC (mod : Module) : MetaM (List Command) := do
     let fieldBinders : Array (TSyntax ``Lean.Parser.Term.funBinder) ← fieldNames.mapM fun f => `(Lean.Parser.Term.funBinder| $f)
     let fieldArgs : Array Term ← fieldNames.mapM fun f => `(term| $f)
     let coreFn ← mkFunSyntax fieldBinders (← `(term| $inst1.$(mkIdent `core) $fieldArgs* ∧ $inst2.$(mkIdent `core) $fieldArgs*))
-    `(command| scoped instance $[$implBinders]* ($p $q : $(mkIdent ``SProp) $environmentTheory $environmentState)
+    `(command| @[veil_generated_local_rprop, veil_conjunction_local_rprop]
+        scoped instance $[$implBinders]* ($p $q : $(mkIdent ``SProp) $environmentTheory $environmentState)
         [$inst1 : @$localRPropTC $args* Prop $p] [$inst2 : @$localRPropTC $args* Prop $q] :
         @$localRPropTC $args* Prop (fun $th $st => $p $th $st ∧ $q $th $st) where
       $core:ident := $coreFn
@@ -86,7 +97,8 @@ where
       let wc ← `(Lean.Parser.Term.funBinder| _ )
       pure <| Array.replicate (mod.immutableComponents.size + mod.mutableComponents.size) wc
     let coreStx ← mkFunSyntax wildcards (← `(term| $body))
-    `(command| scoped instance $[$binders]* : @$localRPropTC $args* where
+    `(command| @[veil_generated_local_rprop]
+        scoped instance $[$binders]* : @$localRPropTC $args* where
       core := $coreStx
       core_eq := fun _ _ => rfl)
 
@@ -884,7 +896,7 @@ def Module.proveLocalityForStatePredicate (mod : Module) (nm : Name) (stx : Synt
     -- The core may use classical `Decidable` instances. It is a proof artifact;
     -- execution still uses the original ghost definition and its instances.
     let instName ← addVeilDefinition (generateLocalRPropInstName nm) inst (compile := false)
-      (attr := #[{ name := `instance_reducible }] ++ attrs)
+      (attr := #[{ name := `instance_reducible }, { name := `veil_generated_local_rprop }] ++ attrs)
     modifyEnv (addNoncomputable · instName)
   catch ex =>
     logWarningAt stx m!"unable to prove locality for state predicate {nm}: {ex.toMessageData}"
@@ -901,8 +913,33 @@ where
 -- instance resolution to use it, the other is to directly save the simplified
 -- result as a theorem and use it in the proof. Here, we use the latter.
 
-/-- Simplify the `LocalRProp.core` for a definition. -/
-def Module.simplifyLocalRPropCore (mod : Module) (nm : Name) : TermElabM Unit := do
+private def normalizeLocalRPropCore (core : Expr) : TermElabM Meta.Simp.Result := do
+  let labels ← (Simp.dsimp #[``reduceStateLabelDomainCodomainDsimproc]) core
+  let projections ← (Simp.dsimp #[`nextSimp]) labels.expr
+  (evalOpenClassical ∘ Simp.simp #[`invSimp, `smtSimp]) projections.expr
+
+private def saveNormalizedLocalRPropCore (nm : Name) (params : Array Expr)
+    (core : Meta.Simp.Result) : TermElabM Name := do
+  let value ← instantiateMVars (← mkLambdaFVars params core.expr)
+  addVeilDefinition (toCoreSimplifiedName nm) value
+
+/-- Use the named simplified core on the right-hand side, so the verification
+tactics can use the theorem to determine the shared field predicate. -/
+private def saveNormalizedLocalRPropEq (nm coreName : Name) (params args : Array Expr)
+    (lhs templateRhs templateCore rawProof : Expr) (core : Meta.Simp.Result) : TermElabM Unit := do
+  let coreApp ← mkAppOptM coreName (params.map some)
+  let rhsAbs ← Meta.kabstract templateRhs templateCore
+  let rhsFun := Expr.lam `_a (← inferType templateCore) rhsAbs BinderInfo.default
+  let rhs ← (Simp.dsimp #[]) (rhsAbs.instantiate1 coreApp)
+  let congrProof ← mkCongrArg rhsFun (← core.getProof)
+  let eqProof ← mkEqTrans rawProof congrProof
+  let binders := params ++ args
+  withImplicitBinderInfos params do
+    let eqStatement ← instantiateMVars (← mkForallFVars binders (← mkEq lhs rhs.expr))
+    let eqProof ← instantiateMVars (← mkLambdaFVars binders eqProof)
+    discard <| addVeilTheorem (toCoreSimplifiedEqName nm) eqStatement eqProof
+
+private def Module.simplifyLocalRPropCoreBySynthesis (mod : Module) (nm : Name) : TermElabM Unit := do
   if !mod._useLocalRPropTC then return
   let some dk := mod._declarations[nm]?
     | throwError "simplifyLocalRPropCore: {nm} not found in module declarations"
@@ -925,51 +962,123 @@ def Module.simplifyLocalRPropCore (mod : Module) (nm : Name) : TermElabM Unit :=
       pure <| mkApp tc nmApp
     let inst ← synthInstance instType
     let core ← mkProjection inst `core
-    -- Step 2: simplify the `core` field
-    let core' ← (Simp.dsimp #[``reduceStateLabelDomainCodomainDsimproc]) core
-    let core' ← (Simp.dsimp #[`nextSimp]) core'.expr
-    let core' ← do
-      let simps := #[`invSimp, `smtSimp]
-      -- let unfoldghostRel? := veil.unfoldGhostRel.get (← getOptions)
-      -- let simps := if unfoldghostRel? then simps.push `ghostRelSimp else simps
-      (evalOpenClassical ∘ Simp.simp simps) core'.expr
-    -- Step 3: save simplified core as a definition
-    let coreSimplifiedFqn ← do
-      let e ← instantiateMVars $ ← mkLambdaFVars vs core'.expr
-      -- let attr ← do
-      --   let tmp ← `(Parser.Term.attrInstance| $(mkIdent `derivedInvSimp):ident)
-      --   elabAttrs (#[tmp])
-      addVeilDefinition (toCoreSimplifiedName nm) e --(attr := attr)
-    -- Step 4: save the equality as a theorem
-    -- NOTE: The RHS should not directly contain `core'.expr`, since
-    -- after beta reduction, all its arguments will be substituted into
-    -- the body, and this makes generalization difficult. That's why
-    -- we save the simplified `core` as a definition and use it in the RHS.
+    let simplified ← normalizeLocalRPropCore core
+    let coreName ← saveNormalizedLocalRPropCore nm vs simplified
     let coreEq ← mkProjection inst `core_eq
-    let ty ← (inferType coreEq >>= instantiateMVars)
-    -- Here, the inferred type might have `nm` unfolded, so explicitly
-    -- construct this equality
-    forallTelescope ty fun xs eq => do
+    let ty ← inferType coreEq >>= instantiateMVars
+    forallTelescope ty fun args eq => do
       let some (_, _, rhs) := eq.eq? | throwError "unexpected shape of core_eq type for {nm}"
-      let lhs := mkAppN nmApp xs
-      let (rhs', eqProof) ← do
-        let core'' ← mkAppOptM coreSimplifiedFqn (vs.map some)
-        -- The following works in a similar way as `rewrite` does
-        let rhsAbs ← Meta.kabstract rhs core
-        let rhsFun := Expr.lam `_a (← inferType core) rhsAbs BinderInfo.default
-        let rhs' := Expr.instantiate1 rhsAbs core''
-        let congrProof ← mkCongrArg rhsFun (← core'.getProof)
-        let eqProof ← mkEqTrans (mkAppN coreEq xs) congrProof
-        pure (rhs', eqProof)
-      -- Only do `iota` like simp in this step
-      let rhs' ← (Simp.dsimp #[]) rhs'
-      let fvars := vs ++ xs
-      withImplicitBinderInfos vs do
-        let eqStatement ← do
-          let eq' ← mkEq lhs rhs'.expr
-          instantiateMVars $ ← mkForallFVars fvars eq'
-        let eqProof ← instantiateMVars $ ← mkLambdaFVars fvars eqProof
-        let _ ← addVeilTheorem (toCoreSimplifiedEqName nm) eqStatement eqProof
+      let lhs := mkAppN nmApp args
+      saveNormalizedLocalRPropEq nm coreName vs args lhs rhs core (mkAppN coreEq args) simplified
+
+/-- Preserve instance selection if user-supplied instances can participate.
+Inspect the active class index without synthesizing any of the conjunctions. -/
+private def hasOnlyGeneratedLocalRPropInstances (className : Name) : MetaM Bool := do
+  if (← getLocalInstances).any (·.className == className) then return false
+  let env ← getEnv
+  let mut hasConjunction := false
+  let entries : List (Name × InstanceEntry) := (instanceExtension.getState env).instanceNames.toList
+  for (name, entry) in entries do
+    match (entry.keys[0]? : Option DiscrTree.Key) with
+    | some (.const n _) =>
+      if n == className then
+        unless generatedLocalRProp.hasTag env name do return false
+        hasConjunction := hasConjunction || conjunctionLocalRProp.hasTag env name
+    | some .star => return false
+    | _ => pure ()
+  return hasConjunction
+
+/-- Read exactly the outer conjunction emitted by `assembleInvariants`.
+A clause whose own definition is a conjunction is still a single leaf. -/
+private def getInvariantConjuncts (body : Expr) (count : Nat) : MetaM (Array Expr) := do
+  let mut rest := body
+  let mut conjuncts := #[]
+  for _ in [:count - 1] do
+    unless rest.isAppOfArity ``And 2 do throwError "unexpected assembled invariant conjunction"
+    conjuncts := conjuncts.push rest.appFn!.appArg!
+    rest := rest.appArg!
+  return conjuncts.push rest
+
+private def getInvariantLocalRProp (clause : Expr) (args : Array Expr) : MetaM Expr := do
+  let some clauseName := clause.getAppFn.constName?
+    | throwError "expected a named invariant clause"
+  let clauseArgs := clause.getAppArgs
+  let params := clauseArgs.extract 0 (clauseArgs.size - 2)
+  unless clauseArgs.size ≥ 2 && clauseArgs.extract params.size clauseArgs.size == args do
+    throwError "unexpected theory and state arguments for {clauseName}"
+  let name := clauseName ++ `instLocalRProp
+  let env ← getEnv
+  unless generatedLocalRProp.hasTag env name && isInstanceCore env name do
+    throwError "no active generated locality instance for {clauseName}"
+  let info ← getConstInfo name
+  -- These certificates bind the same prefix as their predicate. Leave
+  -- other binder or universe layouts to normal instance synthesis.
+  unless info.levelParams.isEmpty && info.type.getForallArity == params.size do
+    throwError "unexpected locality parameters for {clauseName}"
+  return mkAppN (mkConst name) params
+
+private def Module.simplifyAssembledInvariantCore (mod : Module) (nm : Name) : TermElabM Unit := do
+  let className ← resolveGlobalConstNoOverloadCore localRPropTCName
+  unless ← hasOnlyGeneratedLocalRPropInstances className do
+    throwError "the active locality instances are not Veil's defaults"
+  let nmFull ← resolveGlobalConstNoOverloadCore nm
+  let definition ← getConstInfoDefn nmFull
+  lambdaTelescope definition.value fun xs body => do
+    unless xs.size ≥ 2 do throwError "expected theory and state binders for {nm}"
+    let params := xs.extract 0 (xs.size - 2)
+    let args := xs.extract params.size xs.size
+    let clauses ← getInvariantConjuncts body mod.invariants.size
+    let instances ← clauses.mapM (getInvariantLocalRProp · args)
+    let projections ← instances.mapM (mkProjection · `core)
+    let cores ← projections.mapM fun projection => withReducibleAndInstances <| whnf projection
+    let fieldCount := mod.immutableComponents.size + mod.mutableComponents.size
+    let core ← lambdaBoundedTelescope cores[0]! fieldCount fun fields _ => do
+      let bodies := cores.map (·.beta fields)
+      let body := bodies.pop.foldr (mkApp2 (mkConst ``And)) bodies.back!
+      mkLambdaFVars fields body
+    let simplified ← normalizeLocalRPropCore core
+    let coreName ← saveNormalizedLocalRPropCore nm params simplified
+
+    let coreEq ← mkProjection instances[0]! `core_eq
+    -- Use the same theory and state binder names and types as the legacy
+    -- theorem, including when `Invariants` names its theory binder `rd`.
+    forallTelescope (← inferType coreEq >>= instantiateMVars) fun eqArgs _ => do
+      let leaves ← instances.mapM fun instanceExpr => do
+        let eq ← mkProjection instanceExpr `core_eq
+        let proof := mkAppN eq eqArgs
+        let some (_, lhs, rhs) := (← inferType proof).eq?
+          | throwError "expected an equality from the generated locality instance"
+        return (lhs, rhs, proof)
+      let prop := mkSort .zero
+      let andConst := Lean.mkConst ``And
+      let level := Level.succ .zero
+      -- Supply the endpoints directly. Inferring them at each `congrArg₂`
+      -- would type-check the growing conjunction tails repeatedly.
+      let andCongr := mkAppN (mkConst ``congrArg₂ [level, level, level]) #[prop, prop, prop, andConst]
+      let (_, _, rawProof) := leaves.pop.foldr (init := leaves.back!) fun (p, p', hp) (q, q', hq) =>
+        (mkApp2 andConst p q, mkApp2 andConst p' q', mkAppN andCongr #[p, p', q, q', hp, hq])
+      let (_, rhs, _) := leaves[0]!
+      let lhs := mkAppN (mkConst nmFull) (params ++ eqArgs)
+      saveNormalizedLocalRPropEq nm coreName params eqArgs lhs rhs projections[0]! rawProof simplified
+
+/-- Simplify the assembled invariant core directly when the generated
+certificates are active. Retain instance synthesis for other cases. -/
+def Module.simplifyLocalRPropCore (mod : Module) (nm : Name) : TermElabM Unit :=
+  withTraceNode `veil.perf.elaborator.decl.Invariants.locality (fun _ => return m!"locality for {nm}") do
+    if !mod._useLocalRPropTC then return
+    if nm == assembledInvariantsName && mod.invariants.size > 1 then
+      let saved ← Term.saveState
+      try
+        -- Finish checking the generated artifacts before committing to this
+        -- path, so a kernel error can still restore the state and fall back.
+        withOptions (Elab.async.set · false) <| mod.simplifyAssembledInvariantCore nm
+        trace[veil.localRProp.assembly] "assembled locality from generated certificates"
+        return
+      catch ex =>
+        if ex.isInterrupt then throw ex
+        saved.restore
+        trace[veil.localRProp.assembly] "using instance synthesis: {ex.toMessageData}"
+    mod.simplifyLocalRPropCoreBySynthesis nm
 
 /-! ## Assembled Definition Simplification -/
 
