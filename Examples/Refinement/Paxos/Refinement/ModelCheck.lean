@@ -3,11 +3,9 @@ module
 public import Examples.Refinement.Paxos.Models.Consensus
 public import Examples.Refinement.Paxos.Models.Voting
 public import Examples.Refinement.Paxos.Models.Paxos
-public import Veil.Refinement.ModelCheck
 meta import Examples.Refinement.Paxos.Models.Consensus
 meta import Examples.Refinement.Paxos.Models.Voting
 meta import Examples.Refinement.Paxos.Models.Paxos
-meta import Veil.Refinement.ModelCheck
 
 open PaxosRefinement
 set_option synthInstance.maxSize 4096
@@ -112,17 +110,16 @@ def finitePaxos (maxBallot : Nat) :=
     (Ballot maxBallot) Value Quorum Fin.val {}
 
 -- The expected counts independently match TLC's complete reachable graphs.
-#eval do
-  let ⟨small, _⟩ ← checkRefinement (finiteVoting 1) finiteConsensus (votingToConsensus (maxBallot := 1))
-  let ⟨large, _⟩ ← checkRefinement (finiteVoting 2) finiteConsensus (votingToConsensus (maxBallot := 2))
-  let ⟨paxos, _⟩ ← checkRefinement (finitePaxos 1) (finiteVoting 1) (paxosToVoting (maxBallot := 1))
-  let check {σ l : Type} (r : CheckResult σ l) (expected : Nat) : IO Unit := do
-    unless r.refines && r.explored == expected do
-      throw (IO.userError s!"Refinement check returned {r.refines} after exploring {r.explored} states (expected {expected})")
-  check small 599
-  check large 6752
-  check paxos 3921
-  IO.println s!"Voting → Consensus checked on {small.explored} and {large.explored} states"
-  IO.println s!"Paxos → Voting checked on {paxos.explored} states"
+/-- info: ✅ No violation (explored 599 states) -/
+#guard_msgs in
+#check_refinement compiled (finiteVoting 1) refines finiteConsensus via votingToConsensus
+
+/-- info: ✅ No violation (explored 6752 states) -/
+#guard_msgs in
+#check_refinement compiled (finiteVoting 2) refines finiteConsensus via votingToConsensus
+
+/-- info: ✅ No violation (explored 3921 states) -/
+#guard_msgs in
+#check_refinement compiled (finitePaxos 1) refines (finiteVoting 1) via paxosToVoting
 
 end PaxosRefinement

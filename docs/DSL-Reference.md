@@ -646,22 +646,31 @@ single-leader invariant to the concrete list of elected leaders.
 
 #### Model checking a refinement map
 
-Import `Veil.Refinement.ModelCheck` and pass the concrete system, abstract
-system, and state map to `Veil.Refinement.checkRefinement`. For example, the
-two-ballot Paxos instance checks the map that reads votes from sent 2b messages.
+Use `#check_refinement` with the concrete system on the left, the abstract
+system on the right, and their state map after `via`. For example, the
+two-ballot Paxos instance reads votes from sent phase 2b messages.
+
+```lean
+open scoped Veil
+
+#check_refinement compiled (finitePaxos 1) refines (finiteVoting 1) via paxosToVoting
+```
+
+The command accepts executable system terms and can run outside a `veil module`.
+It uses the same execution modes as `#model_check`. The checker runs Veil’s
+parallel breadth-first search on `refinementProduct`. Each concrete initial
+state must map to an abstract initial state. Each reachable concrete step must
+map to an abstract step or leave the abstract state unchanged. A failure shows
+the offending initial state or labelled step alongside its abstract image.
+
+Lean code can obtain the verdict and its proof directly.
 
 ```lean
 let ⟨result, correct⟩ ←
-  checkRefinement (finitePaxos 1) (finiteVoting 1) (paxosToVoting (maxBallot := 1))
+  Veil.Refinement.checkRefinement (finitePaxos 1) (finiteVoting 1) paxosToVoting
 ```
 
-The checker runs Veil’s parallel breadth-first search on `refinementProduct`.
-A valid product state pairs a concrete state with its image. A concrete
-initial state whose image is not initial, or a reachable edge whose image
-neither stutters nor takes one abstract step, leads to an error state.
-`result.mismatch` identifies the offending initial state or labelled edge.
-
-The Lean proof `correct` states that `result.refines = true` if and only if
+The proof `correct` states that `result.refines = true` if and only if
 there exists an initialized CSLib simulation respecting this map. This checks
 the safety specification `Init /\ [][Next]_vars` on a finite reachable graph.
 Fairness clauses would require a temporal check. The finite-instance file

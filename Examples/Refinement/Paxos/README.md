@@ -19,7 +19,7 @@ as chosen when every acceptor in some quorum voted for it in the same ballot.
 
 | File | What it contains |
 | --- | --- |
-| [Refinement/ModelCheck.lean](Refinement/ModelCheck.lean) | Runs finite invariant checks for all three models and checks the two executable refinement maps on reachable states. |
+| [Refinement/ModelCheck.lean](Refinement/ModelCheck.lean) | Runs finite invariant checks for all three models and uses `#check_refinement compiled` to check the two maps on reachable states. |
 | [Refinement/PaxosToVoting.lean](Refinement/PaxosToVoting.lean) | Defines `toVoting` and proves `paxosInitial` and `paxosRefinesVoting`. Each message action preserves the proof invariant and either stutters or matches a Voting action. |
 | [Refinement/VotingToConsensus.lean](Refinement/VotingToConsensus.lean) | Defines `toConsensus` and proves `votingInitial` and `votingRefinesConsensus`. Voting agreement ensures each step either preserves the chosen values or matches `Choose`. |
 | [Refinement/PaxosToConsensus.lean](Refinement/PaxosToConsensus.lean) | Composes the two simulations. Its final theorem, `paxosBehaviorRefinesConsensus`, maps every initialized infinite Paxos execution to a Consensus execution under the quorum and ballot assumptions. |

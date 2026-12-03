@@ -198,11 +198,15 @@ private def resultOfSearch (states : List (ProductState σ τ l))
       | error why => exact (safe why hr).elim
       | paired _ _ => rfl⟩
 
-/-- Run Veil's parallel model checker on the product. Full product states serve as
-keys so hash collisions preserve distinct states. A cancelled or incomplete search
-raises an IO error instead of returning a refinement verdict. -/
-def checkRefinement [DecidableEq σ] [Hashable σ] [DecidableEq τ] [Hashable τ]
-    [DecidableEq l] [Hashable l] [Display l] : IO (CertifiedResult c a project) := do
+section
+variable [DecidableEq σ] [Hashable σ] [DecidableEq τ] [Hashable τ]
+  [DecidableEq l] [Hashable l] [Display l]
+
+/-- Search the product using a caller's progress and cancellation handles. Only a
+complete search returns a certified verdict. Full states serve as keys, so hash
+collisions preserve distinct states. -/
+def checkRefinementWithProgress (cfg : ParallelConfig) (progressId : Nat) (cancelTk : IO.CancelToken) :
+    IO (Option (CertifiedResult c a project)) := do
   let S := ProductState σ τ l
   let _ : StateFingerprint S S := {
     beq := BEq.beq
@@ -214,26 +218,35 @@ def checkRefinement [DecidableEq σ] [Hashable σ] [DecidableEq τ] [Hashable τ
   let params : SearchParameters ρ S := {
     invariants := [{ name := `refinement, property := fun _ p => p.mismatch.isNone = true }]
     earlyTerminationConditions := [] }
+  let ⟨ctx, _⟩ ← breadthFirstSearchParallel (T := LabelHashMap l) (σₕ := S)
+    (Shard := HAMTMapShard S (LogEntry S l)) params sys cfg
+    progressId cancelTk
+  match done : ctx.val.base.finished with
+  | some .exploredAllReachableStates =>
+    return some <| resultOfSearch c a project ctx.val.globalSeen.toList (by
+      intro p
+      rw [ShardedUSize.mem_toList]
+      constructor
+      · intro hp
+        obtain ⟨s, hs, rfl⟩ := ctx.property.1.visited_sound p hp
+        exact hs
+      · exact MapReduceSearchContextMainInvariants.bfs_completeness ctx.property.1 done
+          (fun _ _ _ _ eq => eq) p)
+  | some (.earlyTermination .cancelled) => return none
+  | _ =>
+    throw (IO.userError "Refinement search ended before exploring the reachable product")
+
+/-- Run the parallel refinement check from Lean code. -/
+def checkRefinement : IO (CertifiedResult c a project) := do
   let ⟨progressId, cancelTk⟩ ← allocProgressInstance (.modelCheck {})
   try
-    let ⟨ctx, _⟩ ← breadthFirstSearchParallel (T := LabelHashMap l) (σₕ := S)
-      (Shard := HAMTMapShard S (LogEntry S l)) params sys { numSubTasks := ← getNumCores }
-      progressId cancelTk
-    match done : ctx.val.base.finished with
-    | some .exploredAllReachableStates =>
-      return resultOfSearch c a project ctx.val.globalSeen.toList (by
-        intro p
-        rw [ShardedUSize.mem_toList]
-        constructor
-        · intro hp
-          obtain ⟨s, hs, rfl⟩ := ctx.property.1.visited_sound p hp
-          exact hs
-        · exact MapReduceSearchContextMainInvariants.bfs_completeness ctx.property.1 done
-            (fun _ _ _ _ eq => eq) p)
-    | _ =>
-      throw (IO.userError "Refinement search ended before exploring the reachable product")
+    let some r ← checkRefinementWithProgress c a project { numSubTasks := ← getNumCores } progressId cancelTk
+      | throw (IO.userError "Refinement search cancelled")
+    return r
   finally
     progressRegistry.modify (·.erase progressId)
+
+end
 
 omit [BEq τ] [LawfulBEq τ] in
 /-- Both directions apply to the value returned by the executable checker. -/

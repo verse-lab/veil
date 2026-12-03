@@ -4,7 +4,15 @@ import Veil
 import Veil.Refinement.ModelCheck
 meta import Veil.Refinement.ModelCheck
 
-open Veil Refinement
+open Lean Elab Command in
+run_cmd do
+  -- Outside the scope Lean can split the text into its own `#check` and an identifier.
+  let parsed := Parser.runParserCategory (← getEnv) `command "#check_refinement c refines a via f"
+  if parsed.toOption.any (·.isOfKind ``Veil.checkRefinementCmd) then
+    throwError "#check_refinement is visible outside the Veil scope"
+
+open scoped Veil
+open Veil.Refinement
 
 namespace RefinementModelCheck
 
@@ -15,6 +23,31 @@ private def system (initial : List Bool) (out : Bool → List Bool) :
 
 private def swap := system [false] fun s => [!s]
 private def idle := system [false] fun _ => []
+
+/-- info: ✅ No violation (explored 2 states) -/
+#guard_msgs in
+#check_refinement swap refines idle via fun _ => false
+
+/--
+error: ❌ Violation: safety_failure (violates: mapped initial state)
+  State 0 (via init):
+    concrete = true
+    abstract = true
+-/
+#guard_msgs in
+#check_refinement compiled (system [true] (fun _ => [])) refines idle via id
+
+/--
+error: ❌ Violation: safety_failure (violates: mapped step)
+  State 0 (via reachable source):
+    concrete = true
+    abstract = true
+  State 1 (via ()):
+    concrete = false
+    abstract = false
+-/
+#guard_msgs in
+#check_refinement compiled swap refines (system [false] (fun _ => [true])) via id
 
 #eval do
   let check (c a : Executable Unit Bool Unit Unit ()) (project : Bool → Bool) : IO (CheckResult Bool Unit) := do return (← checkRefinement c a project).val
