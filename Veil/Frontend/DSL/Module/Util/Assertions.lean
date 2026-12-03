@@ -70,8 +70,8 @@ syntax (name := veil_exact_theory) "veil_exact_theory" : tactic
 syntax (name := veil_exact_state) "veil_exact_state" : tactic
 
 /-- Keep the default tactic syntax in Veil's imported IR. A tactic default
-compiled in the model's file would wait for the checked environment when Lean
-evaluates it, including earlier action workers in a parallel block. -/
+compiled in the model's file would wait for the checked environment, including
+unrelated pending declarations, when Lean evaluates it. -/
 def exactTheoryAutoTactic : Syntax := (Unhygienic.run `(tacticSeq| veil_exact_theory)).raw
 
 /-- State counterpart to `exactTheoryAutoTactic`. -/
