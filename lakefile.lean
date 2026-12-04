@@ -130,15 +130,21 @@ def fieldViewCacheCheckOptions : Array Lean.LeanOption :=
     #[⟨`weak.veil.action.debug.verifyFieldViewCache, true⟩]
   else #[]
 
+/-- Re-elaborate action bodies with the previous state-write lowering and compare them. -/
+def stateWriteScopeCheckOptions : Array Lean.LeanOption :=
+  if get_config? verifyStateWriteScope == some "true" then
+    #[⟨`weak.veil.action.debug.verifyStateWriteScope, true⟩]
+  else #[]
+
 @[test_driver]
 lean_lib VeilTest {
   globs := #[Glob.submodules `VeilTest]
-  leanOptions := #[⟨`weak.veil.smt.trust, false⟩] ++ fieldViewCacheCheckOptions
+  leanOptions := #[⟨`weak.veil.smt.trust, false⟩] ++ fieldViewCacheCheckOptions ++ stateWriteScopeCheckOptions
 }
 
 lean_lib Examples {
   globs := #[.submodules `Examples]
-  leanOptions := fieldViewCacheCheckOptions
+  leanOptions := fieldViewCacheCheckOptions ++ stateWriteScopeCheckOptions
 }
 
 /-- Compile C emitted by Veil's execution commands using this workspace's native dependencies. -/

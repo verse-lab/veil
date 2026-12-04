@@ -215,17 +215,19 @@ the entire remaining series. After checking the scope, elaborate the field
 identifier as usual. -/
 
 open Lean Elab Term in
-elab "read_current% " id:ident : term <= expected => do
+elab "read_current% " id:ident " expect_legacy " legacy:num : term <= expected => do
   let count : Nat := (← getLCtx).foldl (init := 0) fun n decl =>
     if decl.kind == .implDetail && decl.userName == id.getId then n + 1 else n
-  unless count == 1 do
-    throwErrorAt id "expected one open view of this field, found {count}"
+  let scopedWrite := Veil.Action.DoElab.veil.action.debug.scopeStateWrites.get (← getOptions)
+  let expectedCount := if scopedWrite then 1 else legacy.getNat
+  unless count == expectedCount do
+    throwErrorAt id "expected {expectedCount} open views of this field, found {count}"
   elabTerm id expected
 
 after_init {
   x := true
-  y := if read_current% x then 17 else 0
-  x := (read_current% y) == 17
+  y := if read_current% x expect_legacy 2 then 17 else 0
+  x := (read_current% y expect_legacy 3) == 17
 }
 
 /-! ## One `let` per opened field
