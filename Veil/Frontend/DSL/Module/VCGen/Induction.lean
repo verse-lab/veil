@@ -110,7 +110,7 @@ private structure InductionParams where
 the quotation context can differ when an interactive goal is rebuilt later. -/
 private structure InductionContext where
   assumptions : Term
-  invariants : Term
+  invariants : Option Term
   baseParams : Array Parameter
   theoremParams : Std.HashSet Name → CommandElabM InductionParams
 
@@ -121,7 +121,13 @@ private def prepareInductionContext (mod : Module) (actions : Array ProcedureSpe
     let args ← mod.declarationAllArgs name decl.declarationKind
     return (← `(term| (@$(mkIdent name) $args*)), decl.extraParams)
   let (assumptions, assExtras) ← preparePredicate assembledAssumptionsName
-  let (invariants, invExtras) ← preparePredicate assembledInvariantsName
+  -- An initializer has no invariant precondition and can be checked before invariants are assembled.
+  let (invariants, invExtras) ←
+    if actions.all (·.info == .initializer) then
+      pure (none, #[])
+    else
+      let (term, extras) ← preparePredicate assembledInvariantsName
+      pure (some term, extras)
   let mut extras : Std.HashMap Name (Array Parameter) := {}
   for (name, ps) in #[(assembledAssumptionsName, assExtras), (assembledInvariantsName, invExtras)] do
     if !ps.isEmpty then extras := extras.insert name ps
@@ -159,11 +165,15 @@ private def prepareInductionAction (mod : Module) (ctx : InductionContext)
   let ext := toExtName act.name
   let baseDeps := #[act.name, assembledAssumptionsName]
   let initializer := act.info == .initializer
+  let precondition ← if initializer then
+      `(term| (fun _ _ => $(mkIdent ``True)))
+    else
+      ctx.invariants.getDM (throwError "missing invariant precondition for {act.name}")
   return {
     name := act.name, binders
     wp := ← `(term| (@$(mkIdent ext) $modArgs* $actArgs*))
     tr := ← `(term| (@$(mkIdent (toTransitionName ext)) $modArgs* $actArgs*))
-    precondition := ← if initializer then `(term| (fun _ _ => $(mkIdent ``True))) else pure ctx.invariants
+    precondition
     baseDeps := if initializer then baseDeps else baseDeps.push assembledInvariantsName
   }
 
@@ -243,6 +253,8 @@ def Module.mkInvariantGoalVC (mod : Module) (actionId propertyId : Ident)
     These VCs check that actions don't throw exceptions assuming the invariants hold. -/
 def Module.generateDoesNotThrowVCs (mod : Module) : CommandElabM Unit := do
   let actsToCheck := mod.actsToCheck
+  if actsToCheck.isEmpty then
+    return ← Verifier.withVCManager fun _ => pure ()
   let wpTactic ← `(by veil_solve_wp_doesnotthrow)
   -- Prepare VC data outside the lock
   let ctx ← prepareInductionContext mod actsToCheck #[]
@@ -273,8 +285,10 @@ private def addInvariantDischargers (mgr : VCManager VCMetadata SmtResult) (id :
     These VCs check that each action preserves each invariant clause. -/
 def Module.generateInvariantVCs (mod : Module) : CommandElabM Unit := do
   let actsToCheck := mod.actsToCheck
-  -- Build the statements outside the manager lock.
   let clauses := mod.checkableInvariants
+  if actsToCheck.isEmpty || clauses.isEmpty then
+    return ← Verifier.withVCManager fun _ => pure ()
+  -- Build the statements outside the manager lock.
   let ctx ← prepareInductionContext mod actsToCheck clauses
   let posts ← clauses.mapM fun clause => return (clause.name, ← prepareInvariantClause mod clause)
   let vcData ← actsToCheck.foldlM (init := #[]) fun acc act => do
