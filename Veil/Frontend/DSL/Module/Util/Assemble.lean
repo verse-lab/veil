@@ -181,6 +181,22 @@ private def Module.assembleLabelCasesLemma [Monad m] [MonadQuotation m] [MonadEx
       `(term| (∃ $br, $P ($constructor $(← explicitBindersToTerms br)*))))
   let label := mkIdent `label
   let h := mkIdent `h
+  let disjunction ← repeatedOr exs
+  let casesOn := mkIdent (labelTypeName ++ `casesOn)
+  let forwardBranches ← mod.actions.zipIdx.mapM fun (a, i) => do
+    let args := (Array.range a.params.size).map fun j =>
+      mkVeilImplementationDetailIdent (Name.mkSimple s!"arg{j}")
+    let mut proof : Term := ⟨h.raw⟩
+    for arg in args.reverse do
+      proof ← `(term| Exists.intro $arg $proof)
+    -- The final disjunct has no trailing Or.inl in repeatedOr.
+    if i + 1 < mod.actions.size then
+      proof ← `(term| Or.inl $proof)
+    for _ in [:i] do
+      proof ← `(term| Or.inr $proof)
+    `(term| fun $args:ident* $h => $proof)
+  let forwardProof ← `(term| fun hex => Exists.elim hex (fun l =>
+    $casesOn (motive := fun l => $P l → $disjunction) l $forwardBranches*))
   -- Eliminate the disjunction in constructor order and recover each label
   -- from its predicate proof. This keeps the generated proof independent of
   -- tactic search limits on wide action lists.
@@ -196,11 +212,7 @@ private def Module.assembleLabelCasesLemma [Monad m] [MonadQuotation m] [MonadEx
   let casesLemma ← `(command|set_option linter.unusedSectionVars false in
     theorem $labelCases ($P : $labelT -> Prop) :
       (∃ $label:ident : $labelT, $P $label) ↔
-      $(← repeatedOr exs) :=
-    by
-      constructor
-      { rintro ⟨$(mkIdent `l), $(mkIdent `r)⟩; rcases $(mkIdent `l):ident <;> (try solve | grind | aesop) }
-      { exact $reverseProof:term })
+      $disjunction := ⟨$forwardProof, $reverseProof⟩)
   let derivedDef : DerivedDefinition := { name := labelCasesName, kind := .stateLike, params := #[], extraParams := #[], derivedFrom := {labelTypeName}, stx := casesLemma }
   let mod ← mod.registerDerivedDefinition derivedDef
   return (casesLemma, mod)

@@ -14,7 +14,7 @@ relation r (n : node) : Bool
 
 after_init { r N := false }
 
-action a0 (n : node) { r n := true }
+action a0 { r N := false }
 action a1 (n : node) { r n := true }
 action a2 (n : node) { r n := true }
 action a3 (n : node) { r n := true }
@@ -77,11 +77,16 @@ action a59 (n : node) { r n := true }
 action a60 (n : node) { r n := true }
 action a61 (n : node) { r n := true }
 action a62 (n : node) { r n := true }
-action a63 (n : node) { r n := true }
+action a63 (x : node) (y : node) { r x := false; r y := true }
 
 invariant [trivial] True
 
 #guard_msgs in
 #gen_spec
+
+-- Both directions construct witnesses and select disjuncts constructively.
+/-- info: 'WideActionLabels.Label.cases' does not depend on any axioms -/
+#guard_msgs in
+#print axioms Label.cases
 
 end WideActionLabels
