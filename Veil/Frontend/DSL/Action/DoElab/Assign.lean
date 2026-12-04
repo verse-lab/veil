@@ -435,9 +435,14 @@ private def elabLocalAssignment (ctx : Context) (target : Target) (rhs : Term)
   checkRepeatedCapitals target caps
   elabAnalyzedLocalAssignment target caps rhs ref dec
 
+register_option veil.action.debug.scopeStateWrites : Bool := {
+  defValue := true
+  descr := "Close a plain state write's opening before elaborating the next statement. Disable to use the previous lowering."
+}
+
 private def elabPureAssignment (ctx : Context) (target : Target)
     (type? : Option Term) (rhs : Term)
-    (stx : DoElem) (dec : DoElemCont) : DoElabM Expr := do
+    (stx : DoElem) (dec : DoElemCont) (scopedWrite : Bool) : DoElabM Expr := do
   let rhs ← match type? with
     | none => pure rhs
     | some typeStx =>
@@ -448,15 +453,20 @@ private def elabPureAssignment (ctx : Context) (target : Target)
       value as `(v : τ)`. -/
       `(($rhs : $typeStx))
   match ← resolveAssignmentTarget ctx target with
-  | .local => openStateAround ctx.mod <| elabLocalAssignment ctx target rhs stx dec
+  | .local =>
+    let work := elabLocalAssignment ctx target rhs stx dec
+    if scopedWrite then openStateAround ctx.mod work else work
   | .state component =>
+    let elaborateWrite (next : DoElemCont) := do
+      checkStateTargetTypeAscription component target type?
+      elabStateAssignment ctx component target rhs stx next
+    unless scopedWrite do return ← elaborateWrite dec
     /- A state write introduces no user locals. Close its field views and
     generated `get` around this write before elaborating the next statement.
     Otherwise every opening abstracts all later statements as well. -/
     let dec ← dec.ensureUnitAt stx
     let write ← openStateAround ctx.mod do
-      checkStateTargetTypeAscription component target type?
-      elabStateAssignment ctx component target rhs stx (← DoElemCont.mkPure dec.resultType)
+      elaborateWrite (← DoElemCont.mkPure dec.resultType)
     dec.mkBindUnlessPure write
 
 /-! ## Assignment statement handlers -/
@@ -468,7 +478,10 @@ def elabStateReassign : DoElab := fun stx dec => do
     | -- Pattern-shaped targets are Lean's business, but their right-hand
       -- sides still read state: keep this statement's fresh opening.
       openStateAround ctx.mod <| Lean.Elab.Do.elabDoReassign stx dec
-  elabPureAssignment ctx target type? rhs stx dec
+  if veil.action.debug.scopeStateWrites.get (← getOptions) then
+    elabPureAssignment ctx target type? rhs stx dec true
+  else
+    openStateAround ctx.mod <| elabPureAssignment ctx target type? rhs stx dec false
 
 /-- Bind the result of the arrow's right-hand side `rhs` to a fresh local and
 hand it to `k`. A plain-expression `rhs` is elaborated under the statement's
