@@ -253,8 +253,8 @@ inductive WideMixed (node : Type u) where
   | b22 (n : node) (b : Bool)
   | b23
 
--- The mixed-arity Label derives both instances from the same right-nested sum.
--- On the old dispatcher the first derivation exhausts this heartbeat budget.
+-- Measure the derivation that builds the proxy. The previous implementation
+-- exhausts this budget on 24 constructors, and the direct recursors fit below it.
 set_option maxHeartbeats 5500 in
 deriving instance Enumeration for WideMixed
 deriving instance FinEncodableInjOnly for WideMixed
