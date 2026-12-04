@@ -3,7 +3,8 @@ module
 public import Veil
 
 /-! Generating and narrowing `Next.tr_abstract` with a list long enough for
-Lean to elaborate it in `let`-bound chunks. -/
+Lean to elaborate its index list in `let`-bound chunks. The first three
+branches have zero, two, and one parameter respectively. -/
 
 veil module LongActionList
 
@@ -12,8 +13,8 @@ individual flag : Bool
 after_init { flag := false }
 
 action a1 { flag := !flag }
-action a2 { flag := !flag }
-action a3 { flag := !flag }
+action a2 (b : Bool) (n : Fin 2) { flag := b && n == 0 }
+transition a3 (b : Bool) { flag' = b }
 action a4 { flag := !flag }
 action a5 { flag := !flag }
 action a6 { flag := !flag }
@@ -52,10 +53,10 @@ invariant flag ∨ ¬ flag
 #guard_msgs in
 #gen_spec
 
--- With no excluded actions, narrowing must pass all 35 indices to `Next.tr_abstract`.
+-- Narrow all 35 branches, preserving the witnesses of the action and native transition.
 example (th : ρ) (s₀ s₁ : σ) (h : (veil_term% NextStep) s₀ s₁) : True := by
   __liveness_narrow_action
-  guard_hyp h :~ _ ∨ _
+  guard_hyp h :~ _ ∨ (∃ (_ : Bool) (_ : Fin 2), _) ∨ (∃ _ : Bool, _) ∨ _
   trivial
 
 end LongActionList
