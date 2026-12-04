@@ -84,6 +84,9 @@ invariant [trivial] True
 #guard_msgs in
 #gen_spec
 
+-- Action tags preserve the declaration order even when constructors have different arities.
+example : (Veil.Enumeration.allValues (α := ActionTag_IndT)).take 2 = [.a0, .a1] := rfl
+
 -- Both directions construct witnesses and select disjuncts constructively.
 /-- info: 'WideActionLabels.Label.cases' does not depend on any axioms -/
 #guard_msgs in
