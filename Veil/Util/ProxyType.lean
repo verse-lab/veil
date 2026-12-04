@@ -271,7 +271,9 @@ private def ensureProxyEquivCore (config : ProxyEquivConfig) (indVal : Inductive
       let equiv ← if standardSum then do
         let arms ← cdata.mapM fun (_, _, ppatt, cpatt) => `(term| (fun | $ppatt => $cpatt))
         if let some last := arms.back? then
-          toFun ← arms.pop.foldrM (init := last) fun arm rest => `(term| Sum.elim $arm $rest)
+          -- The recursor reduces even at reducible transparency after unfolding the proxy.
+          toFun ← arms.pop.foldrM (init := last) fun arm rest =>
+            `(term| fun x => Sum.casesOn (motive := fun _ => _) x $arm $rest)
         mkSumEquiv indVal params ctype (mkAppN (mkConst indVal.name levels) params) equivType toFun invFun
       else do
         let equivBody ← `(term| { toFun := $toFun,

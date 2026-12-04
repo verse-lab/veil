@@ -89,4 +89,37 @@ deriving DecidableEq, Enumeration
   [⟨.first, false⟩, ⟨.first, true⟩, ⟨.second, false⟩,
    ⟨.second, true⟩, ⟨.first, false⟩, ⟨.first, true⟩]
 
+-- Mixed constructors use the proxy path, with constructor order followed by
+-- the payload's own order and duplicates.
+inductive Mixed where
+  | before
+  | repeatValue (value : Repeated)
+  | flag (value : Bool)
+  | after
+deriving DecidableEq, Enumeration
+
+#guard Enumeration.allValues (α := Mixed) ==
+  [.before, .repeatValue .first, .repeatValue .second, .repeatValue .first,
+   .flag true, .flag false, .after]
+
+inductive Void (_α : Type) where
+
+example : Equiv Empty (Void Nat) := veil_proxy_equiv% (Void Nat)
+
+-- A proof field is represented by PLift. The proxy still reduces at each
+-- constructor injection of the public right-nested sum.
+public inductive WithProof (p : Prop) where
+  | start
+  | witness (proof : p)
+  | stop
+
+example {p : Prop} (h : p) :
+    (veil_proxy_equiv% (WithProof p)).toFun (.inl ()) = .start ∧
+    (veil_proxy_equiv% (WithProof p)).toFun (.inr (.inl ⟨h⟩)) = .witness h ∧
+    (veil_proxy_equiv% (WithProof p)).toFun (.inr (.inr ())) = .stop := by
+  -- Open the generated definition before restricting transparency.
+  refine ⟨?_, ?_, ?_⟩ <;>
+    unfold Veil.Generated.ProxyType.VeilTest.Deriving.Enumeration.WithProof.equiv <;>
+    with_reducible rfl
+
 end VeilTest.Deriving.Enumeration
