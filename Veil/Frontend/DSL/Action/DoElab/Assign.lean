@@ -448,16 +448,10 @@ private def elabPureAssignment (ctx : Context) (target : Target)
       value as `(v : τ)`. -/
       `(($rhs : $typeStx))
   match ← resolveAssignmentTarget ctx target with
-  | .local => openStateAround ctx.mod <| elabLocalAssignment ctx target rhs stx dec
+  | .local => elabLocalAssignment ctx target rhs stx dec
   | .state component =>
-    /- A state write introduces no user locals. Close its field views and
-    generated `get` around this write before elaborating the next statement.
-    Otherwise every opening abstracts all later statements as well. -/
-    let dec ← dec.ensureUnitAt stx
-    let write ← openStateAround ctx.mod do
-      checkStateTargetTypeAscription component target type?
-      elabStateAssignment ctx component target rhs stx (← DoElemCont.mkPure dec.resultType)
-    dec.mkBindUnlessPure write
+    checkStateTargetTypeAscription component target type?
+    elabStateAssignment ctx component target rhs stx dec
 
 /-! ## Assignment statement handlers -/
 
@@ -468,7 +462,7 @@ def elabStateReassign : DoElab := fun stx dec => do
     | -- Pattern-shaped targets are Lean's business, but their right-hand
       -- sides still read state: keep this statement's fresh opening.
       openStateAround ctx.mod <| Lean.Elab.Do.elabDoReassign stx dec
-  elabPureAssignment ctx target type? rhs stx dec
+  openStateAround ctx.mod <| elabPureAssignment ctx target type? rhs stx dec
 
 /-- Bind the result of the arrow's right-hand side `rhs` to a fresh local and
 hand it to `k`. A plain-expression `rhs` is elaborated under the statement's
