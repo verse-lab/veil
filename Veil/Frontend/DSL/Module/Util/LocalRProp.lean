@@ -372,6 +372,30 @@ private def Module.proveLocalityForStatePredicateCore (mod : Module) (nm : Name)
   trace[veil.debug] "LocalRProp instance for {nm}: {inst}"
   return inst
 
+private structure LocalAbstractStateConversion where
+  signature : Expr
+  body : Expr
+
+private initialize localAbstractStateConversions : EnvExtension (NameMap LocalAbstractStateConversion) ←
+  registerEnvExtension (pure {})
+
+/-- Reuse elaboration of the fieldwise conversion for predicates in the same
+file. Abstract over the module binders before caching so each predicate can
+instantiate the conversion with its own locals. -/
+private def Module.getLocalAbstractStateConversion (mod : Module) (params : Array Expr)
+    (sort : Term) (stateType abstractStateType : Expr) : TermElabM Expr := do
+  let signature ← mkForallFVars params (← mkArrow stateType abstractStateType)
+  if let some cached := (localAbstractStateConversions.getState (← getEnv)).find? mod.name then
+    if cached.signature == signature then
+      -- Preserve the fieldwise term in the statement visible to callers.
+      return cached.body.beta params
+  let conversion ← mod.toAbstractStateFun sort stateType abstractStateType
+  let body ← mkLambdaFVars params conversion
+  unless signature.hasFVar || signature.hasMVar || body.hasFVar || body.hasMVar do
+    modifyEnv fun env => localAbstractStateConversions.modifyState env fun cache =>
+      cache.insert mod.name { signature, body }
+  return conversion
+
 private def Module.defineLocalAbstractEqForStatePredicate (mod : Module) (nm : Name) : TermElabM Unit := do
   let nmFull ← resolveGlobalConstNoOverloadCore nm
   let layout ← mod.statePredicateLayout nm
@@ -399,7 +423,8 @@ private def Module.defineLocalAbstractEqForStatePredicate (mod : Module) (nm : N
     let theoryType ← inferType readFromArg >>= instantiateMVars
     let stateType ← inferType getFromArg >>= instantiateMVars
     let (abstractStateSortTerm, abstractStateSortExpr, abstractStateTypeExpr) ← mod.getAbstractStateRelated stateType
-    let funExpr ← mod.toAbstractStateFun abstractStateSortTerm stateType abstractStateTypeExpr
+    let funExpr ← mod.getLocalAbstractStateConversion (xs.take mod.parameters.size)
+      abstractStateSortTerm stateType abstractStateTypeExpr
     let targetState ← Core.betaReduce <| mkApp funExpr getFromArg
     let (stateTypeTarget, stateSortTarget?) := (abstractStateTypeExpr, some abstractStateSortExpr)
     -- Translate arguments from the generic declaration into the target
