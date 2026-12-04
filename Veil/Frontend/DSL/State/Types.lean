@@ -1013,7 +1013,7 @@ def evalKernelRfl : Tactic := fun _ => do
     (type : Term) : TermElabM Expr := do
   let (targetType, indVal) ← ProxyType.elabProxyEquiv type none
   let proxyConfig := ProxyType.ProxyEquivConfig.default indVal
-  ProxyType.ensureProxyEquiv proxyConfig indVal
+  ProxyType.ensureDefaultProxyEquiv indVal
   let some (_, levels) := targetType.getAppFn.const? | throwUnsupportedSyntax
   let params := targetType.getAppArgs
   let equiv ← exprToSyntax (← mkAppM ``Equiv.symm

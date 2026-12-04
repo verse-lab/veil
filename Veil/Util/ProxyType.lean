@@ -151,12 +151,56 @@ def ProxyEquivConfig.default (indVal : InductiveVal) : ProxyEquivConfig where
   mkCtorProxyType := defaultMkCtorProxyType
   mkProxyType := defaultMkProxyType
 
+/-- Build the inverse laws for the standard sum proxy by eliminating the value once.
+Every leaf is reflexive after the two conversions reduce. Supplying the motives to the
+recursors directly avoids repeatedly reducing those conversions during tactic elaboration. -/
+private def mkSumEquiv (indVal : InductiveVal) (params : Array Expr) (proxy target equivType : Expr)
+    (toFun invFun : Term) : TermElabM Expr := do
+  let f ← Term.elabTerm toFun (← mkArrow proxy target)
+  let g ← Term.elabTerm invFun (← mkArrow target proxy)
+  Term.synthesizeSyntheticMVarsNoPostponing
+  withLetDecl `toFun (← mkArrow proxy target) (← instantiateMVars f) fun f => do
+    withLetDecl `invFun (← mkArrow target proxy) (← instantiateMVars g) fun g => do
+      let left ← sumCases f g proxy indVal.numCtors id
+      let levels := indVal.levelParams.map Level.param
+      let casesOn := mkCasesOnName indVal.name
+      let caseLevels := if (← getConstInfo casesOn).levelParams.length == levels.length then
+        levels else .zero :: levels
+      let mut branches := #[]
+      for ctor in indVal.ctors do
+        let c := mkAppN (mkConst ctor levels) params
+        let branch ← forallBoundedTelescope (← inferType c) (← getConstInfoCtor ctor).numFields fun xs _ => do
+          mkLambdaFVars xs (← mkEqRefl (mkAppN c xs))
+        branches := branches.push branch
+      let right ← withLocalDeclD `x target fun x => do
+        let motive ← mkLambdaFVars #[x] (← mkEq (mkApp f (mkApp g x)) x)
+        let cases := mkAppN (mkConst casesOn caseLevels) (params ++ #[motive, x] ++ branches)
+        mkLambdaFVars #[x] cases
+      let result := mkAppN (mkConst ``Equiv.mk equivType.getAppFn.constLevels!) #[proxy, target, f, g, left, right]
+      mkLetFVars #[f, g] result
+where
+  sumCases (f g ty : Expr) (n : Nat) (inject : Expr → Expr) : TermElabM Expr := do
+    let motive ← withLocalDeclD `x ty fun x => do
+      mkLambdaFVars #[x] (← mkEq (mkApp g (mkApp f (inject x))) (inject x))
+    match n with
+    | 0 => return mkApp (mkConst ``Empty.rec [.zero]) motive
+    | 1 => withLocalDeclD `x ty fun x => do mkLambdaFVars #[x] (← mkEqRefl (inject x))
+    | n + 2 =>
+      let #[a, b] := ty.getAppArgs | throwError "expected a Sum in the standard proxy"
+      let us := ty.getAppFn.constLevels!
+      let inl := mkApp2 (mkConst ``Sum.inl us) a b
+      let inr := mkApp2 (mkConst ``Sum.inr us) a b
+      let left ← withLocalDeclD `x a fun x => do mkLambdaFVars #[x] (← mkEqRefl (inject (mkApp inl x)))
+      let right ← sumCases f g b (n + 1) (fun x => inject (mkApp inr x))
+      return mkAppN (mkConst ``Sum.rec (.zero :: us)) #[a, b, motive, left, right]
+
 /--
 Generates a proxy type for the inductive type and an equivalence from the proxy type to the type.
 
 If the declarations already exist, there is a check that they are correct.
 -/
-def ensureProxyEquiv (config : ProxyEquivConfig) (indVal : InductiveVal) : TermElabM Unit := do
+private def ensureProxyEquivCore (config : ProxyEquivConfig) (indVal : InductiveVal)
+    (standardSum : Bool) : TermElabM Unit := do
   if indVal.isRec then
     throwError
       "proxy equivalence: recursive inductive types are not supported (and are usually infinite)"
@@ -224,11 +268,17 @@ def ensureProxyEquiv (config : ProxyEquivConfig) (indVal : InductiveVal) : TermE
         -- Empty matches don't elaborate, so use `nomatch` here.
         toFun ← `(term| fun x => nomatch x)
         invFun ← `(term| fun x => nomatch x)
-      let equivBody ← `(term| { toFun := $toFun,
-                                invFun := $invFun,
-                                right_inv := by intro x; cases x <;> rfl
-                                left_inv := by intro x; $pf:tactic })
-      let equiv ← Term.elabTerm equivBody equivType
+      let equiv ← if standardSum then do
+        let arms ← cdata.mapM fun (_, _, ppatt, cpatt) => `(term| (fun | $ppatt => $cpatt))
+        if let some last := arms.back? then
+          toFun ← arms.pop.foldrM (init := last) fun arm rest => `(term| Sum.elim $arm $rest)
+        mkSumEquiv indVal params ctype (mkAppN (mkConst indVal.name levels) params) equivType toFun invFun
+      else do
+        let equivBody ← `(term| { toFun := $toFun,
+                                  invFun := $invFun,
+                                  right_inv := by intro x; cases x <;> rfl
+                                  left_inv := by intro x; $pf:tactic })
+        Term.elabTerm equivBody equivType
       Term.synthesizeSyntheticMVarsNoPostponing
       trace[veil.proxyType] "elaborated equivalence{indentExpr equiv}"
       let equiv' ← mkLambdaFVars params (← instantiateMVars equiv)
@@ -247,6 +297,14 @@ def ensureProxyEquiv (config : ProxyEquivConfig) (indVal : InductiveVal) : TermE
         intended use is to define typeclass instances uses pre-existing instances on these. \
         (Generated by the `veil_proxy_equiv%` elaborator.)"
       trace[veil.proxyType] "defined {config.proxyEquivName}"
+
+/-- Construct a proxy equivalence using the configured patterns and inverse proof. -/
+def ensureProxyEquiv (config : ProxyEquivConfig) (indVal : InductiveVal) : TermElabM Unit :=
+  ensureProxyEquivCore config indVal false
+
+/-- Construct the standard equivalence, dispatching through the known right-nested sum. -/
+def ensureDefaultProxyEquiv (indVal : InductiveVal) : TermElabM Unit :=
+  ensureProxyEquivCore (.default indVal) indVal true
 
 /-- Helper function for `veil_proxy_equiv% type : expectedType` elaborators.
 
@@ -300,7 +358,7 @@ def elab_veil_proxy_equiv : Elab.Term.TermElab := fun stx expectedType? =>
   | `(veil_proxy_equiv% $t) => do
     let (type, indVal) ← elabProxyEquiv t expectedType?
     let config : ProxyEquivConfig := ProxyEquivConfig.default indVal
-    ensureProxyEquiv config indVal
+    ensureDefaultProxyEquiv indVal
     mkAppOptM config.proxyEquivName (type.getAppArgs.map some)
   | _ => throwUnsupportedSyntax
 

@@ -252,7 +252,15 @@ inductive WideMixed (node : Type u) where
   | b21 (m n : node)
   | b22 (n : node) (b : Bool)
   | b23
-deriving FinEncodableInjOnly
+
+-- The mixed-arity Label derives both instances from the same right-nested sum.
+-- On the old dispatcher the first derivation exhausts this heartbeat budget.
+set_option maxHeartbeats 5500 in
+deriving instance Enumeration for WideMixed
+deriving instance FinEncodableInjOnly for WideMixed
+
+#guard (Enumeration.allValues (α := WideMixed (Fin 2))).length ==
+  FinEncodableInjOnly.card (κ := WideMixed (Fin 2))
 
 example (x : WideMixed (Fin 2)) :
     FinEncodableInjOnly.encode x =
