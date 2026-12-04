@@ -99,125 +99,117 @@ def VCDischarger.fromTerm (term : Term) (actName : Name) (vcStatement : VCStatem
 
 /-! ## VC Statement Building -/
 
-private def DeclarationKind.assumesInvariantsForInductionVC : DeclarationKind → Bool
-  | .procedure .initializer => false
-  | _ => true
+private abbrev VCBinders := TSyntaxArray ``Lean.Parser.Term.bracketedBinder
 
-private def mkInductionPrecondition [Monad m] [MonadQuotation m] [MonadExceptOf Exception m] [AddErrorMessageContext m]
-    (mod : Module) (dependsOn : Std.HashSet Name) (assumesInvariants : Bool) : m Term := do
-  if assumesInvariants then
-    let (_, invArgs) ← mod.declarationAllBindersArgs assembledInvariantsName
-      (.derivedDefinition .invariantLike dependsOn)
-    `(term| (@$assembledInvariants $invArgs*))
-  else
-    `(term| (fun _ _ => $(mkIdent ``True)))
+private structure InductionParams where
+  dependsOn : Std.HashSet Name
+  extra : Array Parameter
+  binders : VCBinders
 
-private def mkVCForSpecTheorem [Monad m] [MonadMacroAdapter m] [MonadExceptOf Exception m] [AddErrorMessageContext m] [MonadEnv m]
-    [MonadRecDepth m] [MonadResolveName m] [MonadTrace m] [MonadOptions m]
-    [AddMessageContext m] [MonadLiftT IO m]
-    (mod : Module) (actName : Name) (propertyName : Name) (actKind : DeclarationKind)
-    (specName : Name) (vcName : Name) (vcKind : InductionVCKind)
-    (style : VCStyle := .wp) (extraDeps : Std.HashSet Name := {})
-    (extraBinders : Array (TSyntax ``Lean.Parser.Term.bracketedBinder) := #[])
-    (extraTerms : Array Term := #[]) : m (VCData VCMetadata) := do
-  -- FIXME: make all the name-related/parameter functions work with `ext` names
-  let assumesInvariants := actKind.assumesInvariantsForInductionVC
-  let baseDeps :=
-    if assumesInvariants then
-      #[actName, assembledAssumptionsName, assembledInvariantsName]
-    else
-      #[actName, assembledAssumptionsName]
-  let dependsOn := extraDeps.insertMany baseDeps
-  let (thmBaseParams, thmExtraParams) ← mod.mkDerivedDefinitionsParamsMapFn (pure ·)
-    (.derivedDefinition .theoremLike dependsOn)
-  -- NOTE: the VCs are stated in terms of `act.ext` (for WP) or `act.ext.tr` (for TR)
-  let actionIdent := match style with
-    | .wp => toExtName actName
-    | .tr => toTransitionName (toExtName actName)
-  let ((_, allModArgs), (actBinders, actArgs)) ← mod.declarationSplitBindersArgs actName actKind
-  let (_, assArgs) ← mod.declarationAllBindersArgs assembledAssumptionsName
-    (.derivedDefinition .assumptionLike dependsOn)
-  let preTerm ← mkInductionPrecondition mod dependsOn assumesInvariants
+/-- Shared only within the command that generates these VCs. Both the declarations and
+the quotation context can differ when an interactive goal is rebuilt later. -/
+private structure InductionContext where
+  assumptions : Term
+  invariants : Term
+  baseParams : Array Parameter
+  theoremParams : Std.HashSet Name → CommandElabM InductionParams
+
+private def prepareInductionContext (mod : Module) (actions : Array ProcedureSpecification)
+    (clauses : Array StateAssertion) : CommandElabM InductionContext := do
+  let preparePredicate (name : Name) := do
+    let some decl := mod._derivedDefinitions[name]? | throwError "missing derived definition {name}"
+    let args ← mod.declarationAllArgs name decl.declarationKind
+    return (← `(term| (@$(mkIdent name) $args*)), decl.extraParams)
+  let (assumptions, assExtras) ← preparePredicate assembledAssumptionsName
+  let (invariants, invExtras) ← preparePredicate assembledInvariantsName
+  let mut extras : Std.HashMap Name (Array Parameter) := {}
+  for (name, ps) in #[(assembledAssumptionsName, assExtras), (assembledInvariantsName, invExtras)] do
+    if !ps.isEmpty then extras := extras.insert name ps
+  for act in actions do
+    if !act.extraParams.isEmpty then extras := extras.insert act.name act.extraParams
+  for clause in clauses do
+    if !clause.extraParams.isEmpty then extras := extras.insert clause.name clause.extraParams
+  let baseParams ← mod.declarationBaseParams (.derivedDefinition .theoremLike {})
+  let baseBinders ← baseParams.mapM (·.binder)
+  let cache ← IO.mkRef ({} : Std.HashMap (Array Name) (Array Parameter × VCBinders))
   return {
-    name := vcName,
-    params := ← (thmBaseParams ++ thmExtraParams).mapM (·.binder),
+    assumptions, invariants, baseParams
+    theoremParams := fun dependsOn => do
+      -- The derived-definition builder visits dependencies in this order and retains the
+      -- first parameter of each name. Only declarations contributing extras affect the result.
+      let key := dependsOn.toArray.filter extras.contains
+      if let some (extra, binders) := (← cache.get)[key]? then return { dependsOn, extra, binders }
+      let extra := Parameter.deduplicateByName (key.flatMap (extras[·]!))
+      let binders := baseBinders ++ (← extra.mapM (·.binder))
+      cache.modify (·.insert key (extra, binders))
+      return { dependsOn, extra, binders }
+  }
+
+private structure InductionAction where
+  name : Name
+  binders : VCBinders
+  wp : Term
+  tr : Term
+  precondition : Term
+  baseDeps : Array Name
+
+private def prepareInductionAction (mod : Module) (ctx : InductionContext)
+    (act : ProcedureSpecification) : CommandElabM InductionAction := do
+  let ((_, modArgs), (binders, actArgs)) ← mod.declarationSplitBindersArgs act.name act.declarationKind
+  let ext := toExtName act.name
+  let baseDeps := #[act.name, assembledAssumptionsName]
+  let initializer := act.info == .initializer
+  return {
+    name := act.name, binders
+    wp := ← `(term| (@$(mkIdent ext) $modArgs* $actArgs*))
+    tr := ← `(term| (@$(mkIdent (toTransitionName ext)) $modArgs* $actArgs*))
+    precondition := ← if initializer then `(term| (fun _ _ => $(mkIdent ``True))) else pure ctx.invariants
+    baseDeps := if initializer then baseDeps else baseDeps.push assembledInvariantsName
+  }
+
+private def mkVCForSpecTheorem (ctx : InductionContext) (act : InductionAction)
+    (params : InductionParams)
+    (propertyName specName vcName : Name) (vcKind : InductionVCKind)
+    (style : VCStyle := .wp) (extraBinders : VCBinders := #[])
+    (extraTerms : Array Term := #[]) : CommandElabM (VCData VCMetadata) := do
+  let actionTerm := match style with | .wp => act.wp | .tr => act.tr
+  return {
+    name := vcName
+    params := params.binders
     statement := ← expandTermMacro $ ← `(term|
-      forall? $actBinders* $extraBinders*,
-        $(mkIdent specName)
-          (@$(mkIdent actionIdent) $allModArgs* $actArgs*)
-          (@$assembledAssumptions $assArgs*)
-          $preTerm
-          $extraTerms:term*
-    ),
+      forall? $act.binders* $extraBinders*,
+        $(mkIdent specName) $actionTerm $ctx.assumptions $act.precondition $extraTerms:term*
+    )
     metadata := .induction {
-      kind := vcKind,
-      style := style,
-      «action» := actName,
-      property := propertyName,
-      baseParams := thmBaseParams,
-      extraParams := thmExtraParams,
-      stmtDerivedFrom := dependsOn
+      kind := vcKind, style, «action» := act.name, property := propertyName
+      baseParams := ctx.baseParams, extraParams := params.extra, stmtDerivedFrom := params.dependsOn
     }
   }
 
-private def mkDoesNotThrowVC [Monad m] [MonadMacroAdapter m] [MonadExceptOf Exception m] [AddErrorMessageContext m] [MonadEnv m]
-    [MonadRecDepth m] [MonadResolveName m] [MonadTrace m] [MonadOptions m]
-    [AddMessageContext m] [MonadLiftT IO m]
-    (mod : Module) (actName : Name) (actKind : DeclarationKind) (vcKind : InductionVCKind)
-    : m (VCData VCMetadata) := do
-  mkVCForSpecTheorem mod actName actKind (propertyName := `doesNotThrow)
-    ``VeilM.doesNotThrowAssuming_ex (Name.mkSimple s!"{actName}_doesNotThrow") vcKind
+private def mkDoesNotThrowVC (ctx : InductionContext) (act : InductionAction)
+    : CommandElabM (VCData VCMetadata) := do
+  let deps := ({} : Std.HashSet Name).insertMany act.baseDeps
+  mkVCForSpecTheorem ctx act (← ctx.theoremParams deps) `doesNotThrow
+    ``VeilM.doesNotThrowAssuming_ex (Name.mkSimple s!"{act.name}_doesNotThrow") .primary
     (extraBinders := #[← `(bracketedBinder| ($exception:ident : Int))])
     (extraTerms := #[← `(term| $exception:ident)])
 
-private def mkMeetsSpecificationIfSuccessfulClauseVC [Monad m] [MonadMacroAdapter m] [MonadExceptOf Exception m] [AddErrorMessageContext m] [MonadEnv m] [MonadRecDepth m] [MonadResolveName m]
-    [MonadTrace m] [MonadOptions m] [AddMessageContext m] [MonadLiftT IO m]
-    (mod : Module) (actName : Name) (actKind : DeclarationKind) (invariantClause : Name)
-    (vcKind : InductionVCKind) : m (VCData VCMetadata) := do
-  let extraDeps : Std.HashSet Name := {invariantClause}
-  let extraTerms := #[← `(term|
-    (@$(mkIdent invariantClause)
-      $(← mod.declarationAllArgs invariantClause (.stateAssertion .invariant))*) )]
-  mkVCForSpecTheorem mod actName (propertyName := invariantClause) actKind
-    ``VeilM.meetsSpecificationIfSuccessfulAssuming
-    (Name.mkSimple s!"{actName}_{invariantClause}") vcKind
-    (extraDeps := extraDeps)
-    (extraTerms := extraTerms)
+private def prepareInvariantClause (mod : Module) (clause : StateAssertion) : CommandElabM Term := do
+  let args ← mod.declarationAllArgs clause.name clause.declarationKind
+  `(term| (@$(mkIdent clause.name) $args*))
 
-private def mkPreservesInvariantsIfSuccessfulVC [Monad m] [MonadMacroAdapter m] [MonadExceptOf Exception m] [AddErrorMessageContext m]
-    [MonadEnv m] [MonadRecDepth m] [MonadResolveName m] [MonadTrace m]
-    [MonadOptions m] [AddMessageContext m] [MonadLiftT IO m]
-    (mod : Module) (actName : Name) (actKind : DeclarationKind) (vcKind : InductionVCKind)
-    : m (VCData VCMetadata) := do
-  mkVCForSpecTheorem mod actName actKind (propertyName := `preservesInvariants)
-    ``VeilM.preservesInvariantsIfSuccessfulAssuming
-    (Name.mkSimple s!"{actName}_preservesInvariants") vcKind
+private def InductionAction.clauseParams (act : InductionAction) (ctx : InductionContext)
+    (clause : Name) : CommandElabM InductionParams :=
+  ctx.theoremParams (({clause} : Std.HashSet Name).insertMany act.baseDeps)
 
-private def mkSucceedsAndInvariantsIfSuccessfulVC [Monad m] [MonadMacroAdapter m] [MonadExceptOf Exception m] [AddErrorMessageContext m]
-    [MonadEnv m] [MonadRecDepth m] [MonadResolveName m] [MonadTrace m]
-    [MonadOptions m] [AddMessageContext m] [MonadLiftT IO m]
-    (mod : Module) (actName : Name) (actKind : DeclarationKind) (vcKind : InductionVCKind)
-    : m (VCData VCMetadata) := do
-  mkVCForSpecTheorem mod actName actKind (propertyName := `succeedsAndPreservesInvariants)
-    ``VeilM.succeedsAndPreservesInvariantsAssuming
-    (Name.mkSimple s!"{actName}_succeedsAndPreservesInvariants") vcKind
-
-/-- Generate a TR-style (transition-based) VC for checking if an action preserves
-an invariant clause. For ordinary actions this is the fallback VC; for actions
-defined with `transition`, this is the primary VC. -/
-private def mkMeetsSpecificationIfSuccessfulClauseTrVC [Monad m] [MonadMacroAdapter m] [MonadExceptOf Exception m] [AddErrorMessageContext m] [MonadEnv m] [MonadRecDepth m] [MonadResolveName m]
-    [MonadTrace m] [MonadOptions m] [AddMessageContext m] [MonadLiftT IO m]
-    (mod : Module) (actName : Name) (actKind : DeclarationKind) (invariantClause : Name)
-    (vcKind : InductionVCKind) : m (VCData VCMetadata) := do
-  let extraDeps : Std.HashSet Name := {invariantClause}
-  let extraTerms := #[← `(term|
-    (@$(mkIdent invariantClause)
-      $(← mod.declarationAllArgs invariantClause (.stateAssertion .invariant))*) )]
-  mkVCForSpecTheorem mod actName (propertyName := invariantClause) actKind
-    ``Transition.meetsSpecificationIfSuccessfulAssuming
-    (Name.mkSimple s!"{actName}_{invariantClause}_tr") vcKind
-    (style := .tr) (extraDeps := extraDeps)
-    (extraTerms := extraTerms)
+private def mkInvariantClauseVC (ctx : InductionContext) (act : InductionAction) (params : InductionParams)
+    (clause : Name) (post : Term) (style : VCStyle) (vcKind : InductionVCKind)
+    : CommandElabM (VCData VCMetadata) := do
+  let (specName, suffix) := match style with
+    | .wp => (``VeilM.meetsSpecificationIfSuccessfulAssuming, "")
+    | .tr => (``Transition.meetsSpecificationIfSuccessfulAssuming, "_tr")
+  mkVCForSpecTheorem ctx act params clause specName
+    (Name.mkSimple s!"{act.name}_{clause}{suffix}") vcKind style (extraTerms := #[post])
 
 /-! ## Module VC Generation -/
 
@@ -238,12 +230,14 @@ def Module.mkInvariantGoalVC (mod : Module) (actionId propertyId : Ident)
   if propertyId.getId == `doesNotThrow then
     unless style == .wp do
       throwErrorAt propertyId "`doesNotThrow` only supports `using wp`"
-    return ← mkDoesNotThrowVC mod act.name act.declarationKind .primary
-  unless mod.checkableInvariants.any (·.name == propertyId.getId) do
-    throwErrorAt propertyId "unknown invariant `{propertyId.getId}`"
-  match style with
-  | .wp => mkMeetsSpecificationIfSuccessfulClauseVC mod act.name act.declarationKind propertyId.getId .primary
-  | .tr => mkMeetsSpecificationIfSuccessfulClauseTrVC mod act.name act.declarationKind propertyId.getId .primary
+    let ctx ← prepareInductionContext mod #[act] #[]
+    return ← mkDoesNotThrowVC ctx (← prepareInductionAction mod ctx act)
+  let some clause := mod.checkableInvariants.find? (·.name == propertyId.getId)
+    | throwErrorAt propertyId "unknown invariant `{propertyId.getId}`"
+  let ctx ← prepareInductionContext mod #[act] #[clause]
+  let prepared ← prepareInductionAction mod ctx act
+  mkInvariantClauseVC ctx prepared (← prepared.clauseParams ctx clause.name) clause.name
+    (← prepareInvariantClause mod clause) style .primary
 
 /-- Generate doesNotThrow VCs for all actions.
     These VCs check that actions don't throw exceptions assuming the invariants hold. -/
@@ -251,8 +245,9 @@ def Module.generateDoesNotThrowVCs (mod : Module) : CommandElabM Unit := do
   let actsToCheck := mod.actsToCheck
   let wpTactic ← `(by veil_solve_wp_doesnotthrow)
   -- Prepare VC data outside the lock
+  let ctx ← prepareInductionContext mod actsToCheck #[]
   let vcData ← actsToCheck.mapM fun act =>
-    return (act, ← mkDoesNotThrowVC mod act.name act.declarationKind InductionVCKind.primary)
+    return (act, ← mkDoesNotThrowVC ctx (← prepareInductionAction mod ctx act))
   -- Add all VCs atomically
   Verifier.withVCManager fun ref => do
     for (act, vc) in vcData do
@@ -279,16 +274,19 @@ private def addInvariantDischargers (mgr : VCManager VCMetadata SmtResult) (id :
 def Module.generateInvariantVCs (mod : Module) : CommandElabM Unit := do
   let actsToCheck := mod.actsToCheck
   -- Build the statements outside the manager lock.
+  let clauses := mod.checkableInvariants
+  let ctx ← prepareInductionContext mod actsToCheck clauses
+  let posts ← clauses.mapM fun clause => return (clause.name, ← prepareInvariantClause mod clause)
   let vcData ← actsToCheck.foldlM (init := #[]) fun acc act => do
     let frame ← FrameDischarger.forAction act.info
     let trPrimary := act.info.isTransition
     let mut result := acc
-    for invClause in mod.checkableInvariants do
-      let wpVC ← mkMeetsSpecificationIfSuccessfulClauseVC mod act.name
-        act.declarationKind invClause.name
+    let prepared ← prepareInductionAction mod ctx act
+    for (clause, post) in posts do
+      let params ← prepared.clauseParams ctx clause
+      let wpVC ← mkInvariantClauseVC ctx prepared params clause post .wp
         (if trPrimary then InductionVCKind.alternative else InductionVCKind.primary)
-      let trVC ← mkMeetsSpecificationIfSuccessfulClauseTrVC mod act.name
-        act.declarationKind invClause.name
+      let trVC ← mkInvariantClauseVC ctx prepared params clause post .tr
         (if trPrimary then InductionVCKind.primary else InductionVCKind.alternative)
       -- Relational actions try TR first; ordinary actions and initializers try WP first.
       let (primary, alternative) := if trPrimary then (trVC, wpVC) else (wpVC, trVC)
