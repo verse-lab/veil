@@ -36,23 +36,22 @@ def _root_.Lean.TSyntax.getPropertyName (stx : TSyntax `propertyName) : Name :=
   | `(propertyName| [$id]) => id.getId.eraseMacroScopes
   | _ => unreachable!
 
-def Module.mkAssertion [Monad m] (mod : Module) (kind : StateAssertionKind) (name : Option (TSyntax `propertyName)) (prop : Term) (stx : Syntax) : m StateAssertion := do
-  let name := nameForAssertion mod kind name
+def Module.mkAssertion [Monad m] [MonadEnv m] (mod : Module) (kind : StateAssertionKind) (name : Option (TSyntax `propertyName)) (prop : Term) (stx : Syntax) : m StateAssertion := do
+  let name ← match name with
+    | some n => pure n.getPropertyName
+    | none => fragmentDefaultName (defaultName mod kind)
   let defaultSets := Std.HashSet.emptyWithCapacity.insert mod.defaultAssertionSet
   return { kind := kind, name := name, extraParams := #[], term := prop, userSyntax := stx, inSets := defaultSets }
 where
-  nameForAssertion (mod : Module) (kind : StateAssertionKind) (name : Option (TSyntax `propertyName)) : Name :=
-    match name with
-    | some name => name.getPropertyName
-    | none =>
-      let sz := (mod.assertions.filter (·.kind == kind)).size
-      Name.mkSimple $ match kind with
-      | .safety => s!"safety_{sz}"
-      | .invariant => s!"inv_{sz}"
-      | .assumption => s!"assumption_{sz}"
-      | .trustedInvariant => s!"trusted_inv_{sz}"
-      | .termination => s!"termination_{sz}"
-      | .stateConstraint => s!"state_constraint_{sz}"
+  defaultName (mod : Module) (kind : StateAssertionKind) : Name :=
+    let sz := (mod.assertions.filter (·.kind == kind)).size
+    Name.mkSimple $ match kind with
+    | .safety => s!"safety_{sz}"
+    | .invariant => s!"inv_{sz}"
+    | .assumption => s!"assumption_{sz}"
+    | .trustedInvariant => s!"trusted_inv_{sz}"
+    | .termination => s!"termination_{sz}"
+    | .stateConstraint => s!"state_constraint_{sz}"
 
 def Module.registerAssertion [Monad m] [MonadError m] (mod : Module) (sc : StateAssertion) : m Module := do
   mod.throwIfAlreadyDeclared sc.name
@@ -61,6 +60,11 @@ def Module.registerAssertion [Monad m] [MonadError m] (mod : Module) (sc : State
     let currentAssertions := mod._assertionSets.getD set Std.HashSet.emptyWithCapacity
     mod := { mod with _assertionSets := mod._assertionSets.insert set (currentAssertions.insert sc.name) }
   return mod
+
+def Module.registerTemporalProperty [Monad m] [MonadError m] (mod : Module) (tp : TemporalProperty) : m Module := do
+  mod.throwIfAlreadyDeclared tp.name
+  return { mod with temporalProperties := mod.temporalProperties.push tp,
+                    _declarations := mod._declarations.insert tp.name .temporalProperty }
 
 /-! ## Tactic Infrastructure -/
 

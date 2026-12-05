@@ -77,21 +77,12 @@ def actionLabelNames (mod : Module) : List String :=
     | .str _ s => s
     | n => toString n
 
-/-- Where the actions and the properties of `mod` are in this file, by the names that model checking
-results give them. -/
+/-- Source locations are captured in the file declaring each action or property. -/
 def getDeclSources (mod : Module) : CommandElabM (Array DeclSource × Array DeclSource) := do
-  let actions ← mod.procedures.filterMapM fun p => match p.info with
-    -- Traces name the initial step `after_init`
-    | .initializer => source "after_init" p.userSyntax
-    | .action name _ => source name.toString p.userSyntax
-    | .procedure _ => pure none
-  let assertions ← mod.assertions.filterMapM fun a => source a.name.toString a.userSyntax
-  return (actions, assertions)
-where
-  source (name : String) (stx : Syntax) : CommandElabM (Option DeclSource) := do
-    let some pos := stx.getPos? | return none
-    let position := (← getFileMap).utf8PosToLspPos pos
-    return some { name, file := ← getFileName, line := position.line, character := position.character }
+  let actions := mod.procedures.filterMap fun p => match p.info with
+    | .procedure _ => none
+    | _ => p.source?
+  return (actions, mod.assertions.filterMap (·.source?))
 
 /-- The sources of the actions and the properties of a module, as the trace display of the infoview
 links to them (see `widget/src/traceDisplayInfoview.tsx`): with the URIs of their files, a relative
@@ -301,7 +292,12 @@ private def elaborateInterpretedComputation (instanceId : Nat) (callExpr : Term)
   trace[veil.desugar] "{resultExpr}"
   liftTermElabM <| Term.withoutErrToSorry do
     let expr ← elabTermForExecution resultExpr
-    ModelChecker.Compilation.evalJsonComputation expr
+    try
+      ModelChecker.Compilation.evalJsonComputation expr
+    catch ex =>
+      if ex.isInterrupt then throw ex
+      let some model ← (← getCurrentModule).runtimeOnlyImport? | throw ex
+      throwError "To interpret this model, add `meta import {model}` alongside its regular import in the checking file.\n{ex.toMessageData}"
 
 /-- Log model checking result. -/
 private def logModelCheckResult (kind : TraceDisplay.ResultKind) (stx : Syntax)
@@ -318,7 +314,8 @@ private def allocExecutionContext (mod : Module) (stx : Syntax)
     (resultKind : TraceDisplay.ResultKind) (initialProgress : ModelChecker.Concrete.ProgressDetails) :
     CommandElabM ExecutionContext := do
   let (instanceId, cancelToken) ← ModelChecker.Concrete.allocProgressInstance initialProgress
-  let assertionSources := extractAssertionSources (← globalEnv.get).assertions (← getFileMap)
+  let assertionSources := (← getAssertions).filterMap fun _ a =>
+    if a.source.moduleName == mod.name then some a.source else none
   let (actions, properties) ← getDeclSources mod
   let sources := infoviewSources actions properties (← IO.currentDir)
   return { stx, instanceId, cancelToken, assertionSources, parallelCfg, resultKind, sources }

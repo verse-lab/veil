@@ -7,8 +7,11 @@ public meta import Veil.Frontend.DSL.Module.Syntax
 public meta import Veil.Frontend.DSL.Infra.EnvExtensions
 public meta import Veil.Frontend.DSL.Module.Util
 public meta import Veil.Frontend.DSL.Module.Util.ExecutionWorkflow
+public meta import Veil.Frontend.DSL.Module.VCGen.Induction
+public meta import Veil.Core.Tools.Verifier.TheoremDischarger
 public meta import Veil.Util.StreamingInfo
 public meta import Veil.Frontend.DSL.Action.Elaborators
+public meta import Veil.Frontend.DSL.Module.Fragments
 public meta import Veil.Frontend.DSL.State.SubState
 public meta import Veil.Frontend.DSL.State.ConcreteRegistry
 public meta import Veil.Frontend.DSL.State.Instances
@@ -71,12 +74,14 @@ def elabModuleDeclaration : CommandElab := fun stx => do
     as a wall of unknown-identifier errors from `#gen_state`. `setExporting` is a no-op outside
     the module system, so files without a `module` header are unaffected. -/
     checkVeilIsPubliclyImported stx
-    let genv ← globalEnv.get
     let name := modName.getId
     let lenv ← localEnv.get
     if let some mod := lenv.currentModule then
       throwError s!"Module {mod.name} is already open, but you are now trying to open module {name}. Nested modules are not supported!"
+    let beforeOpen ← get
     elabVeilCommand $ ← `(namespace $modName)
+    let depth := (← getScopes).length
+    localEnv.modify fun env => { env with moduleScope? := some (modName, depth) }
     elabVeilCommand $ ← `(open Veil)
     elabVeilCommand $ ← `(open scoped Veil.Action.DoElab Veil.TermReduce)
     overrideLeanDefaults
@@ -84,13 +89,34 @@ def elabModuleDeclaration : CommandElab := fun stx => do
     -- defaults to its namespace, so `end` restores the surrounding Lean defaults.
     let exposeAttr ← `(Parser.Term.attrInstance| expose)
     modifyScope fun scope => { scope with isPublic := true, attrs := exposeAttr :: scope.attrs }
-    if genv.containsModule name then
-      logInfo m!"Module {name} has been previously defined. Importing it here."
-      let mod := genv.modules[name]!
-      localEnv.modifyModule (fun _ => mod)
-    else
-      let mod ← Module.freshWithName name
-      localEnv.modifyModule (fun _ => mod)
+    let imported? ← try
+      match ← getFinalizedSpec? name with
+      | some spec => do
+        unless (← ModuleFragments.count name) == spec.fragmentCount do
+          throwError "additional declarations for finalized module `{name}`; import their files before running #gen_spec in `{spec.definingModule}`"
+        pure (some spec.mod)
+      | none => ModuleFragments.restore? name
+    catch ex =>
+      -- A conflicting import must not leave the parser inside the model's namespace.
+      set beforeOpen
+      throw ex
+    let mod ← match imported? with
+      | some mod => do
+        let mut enums := mod.parameters.filterMap fun p =>
+          if p.kind == .sort .enumSort then some p.name else none
+        if mod.isSpecFinalized && !mod.actions.isEmpty then enums := enums.push actionTagTypeName
+        for enumName in enums do
+          let className := mkIdent <| `_root_ ++ (← getCurrNamespace) ++ Name.toEnumClass enumName
+          elabVeilCommand $ ← `(open $className:ident)
+        pure mod
+      | none => match (← globalEnv.get).modules[name]? with
+        | some mod => pure mod
+        | none => Module.freshWithName name
+    localEnv.modify fun e => { e with currentModule := some mod, openedFragment? := imported? }
+    if mod.isSpecFinalized && !(Verifier.vcManagerExt.getState (← getEnv)).contains name then
+      Verifier.runManager
+      mod.generateVCs
+      liftCoreM <| Verifier.restoreInvariantProofs mod.name
   | _ => throwUnsupportedSyntax
 
 @[command_elab Veil.typeDeclaration]

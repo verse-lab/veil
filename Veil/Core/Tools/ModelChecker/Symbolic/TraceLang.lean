@@ -284,7 +284,7 @@ private partial def runTraceRefreshStep (owner : VCManagerEnvironment) (getManag
   if (← owner.cancelTk.isSet) || mgr._managerId != managerId then
     throwError "verification interrupted: specification owner was canceled or reset"
   let result? ←
-    if mgr.isDoneFiltered vcFilter then
+    if mgr.isDoneFiltered (fun _ => vcFilter) then
       pure ((← mgr.toResults vcFilter).vcs.find? (vcFilter ·.metadata))
     else
       pure none
@@ -340,7 +340,11 @@ private def logTraceResults (stx : Syntax) (isExpectedSat : Bool) (vcName : Name
   | none => logViolation "Verification did not complete"
 
   if shouldHaveTrace isExpectedSat vcResult.status && traceJson?.isNone then
-    logViolation "Could not extract trace JSON"; logDischargerErrors vcResult.timing.dischargers
+    if let some model ← (← getCurrentModule).runtimeOnlyImport? then
+      logViolation m!"Could not display the trace. Add `meta import {model}` alongside its regular import in the checking file to evaluate the model's display instances."
+    else
+      logViolation "Could not extract trace JSON"
+    logDischargerErrors vcResult.timing.dischargers
 
 /-- Elaborate the trace command at the current ref. Its widget shows the result while the solver
 runs, through `withStreamingInfo`, so the elaborator that calls this is `@[incremental]`. -/
@@ -406,7 +410,7 @@ def elabTraceSpec (r : TSyntax `expected_smt_result) (name : Option (TSyntax `id
       if let some existingId := mgr.findVCByFilter vcFilter then
         return existingId
       -- Add VC and discharger atomically
-      let (mgr', vcId) := mgr.addVC ⟨vcStatement, metadata⟩ {} #[]
+      let (mgr', vcId) := mgr.addVC { vcStatement with metadata } {} #[]
       let mgr'' ← mgr'.mkAddDischarger vcId (TraceDischarger.fromAssertion numTransitions isExpectedSat)
       ref.set mgr''
       return vcId

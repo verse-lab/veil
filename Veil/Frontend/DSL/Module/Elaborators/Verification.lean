@@ -65,7 +65,7 @@ private def Module.prepareVerification (mod : Module) (stx : Syntax) : CommandEl
   Verifier.runManager
   mod.generateDoesNotThrowVCs
   -- Warn at the assertion site. Explicit invariant checks report failed VCs at the command.
-  Verifier.runFilteredAsync Verifier.isDoesNotThrow logDoesNotThrowWarnings
+  Verifier.runFilteredAsync Verifier.isDoesNotThrow logDoesNotThrowWarnings (publish := false)
   mod.generateInvariantVCs
   -- Invariant VCs are generated here; verifier commands decide when to start them.
   return mod
@@ -140,6 +140,27 @@ def Module.ensureSpecIsFinalized (mod : Module) (stx : Syntax) : CommandElabM Mo
       mod.prepareVerification stx
   return { mod with _specFinalizedAt := some stx }
 
+private def getVeilModuleScope : CommandElabM Elab.Command.Scope := do
+  let some (_, depth) := (← localEnv.get).moduleScope? | throwUnsupportedSyntax
+  let scopes ← getScopes
+  return scopes[scopes.length - depth]!
+
+/-- The declarations and VC manager survive `section` and `open … in`. Record
+the derived definitions they added so the enclosing scope can recover its
+module metadata without running preparation a second time. -/
+private initialize preparedDefinitions : EnvExtension (NameMap (Array DerivedDefinition)) ←
+  registerEnvExtension (pure {})
+
+private def Module.prepareDeferredVerification (mod : Module) (stx : Syntax) : CommandElabM Module := do
+  let ns ← getCurrNamespace
+  if let some defs := (preparedDefinitions.getState (← getEnv)).find? ns then
+    return ← defs.foldlM (init := mod) fun m d => m.registerDerivedDefinition d
+  mod.generateDeferredWPs
+  let prepared ← mod.prepareVerification stx
+  let defs := prepared._derivedDefinitions.valuesArray.filter fun d => !mod._derivedDefinitions.contains d.name
+  modifyEnv fun env => preparedDefinitions.modifyState env (·.insert ns defs)
+  return prepared
+
 /-- Called by the verification commands. If `#gen_spec` deferred VC generation
 (`veil.deferVCGeneration`), the first call generates the deferred verification
 definitions and does what `#gen_spec` skipped; otherwise this only checks that
@@ -149,14 +170,17 @@ def Module.ensureVerificationSpec (mod : Module) (stx : Syntax) : CommandElabM M
   mod.throwIfSpecNotFinalized
   let deferred := mod._vcGenerationDeferred
   unless deferred || mod.temporalProperties.any (·.verifyPending) do return mod
-  let mut mod := mod
-  if deferred then
-    mod.generateDeferredWPs
-    mod ← mod.prepareVerification stx
-    mod := { mod with _vcGenerationDeferred := false }
-  mod ← mod.generatePendingTemporalDefinitions .verify
-  localEnv.modifyModule (fun _ => mod)
-  return mod
+  let prepare : CommandElabM Module := do
+    let mod ← if deferred then do
+        let prepared ← mod.prepareDeferredVerification stx
+        pure { prepared with _vcGenerationDeferred := false }
+      else pure mod
+    let mod ← mod.generatePendingTemporalDefinitions .verify
+    localEnv.modifyModule (fun _ => mod)
+    return mod
+  let ns := (← getVeilModuleScope).currNamespace
+  if ns == (← getCurrNamespace) then prepare
+  else withScope (fun scope => { scope with currNamespace := ns }) prepare
 
 /-- The tactics of the proof `tacs`, to splice after generated tactics in a single
 sequence rather than nest `tacs` as `($tacs)`, a single tactic: once a tactic of a
@@ -269,18 +293,17 @@ private def captureInvariantResults (managerId : ManagerId) (filter : VCMetadata
     let mgr ← getManager
     if (← owner.cancelTk.isSet) || mgr._managerId != managerId then
       throwError "verification interrupted: specification owner was canceled or reset"
-    let done := mgr.isDoneFiltered filter
+    let done := mgr.isDoneFiltered (fun _ => filter)
     let results ← mgr.toResults filter (includeTheoremText := done)
     pure (results, if done then .done else .running)
 
 private def runFilteredInvariantCheck
     (stx : Syntax)
-    (mod : Module)
     (filter : VCMetadata → Bool)
     : CommandElabM Unit := do
   let managerId ← Verifier.runFilteredAsyncWithManagerId filter (logVerificationResults stx)
-  Verifier.displayStreamingResults stx (← captureInvariantResults managerId filter)
-    mod.specFinalizedAtStx
+  let owner ← Verifier.getVCManagerOwner
+  Verifier.displayStreamingResults stx (← captureInvariantResults managerId filter) owner.setupRef
 
 private def isInductionForAction (actionName : Name) : VCMetadata → Bool
   | .induction m => m.action == actionName
@@ -311,8 +334,8 @@ def elabCheckInvariants : CommandElab := fun stx => withStreamingInfo stx do
   withTraceNode `veil.perf.elaborator.checkInvariants (fun _ => return "#check_invariants") do
     -- Skip in compilation mode (no verification feedback needed)
     let mod ← getCurrentModule (errMsg := "You cannot #check_invariant outside of a Veil module!")
-    let mod ← mod.ensureVerificationSpec stx
-    runFilteredInvariantCheck stx mod VCMetadata.isInduction
+    discard <| mod.ensureVerificationSpec stx
+    runFilteredInvariantCheck stx VCMetadata.isInduction
 
 @[command_elab Veil.checkAction, incremental]
 def elabCheckAction : CommandElab := fun stx => do
@@ -325,42 +348,168 @@ def elabCheckAction : CommandElab := fun stx => do
     let actionName := stx[1].getId
     unless (getCheckableAction? mod actionName).isSome do
       throwUnknownCheckAction mod actionName
-    let mod ← mod.ensureVerificationSpec stx
-    runFilteredInvariantCheck stx mod (isInductionForAction actionName)
+    discard <| mod.ensureVerificationSpec stx
+    runFilteredInvariantCheck stx (isInductionForAction actionName)
 
 
-/-- Optional tools can queue checked results for `#gen_theorems`. Keeping these actions in the
-environment ties them to the document snapshot that started the work, including across edits. -/
-private initialize pendingTheoremGenerators : EnvExtension (NameMap (Array (CommandElabM Unit))) ←
+private structure TheoremGeneratorQueue where
+  pending : Std.Queue (CommandElabM Unit) := ∅
+  running : Bool := false
+  deriving Inhabited
+
+/-- Optional tools can queue checked results for publication. The Lean environment
+ties the queue to the document snapshot that started the work, including across edits. -/
+private initialize pendingTheoremGenerators : EnvExtension (NameMap TheoremGeneratorQueue) ←
   registerEnvExtension (pure {})
 
+/-- Register a callback for the next publication. Throw to retry a failed import. -/
 def registerTheoremGenerator (moduleName : Name) (generate : CommandElabM Unit) :
     CommandElabM Unit :=
-  modifyEnv fun env => pendingTheoremGenerators.modifyState env fun pending =>
-    pending.insert moduleName ((pending.find? moduleName).getD #[] |>.push generate)
+  modifyEnv fun env => pendingTheoremGenerators.modifyState env fun queues =>
+    let q := (queues.find? moduleName).getD {}
+    queues.insert moduleName { q with pending := q.pending.enqueue generate }
 
-/-- Elaborate `#gen_theorems`, completing verification before making successful
-VC proof witnesses available as theorem declarations to subsequent commands. -/
+/-- Commit one callback at a time. A nested publication leaves the FIFO to the
+outer drain, including callbacks registered by the running generator. -/
+private def drainTheoremGenerators (moduleName : Name) : CommandElabM Unit := do
+  while true do
+    liftCoreM Core.checkInterrupted
+    let env ← getEnv
+    let some q := (pendingTheoremGenerators.getState env).find? moduleName | return
+    if q.running then return
+    let some (generate, tail) := q.pending.dequeue? | return
+    modifyEnv fun env => pendingTheoremGenerators.modifyState env (·.insert moduleName ⟨tail, true⟩)
+    -- Restore this head on failure or interruption, including the environment
+    -- from before it registered children. Earlier successful heads stay committed.
+    discard <| MonadFinally.tryFinally' generate fun result =>
+      if result.isNone then setEnv env else pure ()
+    modifyEnv fun env => pendingTheoremGenerators.modifyState env fun queues =>
+      let q := (queues.find? moduleName).getD {}
+      if q.pending.isEmpty then queues.erase moduleName
+      else queues.insert moduleName { q with running := false }
+
+private def withVeilModuleScope (act : CommandElabM Unit) : CommandElabM Unit := do
+  let scope ← getVeilModuleScope
+  withScope (fun here => { here with currNamespace := scope.currNamespace, openDecls := scope.openDecls }) act
+
+private def reportPublicationError (act : CommandElabM Unit) : CommandElabM Unit := do
+  try act catch ex =>
+    if ex.isInterrupt then throw ex
+    logException ex
+
+/-- Preserve constant references in exported binder syntax even when the checking
+file defines a closer namespace with the same name. Local binder references
+remain ordinary identifiers. -/
+private def exportBinderTypeSyntax (ty : Expr) : MetaM Term := do
+  let (stx, infos) ← withOptions (fun _ => pp.all.set {} true) <|
+    PrettyPrinter.delabCore ty {} PrettyPrinter.Delaborator.delab
+  return ⟨stx.raw.rewriteBottomUp fun t => Id.run do
+    let some (.synthetic pos ..) := t.getInfo? | return t
+    let some (.ofTermInfo info) := infos.get? pos.byteIdx | return t
+    let .const name _ := info.expr | return t
+    let id := mkIdent (_root_.Lean.rootNamespace ++ name)
+    if t.isIdent then return id.raw
+    if t.isOfKind ``Parser.Term.explicitUniv then return t.setArg 0 id
+    return t⟩
+
+private def hasUserBinderType (p : Parameter) : Bool :=
+  p.kind matches .userParameter | .moduleTypeclass .userDefined | .definitionParameter _ .explicit
+
+private def exportBinderTypes (params : Array Parameter) (xs : Array Expr) : MetaM (Array Parameter) := do
+  params.mapIdxM fun i p => do
+    unless hasUserBinderType p do return p
+    let some x := xs[i]? | throwError "missing binder {p.name} while exporting its type"
+    return { p with «type» := ← exportBinderTypeSyntax (← Meta.inferType x) }
+
+def exportDeclarationBinders (decl : Name) (offset : Nat) (params : Array Parameter) :
+    MetaM (Array Parameter) := do
+  unless params.any hasUserBinderType do return params
+  let info ← getConstInfo decl
+  Meta.forallBoundedTelescope info.type (some (offset + params.size)) fun xs _ =>
+    exportBinderTypes params (xs.extract offset xs.size)
+
+/-- Resolve user binder types in their defining file, including for a state-only
+schema that has no initializer yet. Imported declarations already have exported types. -/
+private def Module.withExportedBinderTypes (mod : Module) : TermElabM Module := do
+  let base? := (← localEnv.get).openedFragment?
+  let parameters ← if base?.isSome || !mod.parameters.any hasUserBinderType then pure mod.parameters
+    else if let some proc := mod.procedures[0]? then
+      exportDeclarationBinders (mod.name ++ proc.name) 0 mod.parameters
+    else
+      Term.elabBinders (← mod.parameters.mapM Parameter.binder) (exportBinderTypes mod.parameters ·)
+  let procedures ← mod.procedures.mapM fun proc => do
+    if base?.any (·.isDeclared proc.name) then return proc
+    let params ← exportDeclarationBinders (mod.name ++ proc.name)
+      (parameters.size + proc.extraParams.size) proc.params
+    return { proc with params }
+  let mut derived := mod._derivedDefinitions
+  for (name, d) in mod._derivedDefinitions do
+    if base?.any (·.isDeclared name) || !d.params.any hasUserBinderType then continue
+    let decl := mod.name ++ name
+    -- Internal procedures have metadata for an external view but no such constant.
+    unless (← getEnv).contains decl do continue
+    let offset := (← mod.declarationBaseParams d.declarationKind).size + d.extraParams.size
+    let params ← exportDeclarationBinders decl offset d.params
+    derived := derived.insert name { d with params }
+  return { mod with parameters, procedures, _derivedDefinitions := derived }
+
+/-- Finish the defining file's deferred work before leaving the Veil module. -/
+private def prepareModuleClose (mod : Module) : CommandElabM Unit := do
+  if let some stx := mod.specFinalizedAtStx then
+    if (← getFinalizedSpec? mod.name).isSome then return
+    let prepared ← mod.ensureVerificationSpec stx
+    Verifier.awaitAssertionChecks
+    let exported ← liftTermElabM prepared.withExportedBinderTypes
+    saveFinalizedSpec exported (← ModuleFragments.count mod.name)
+  else
+    -- A partial module can have deferred action definitions without a spec.
+    mod.generateDeferredWPs
+    if mod.isStateDefined then
+      ModuleFragments.publish (← liftTermElabM mod.withExportedBinderTypes)
+
+private def publishRequestedChecks (mod : Module) : CommandElabM Unit := do
+  reportPublicationError (Verifier.publishRequestedTheorems mod.name)
+  -- Keep a failing close open for retry. A callback declining its own syntax
+  -- must not tell Lean to fall through to the builtin `end` elaborator.
+  try drainTheoremGenerators mod.name catch ex =>
+    if let .internal id .. := ex then
+      if id == unsupportedSyntaxExceptionId then
+        throwError "a theorem generator for `{mod.name}` encountered unsupported syntax"
+      if isAbortExceptionId id && !(← MonadLog.hasErrors) then
+        throwError "a theorem generator for `{mod.name}` aborted publication"
+    throw ex
+
 @[command_elab Veil.genTheorems]
-def elabGenTheorems : CommandElab := fun stx => do
-  withTraceNode `veil.perf.elaborator.genTheorems (fun _ => return "#gen_theorems") do
-    let mod ← getCurrentModule (errMsg := "You cannot #gen_theorems outside of a Veil module!")
-    let _ ← mod.ensureVerificationSpec stx
-    -- Include every VC kind, including the `doesNotThrow` checks started by
-    -- `#gen_spec`, and wait for their proof witnesses.
-    let _ ← Verifier.waitFilteredSync (fun _ => true)
-    -- Add declarations on the command elaboration thread, in dependency order
-    -- so each proof can refer to theorem constants for its upstream VCs.
-    Verifier.addProvenTheoremsInDependencyOrder (fun _ => true)
-    while true do
-      let pending := (pendingTheoremGenerators.getState (← getEnv)).find? mod.name |>.getD #[]
-      let some generate := pending[0]? | break
-      generate
-      -- A later failed import must not make us retry declarations already added successfully.
-      modifyEnv fun env => pendingTheoremGenerators.modifyState env fun generators =>
-        let current := (generators.find? mod.name).getD #[]
-        let remaining := current.extract 1 current.size
-        if remaining.isEmpty then generators.erase mod.name
-        else generators.insert mod.name remaining
+def elabGenTheorems : CommandElab := fun _ => do
+  let mod ← getCurrentModule
+  mod.throwIfSpecNotFinalized
+  withVeilModuleScope <| publishRequestedChecks mod
+
+/-- A named Lean `end` can close several scopes at once. Only publish if it closes
+the Veil module. Leave other closes and malformed names to Lean's elaborator. -/
+@[scoped command_elab Lean.Parser.Command.«end»]
+def elabVeilEnd : CommandElab := fun stx => do
+  let some (_, depth) := (← localEnv.get).moduleScope? | throwUnsupportedSyntax
+  let `(end $[$header? $[.%$_$_]?]?) := stx | throwUnsupportedSyntax
+  let scopes ← getScopes
+  let count := header?.map (·.getId.getNumParts) |>.getD 1
+  unless scopes.length - depth < count && count < scopes.length do throwUnsupportedSyntax
+  match header? with
+  | none => unless scopes.head!.header.isEmpty do throwUnsupportedSyntax
+  | some header =>
+    let candidates := scopes.take count
+    unless candidates.all (fun s => !s.header.isEmpty) &&
+        header.getId.components.reverse == candidates.map (Name.mkSimple ·.header) do
+      throwUnsupportedSyntax
+  let mod ← getCurrentModule
+  withVeilModuleScope do
+    reportPublicationError (prepareModuleClose mod)
+    publishRequestedChecks mod
+  elabEnd stx
+
+@[scoped command_elab Lean.Parser.Command.eoi, scoped command_elab Lean.Parser.Command.exit]
+def elabUnclosedVeilModule : CommandElab := fun _ => do
+  let some (opener, _) := (← localEnv.get).moduleScope? | throwUnsupportedSyntax
+  throwErrorAt opener "Unclosed Veil module `{opener.getId}`. Close it with `end {opener.getId}`."
 
 end Veil

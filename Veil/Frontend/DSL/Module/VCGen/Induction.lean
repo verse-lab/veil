@@ -7,6 +7,7 @@ public meta import Veil.Frontend.DSL.Infra.EnvExtensions
 public meta import Veil.Frontend.DSL.Infra.Metadata
 public meta import Veil.Util.Meta
 public meta import Veil.Core.Tools.Verifier.Server
+public import Veil.Frontend.DSL.Action.Semantics.Theorems
 public meta import Veil.Frontend.DSL.Tactic
 -- FIXME: it really doesn't make sense to import this here
 public meta import Veil.Core.UI.Verifier.Model
@@ -180,7 +181,7 @@ private def prepareInductionAction (mod : Module) (ctx : InductionContext)
 private def mkVCForSpecTheorem (ctx : InductionContext) (act : InductionAction)
     (params : InductionParams)
     (propertyName specName vcName : Name) (vcKind : InductionVCKind)
-    (style : VCStyle := .wp) (extraBinders : VCBinders := #[])
+    (style : VCStyle := .wp) (isAssertionCheck := false) (extraBinders : VCBinders := #[])
     (extraTerms : Array Term := #[]) : CommandElabM (VCData VCMetadata) := do
   let actionTerm := match style with | .wp => act.wp | .tr => act.tr
   return {
@@ -192,15 +193,63 @@ private def mkVCForSpecTheorem (ctx : InductionContext) (act : InductionAction)
     )
     metadata := .induction {
       kind := vcKind, style, «action» := act.name, property := propertyName
+      isAssertionCheck
       baseParams := ctx.baseParams, extraParams := params.extra, stmtDerivedFrom := params.dependsOn
     }
   }
 
-private def mkDoesNotThrowVC (ctx : InductionContext) (act : InductionAction)
+/-- Actions and initializers for which the verifier builds obligations. -/
+private def Module.actsToCheck (mod : Module) : Array ProcedureSpecification :=
+  mod.procedures.filter (fun s => match s.info with
+    | .action _ _ | .initializer => true
+    | .procedure _ => false)
+
+private inductive InductionGoal where
+  | assertionCheck (actName : Name)
+  | preservation (actName clause : Name) (style : VCStyle)
+  deriving BEq, Hashable
+
+private def InductionGoal.preferredName : InductionGoal → Name
+  | .assertionCheck act => Name.mkSimple s!"{act}_doesNotThrow"
+  | .preservation act clause .wp => Name.mkSimple s!"{act}_{clause}"
+  | .preservation act clause .tr => Name.mkSimple s!"{act}_{clause}_tr"
+
+private abbrev InductionTheoremNames := Std.HashMap InductionGoal Name
+
+/-- Keep the familiar theorem names wherever they are free in the finalized specification.
+Assertion checks take priority, followed by WP proofs and then their TR companions. Reserve
+every preferred name before assigning suffixes so a collision cannot displace an unrelated VC.
+Lean theorems supplied by the user can still occupy these names as exact proof witnesses. -/
+private def Module.inductionTheoremNames (mod : Module) : InductionTheoremNames := Id.run do
+  let actions := mod.actsToCheck.map (·.name)
+  let clauses := mod.checkableInvariants.map (·.name)
+  let mut goals := actions.map InductionGoal.assertionCheck
+  for style in [VCStyle.wp, .tr] do
+    for actName in actions do
+      for clause in clauses do
+        goals := goals.push (.preservation actName clause style)
+  let preferredNames := Std.HashSet.ofList (goals.toList.map InductionGoal.preferredName)
+  let mut used : Std.HashSet Name := {}
+  let mut names := {}
+  for goal in goals do
+    let preferred := goal.preferredName
+    let mut name := preferred
+    if mod.isDeclared name || used.contains name then
+      let mut i := 1
+      repeat
+        name := preferred.appendAfter s!"_{i}"
+        if !mod.isDeclared name && !preferredNames.contains name && !used.contains name then break
+        i := i + 1
+    used := used.insert name
+    names := names.insert goal name
+  return names
+
+private def mkDoesNotThrowVC (names : InductionTheoremNames) (ctx : InductionContext) (act : InductionAction)
     : CommandElabM (VCData VCMetadata) := do
   let deps := ({} : Std.HashSet Name).insertMany act.baseDeps
   mkVCForSpecTheorem ctx act (← ctx.theoremParams deps) `doesNotThrow
-    ``VeilM.doesNotThrowAssuming_ex (Name.mkSimple s!"{act.name}_doesNotThrow") .primary
+    ``VeilM.doesNotThrowAssuming_ex names[InductionGoal.assertionCheck act.name]! .primary
+    (isAssertionCheck := true)
     (extraBinders := #[← `(bracketedBinder| ($exception:ident : Int))])
     (extraTerms := #[← `(term| $exception:ident)])
 
@@ -212,22 +261,16 @@ private def InductionAction.clauseParams (act : InductionAction) (ctx : Inductio
     (clause : Name) : CommandElabM InductionParams :=
   ctx.theoremParams (({clause} : Std.HashSet Name).insertMany act.baseDeps)
 
-private def mkInvariantClauseVC (ctx : InductionContext) (act : InductionAction) (params : InductionParams)
+private def mkInvariantClauseVC (names : InductionTheoremNames) (ctx : InductionContext) (act : InductionAction) (params : InductionParams)
     (clause : Name) (post : Term) (style : VCStyle) (vcKind : InductionVCKind)
     : CommandElabM (VCData VCMetadata) := do
-  let (specName, suffix) := match style with
-    | .wp => (``VeilM.meetsSpecificationIfSuccessfulAssuming, "")
-    | .tr => (``Transition.meetsSpecificationIfSuccessfulAssuming, "_tr")
+  let specName := match style with
+    | .wp => ``VeilM.meetsSpecificationIfSuccessfulAssuming
+    | .tr => ``Transition.meetsSpecificationIfSuccessfulAssuming
   mkVCForSpecTheorem ctx act params clause specName
-    (Name.mkSimple s!"{act.name}_{clause}{suffix}") vcKind style (extraTerms := #[post])
+    names[InductionGoal.preservation act.name clause style]! vcKind style (extraTerms := #[post])
 
 /-! ## Module VC Generation -/
-
-/-- Get the list of actions/initializers that need VC generation. -/
-private def Module.actsToCheck (mod : Module) : Array ProcedureSpecification :=
-  mod.procedures.filter (fun s => match s.info with
-    | .action _ _ | .initializer => true
-    | .procedure _ => false)
 
 -- NOTE: This function could be the private helper of `elabProveVeilInvariantGoal`,
 -- but it's here to use the `private` definitions in this module.
@@ -237,16 +280,17 @@ def Module.mkInvariantGoalVC (mod : Module) (actionId propertyId : Ident)
     (style : VCStyle) : CommandElabM (VCData VCMetadata) := do
   let some act := mod.actsToCheck.find? (·.name == actionId.getId)
     | throwErrorAt actionId "unknown action or initializer `{actionId.getId}`"
+  let names := mod.inductionTheoremNames
   if propertyId.getId == `doesNotThrow then
     unless style == .wp do
       throwErrorAt propertyId "`doesNotThrow` only supports `using wp`"
     let ctx ← prepareInductionContext mod #[act] #[]
-    return ← mkDoesNotThrowVC ctx (← prepareInductionAction mod ctx act)
+    return ← mkDoesNotThrowVC names ctx (← prepareInductionAction mod ctx act)
   let some clause := mod.checkableInvariants.find? (·.name == propertyId.getId)
     | throwErrorAt propertyId "unknown invariant `{propertyId.getId}`"
   let ctx ← prepareInductionContext mod #[act] #[clause]
   let prepared ← prepareInductionAction mod ctx act
-  mkInvariantClauseVC ctx prepared (← prepared.clauseParams ctx clause.name) clause.name
+  mkInvariantClauseVC names ctx prepared (← prepared.clauseParams ctx clause.name) clause.name
     (← prepareInvariantClause mod clause) style .primary
 
 /-- Generate doesNotThrow VCs for all actions.
@@ -255,11 +299,12 @@ def Module.generateDoesNotThrowVCs (mod : Module) : CommandElabM Unit := do
   let actsToCheck := mod.actsToCheck
   if actsToCheck.isEmpty then
     return ← Verifier.withVCManager fun _ => pure ()
+  let names := mod.inductionTheoremNames
   let wpTactic ← `(by veil_solve_wp_doesnotthrow)
   -- Prepare VC data outside the lock
   let ctx ← prepareInductionContext mod actsToCheck #[]
   let vcData ← actsToCheck.mapM fun act =>
-    return (act, ← mkDoesNotThrowVC ctx (← prepareInductionAction mod ctx act))
+    return (act, ← mkDoesNotThrowVC names ctx (← prepareInductionAction mod ctx act))
   -- Add all VCs atomically
   Verifier.withVCManager fun ref => do
     for (act, vc) in vcData do
@@ -281,6 +326,43 @@ private def addInvariantDischargers (mgr : VCManager VCMetadata SmtResult) (id :
   | .tr =>
     mgr.mkAddDischarger id (VCDischarger.fromTerm (← `(by veil_solve_tr)) info.action (nameSuffix := "_TR"))
 
+/-- Transport the proof under exactly the module and action parameters shared
+by the two VC statements. Locality proofs are required only when converting a
+WP proof to a TR proof for an action declared with `transition`. -/
+private def convertInvariantProof (externalAction : Name) (nativeTransition : Bool)
+    (sourceStyle : VCStyle) (source statement : Expr) : TermElabM Expr :=
+  Meta.forallTelescope statement fun xs goal => do
+    let h := mkAppN source xs
+    let trGoal ← if sourceStyle == .wp then pure goal else Meta.inferType h
+    let proof ← match_expr trGoal with
+      | Transition.meetsSpecificationIfSuccessfulAssuming _ _ tr assu pre post => do
+        if nativeTransition then
+          let trTerm ← exprToSyntax tr
+          let sourceProof ← exprToSyntax h
+          if sourceStyle == .tr then
+            let term ← `(term| Transition.wp_of_invariant $trTerm $sourceProof)
+            withoutErrToSorry <| elabTermAndSynthesize term goal
+          else
+            -- Run the locality goals without tactic recovery. An unsolved equality
+            -- must prevent publication of the TR theorem. Strip `decide p = true`
+            -- before rewriting `p`, which can occur in a dependent Decidable argument.
+            let trName := toTransitionName externalAction
+            let tac ← `(tacticSeq|
+              refine Transition.invariant_of_wp $trTerm $sourceProof ?_ ?_ <;> intros <;>
+                simp -failIfUnchanged only [$(mkCIdent trName):ident, ↓ decide_eq_true_eq,
+                  invSimp, ghostRelSimp, substateSimp])
+            let target ← Meta.mkFreshExprSyntheticOpaqueMVar goal
+            let remaining ← Tactic.run target.mvarId! (Tactic.withoutRecover <| Tactic.evalTactic tac)
+            unless remaining.isEmpty do
+              throwError "could not prove substate locality for `{externalAction}`{indentD (goalsToMessageData remaining)}"
+            instantiateMVars target
+        else
+          let derived := mkAppN (mkConst (toDerivedEqName externalAction)) tr.getAppArgs
+          let iff ← Meta.mkAppM ``VeilM.invariant_iff_transition #[derived, assu, pre, post]
+          Meta.mkAppM (if sourceStyle == .wp then ``Iff.mp else ``Iff.mpr) #[iff, h]
+      | _ => throwError "expected a transition invariant for `{externalAction}`, got{indentExpr trGoal}"
+    Meta.mkLambdaFVars xs (← instantiateMVars proof)
+
 /-- Generate invariant preservation VCs for all actions × invariant clauses.
     These VCs check that each action preserves each invariant clause. -/
 def Module.generateInvariantVCs (mod : Module) : CommandElabM Unit := do
@@ -288,6 +370,7 @@ def Module.generateInvariantVCs (mod : Module) : CommandElabM Unit := do
   let clauses := mod.checkableInvariants
   if actsToCheck.isEmpty || clauses.isEmpty then
     return ← Verifier.withVCManager fun _ => pure ()
+  let names := mod.inductionTheoremNames
   -- Build the statements outside the manager lock.
   let ctx ← prepareInductionContext mod actsToCheck clauses
   let posts ← clauses.mapM fun clause => return (clause.name, ← prepareInvariantClause mod clause)
@@ -298,10 +381,15 @@ def Module.generateInvariantVCs (mod : Module) : CommandElabM Unit := do
     let prepared ← prepareInductionAction mod ctx act
     for (clause, post) in posts do
       let params ← prepared.clauseParams ctx clause
-      let wpVC ← mkInvariantClauseVC ctx prepared params clause post .wp
+      let wpVC ← mkInvariantClauseVC names ctx prepared params clause post .wp
         (if trPrimary then InductionVCKind.alternative else InductionVCKind.primary)
-      let trVC ← mkInvariantClauseVC ctx prepared params clause post .tr
+      let trVC ← mkInvariantClauseVC names ctx prepared params clause post .tr
         (if trPrimary then InductionVCKind.primary else InductionVCKind.alternative)
+      let convert := convertInvariantProof (mod.name ++ toExtName act.name) trPrimary
+      let wpVariant := { trVC.toVCStatement with ofProof := convert .wp : VCTheoremVariant }
+      let trVariant := { wpVC.toVCStatement with ofProof := convert .tr : VCTheoremVariant }
+      let wpVC := { wpVC with variant? := some wpVariant }
+      let trVC := { trVC with variant? := some trVariant }
       -- Relational actions try TR first; ordinary actions and initializers try WP first.
       let (primary, alternative) := if trPrimary then (trVC, wpVC) else (wpVC, trVC)
       result := result.push (primary, alternative, frame)

@@ -39,7 +39,7 @@ def Module.defineAssertion (mod : Module) (base : StateAssertion) : CommandElabM
   -- explicit arguments.
   let veilTerm ← liftTermElabM $ mod.mkVeilTerm base.name base.declarationKind (params := .none) base.term (some $ ← `(term| Prop)) (justTheory := justTheory) (quantifyCapitals := true)
   let (mod, extraParams) ← liftTermElabM $ mod.canonicalizeExtraParams veilTerm.extraParams
-  let mut mod ← mod.registerAssertion { base with extraParams := extraParams }
+  let mut mod ← mod.registerAssertion { base with extraParams, source? := ← DeclSource.ofSyntax base.name.toString base.userSyntax }
   let attrs : Array Attribute := #[{name := `invSimp}, {name := `nextSimp}] ++ veilAbbrevAttrs
   let expr ← liftTermElabM <| cleanupVeilDefinitionExpr veilTerm.expr
   let _ ← liftTermElabM <| addVeilDefinition base.name expr (red := .abbrev) (attr := attrs)

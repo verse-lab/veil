@@ -426,7 +426,8 @@ inference.
 
 #### Temporal Properties
 
-Temporal properties are LTL formulas over the runs of the system:
+Declare temporal properties before `#gen_spec`, alongside invariants and safety properties.
+They are LTL formulas over the runs of the system:
 
 ```lean
 temporal [electsLeader]
@@ -443,6 +444,16 @@ the usual connectives, and the quantifiers `∀ x, φ` and `∃ x, φ`, which bi
 one variable each. The `temporal` docstring explains how Veil reads the atoms,
 including partially applied actions such as `𝒲ℱ (send n)`, and the
 `(only := check)` and `(only := verify)` options.
+
+An imported temporal property retains the global names, instance choices and scoped
+notation from its declaring file. This also applies to arguments of an action supplied
+by a sibling file. For example, in `Enabled (send · dst)` the assembling file supplies
+the action labels, while the property file determines the meaning of `dst`.
+
+The proof and model-checking elaborators infer binder types in the context of the whole
+formula. In a file extending an unfinished model, write a domain such as `∀ n : node, …`
+if a proof-side binder's only type constraint would come from a sibling action.
+Model checking can still supply an enumeration when it instantiates the module's sorts.
 
 ### 10. Verification Commands
 
@@ -527,6 +538,92 @@ read an updated field. Transition-relation VCs go directly to their solver.
 Use `set_option veil.frame false` before VC generation to disable automatic
 framing. Assertion-freedom VCs and symbolic traces use their primary discharger.
 
+
+#### Splitting a specification across Lean files
+
+Put the state in one file. Generate it there with `#gen_state`, or let
+`after_init` generate it. Close the module with `end`. Files that import
+this file can reopen the same `veil module` and declare actions, procedures,
+relational transitions, ghosts, invariants, or temporal properties using the
+usual commands. Import a sibling when referring to a declaration it supplies.
+
+For example, `Counter/Enable.lean` can contain
+
+```lean
+module
+public import Counter.State
+
+veil module Counter
+action enable { enabled := true }
+end Counter
+```
+
+A separate `Counter/Spec.lean` assembles the model
+
+```lean
+module
+public import Counter.Enable
+public import Counter.Disable
+public import Counter.Properties
+
+veil module Counter
+#gen_spec
+end Counter
+```
+
+Lake can compile independent files concurrently and reuse their compiled
+actions across edits. Put `#gen_spec` after importing every contribution.
+Temporal formulas acquire their proof and model-checking definitions against
+the assembled action set. Give properties explicit names when referring to
+them from other files. Veil qualifies generated property names in extension
+files with the Lean module name. For interpreted checking, also `meta import`
+the files supplying executable definitions.
+
+#### Keeping invariant proofs in separate files
+
+Finalize the specification with `#gen_spec` and close it with `end M`. This also
+works with `veil.deferVCGeneration`. The defining file generates any remaining
+verification definitions at module close. Proof files import those declarations
+and reopen the Veil module by name. For example, `Counter/Spec.lean` can contain
+
+```lean
+module
+public import Veil
+
+veil module Counter
+individual x : Nat
+after_init { x := 0 }
+action step { require x < 10; x := x + 1 }
+invariant [bounded] x ≤ 10
+#gen_spec
+end Counter
+```
+
+In `Counter/Proofs.lean`, the proof can refer to declarations from the spec.
+The final check verifies initialization, each action, and exception freedom.
+
+```lean
+module
+public import Counter.Spec
+
+veil module Counter
+prove_veil_invariant_goal step bounded using wp by
+  grind
+
+#check_invariants
+end Counter
+```
+
+To divide the work further, put proofs for different goals in separate files
+that each import `Counter.Spec`. Import those files together, reopen
+`veil module Counter`, and run `#check_invariants` there. The verifier checks
+the imported theorem against its VC and uses the usual automatic dischargers
+for goals without an interactive proof. Place solver options for imported
+invariant obligations before the `veil module` opener in the checking file,
+where Veil sets up its verification manager. The checking file uses its own
+Lean `open` declarations. Veil also opens the namespaces of the specification’s
+enums and action tags, so their projections are available in both files.
+
 To check a single action, use `#check_action <name>`.
 
 #### Synthesizing Invariants
@@ -557,6 +654,32 @@ warns you when this can happen.
 
 The search runs in the background and shows its progress in the infoview.
 
+Close each `veil module M` with `end M`. The close waits for the checks requested
+in this module and adds their proven verification conditions to Lean's environment.
+For example, after `#check_action keep`, its proved obligations are available
+after `end M` as theorems in namespace `M`. After `#gen_spec`, use `#gen_theorems`
+if you need the same theorems earlier in the module. Veil publishes a WP theorem (e.g. `keep_safe`)
+and a transition theorem (`keep_safe_tr`) by deriving the companion from the
+completed proof without another solver call. For a native `transition`, deriving
+the transition theorem from the WP proof requires the relation and invariant to
+observe the post-state only through this module's fields. Veil unfolds ghost
+relations to prove this. For a Lean helper, tag its definition or a locality
+lemma with `[substateSimp]`. Across Lean modules, expose the definition or use
+a public lemma. If locality remains unproved, Veil reports the goal and
+retains the WP theorem.
+
+If a goal would use the name of a model declaration, Veil adds a numeric
+suffix. When several goals would share a name, assertion checks take priority,
+followed by WP proofs and then transition proofs.
+For example, with invariants `[off]` and `[off_tr]`, `keep_off_tr` proves the
+WP goal for `[off_tr]` and `keep_off_tr_1` proves the transition goal for `[off]`.
+
+Place `set_option veil.deferVCGeneration true` before the actions to postpone
+their verification definitions. A verification command can generate them earlier.
+At `end M`, Veil generates any remaining definitions. For a finalized spec it
+also prepares the invariant obligations and waits for the automatic assertion
+checks. Invariant-preservation solvers run only for requested checks.
+
 If you need a theorem without using `#check_invariants`, run
 `#updr certify` followed by `#gen_theorems`. For this option, the other
 options, how the search works and its limits, see the
@@ -586,6 +709,25 @@ InfoView widget; if a violation is found, Veil shows a concrete counterexample
 trace. See the [Model Checker Guide](ModelChecker-Guide.md) for execution modes,
 options, deadlocks, state constraints, and performance tuning.
 
+A checking file can import the finalized spec and reopen the same Veil module.
+For example, this runs the `Counter` spec above in the interpreter:
+
+```lean
+module
+public import Counter.Spec
+meta import Counter.Spec
+
+veil module Counter
+#model_check interpreted {}
+end Counter
+```
+
+The regular import makes the model available to generated Lean declarations and
+compiled binaries. The meta import also loads its executable code for interpreted
+checks and counterexample displays during elaboration. The default execution
+mode starts with an interpreted check. A `#model_check compiled` command can use
+the regular import alone.
+
 ##### Random Simulation
 
 If you do not want exhaustive testing, you can use the `#simulate` command to
@@ -601,6 +743,11 @@ theory, optionally followed by the settings:
 Explore system behaviors with trace queries, discharged via SMT. Unlike
 `#model_check`, these queries check **all** instantiations of the module's
 parameters at once, but only up to a bounded number of steps:
+
+To keep `sat trace` and `unsat trace` in a checking file, use the same
+`public import Counter.Spec` and `meta import Counter.Spec` pair and reopen
+`veil module Counter`. The meta import lets Veil display the states and action
+labels of a satisfying trace or a counterexample.
 
 ##### Satisfiable Traces
 
@@ -649,6 +796,10 @@ instance, with the same arguments as `#model_check`:
 #temporal_check { node := Fin 3 }
 #temporal_check [electsLeader] { node := Fin 3 }
 ```
+
+In a separate checking file, use `public import Counter.Spec` and `meta import Counter.Spec`
+for the interpreted and default modes. The compiled temporal checker can use
+the regular import alone.
 
 It explores every infinite run of the instance, including runs that never take
 an enabled action, so liveness properties usually need fairness assumptions, as

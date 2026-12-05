@@ -56,7 +56,7 @@ private def elabAssertionStatement (operation : Name) (stx : DoElem) (proof? : O
   let ctx ← requireVeilDoBlock
   proof?.forM (warnComponentShadow ctx)
   openStateAround ctx.mod do
-    let assertionId ← mkNewAssertion ctx.proc stx
+    let assertionId ← registerAssertionSite ctx.mod.name ctx.proc stx
     let term ← `($(mkIdent operation) $proposition $(Syntax.mkNatLit assertionId.toNat))
     match proof? with
     | none =>

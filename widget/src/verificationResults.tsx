@@ -23,6 +23,7 @@ import {
 interface InductionMetadataData {
   stmtDerivedFrom?: string[];
   property: string;
+  propertyLabel?: string;
   kind?: 'primary' | 'alternative';
   action: string;
   style?: 'wp' | 'tr';
@@ -124,7 +125,7 @@ interface VerificationResultsProps {
   results: VerificationResults;
   /** Start of the outer verification command's line for inserting theorem stubs before it. */
   theoremInsertPos: InsertPosition;
-  /** Position before #gen_spec for option insertion */
+  /** Start of the command that prepared verification in this file. */
   optionInsertPos?: InsertPosition | null;
   /** Document URI for edit operations */
   documentUri: string;
@@ -520,7 +521,7 @@ const useTheoremInserter = (documentUri: string, theoremInsertPos: InsertPositio
   return insertTheorem;
 };
 
-/** Hook to insert `set_option veil.smt.trust false` above `#gen_spec`. */
+/** Hook to insert `set_option veil.smt.trust false` before the command that prepared verification. */
 const useTrustOptionInserter = (documentUri: string, optionInsertPos?: InsertPosition | null) => {
   const editorCtx = React.useContext(EditorContext);
 
@@ -643,7 +644,7 @@ const TrustedSmtBanner: React.FC<{
           className="vr-trusted-smt-option"
           onClick={handleInsertTrustOption}
           disabled={inserting || !optionInsertPos}
-          title="Insert this option above #gen_spec"
+          title="Insert this option before verification is prepared"
         >
           <code>{TRUST_RECONSTRUCTION_OPTION}</code>
         </button>{' '}
@@ -851,6 +852,8 @@ const PropertyRow: React.FC<PropertyRowProps> = ({ vc, alternativeVC, documentUr
   const [showTRCounterexample, setShowTRCounterexample] = React.useState(true);
   const [showRawHtml, setShowRawHtml] = React.useState(false);
   const effectiveStatus = getEffectiveStatus(vc, alternativeVC);
+  const metadata = getInductionData(vc);
+  const propertyLabel = metadata?.propertyLabel ?? metadata?.property ?? '';
 
   // Cache the last known time to prevent flickering during state transitions
   const lastKnownTimeRef = React.useRef<number | null>(null);
@@ -1128,7 +1131,7 @@ const PropertyRow: React.FC<PropertyRowProps> = ({ vc, alternativeVC, documentUr
           <span className="property-toggle">{expanded ? '▼' : '▶'}</span>
         )}
         <span className="property-icon">{isQueued ? '⏳' : getStatusIcon(effectiveStatus)}</span>
-        <span className="property-name">{getInductionData(vc)?.property}</span>
+        <span className="property-name">{propertyLabel}</span>
         {trWasInvoked && (
           <span className={`vc-style-badge tr-badge ${trIsRunning ? 'tr-running' : ''}`}>
             TR{trIsRunning && '...'}
@@ -1174,7 +1177,7 @@ const PropertyRow: React.FC<PropertyRowProps> = ({ vc, alternativeVC, documentUr
           {activeCounterexample.structuredJson && !showRawHtml ? (
             <StructuredCexView
               data={activeCounterexample.structuredJson}
-              property={getInductionData(vc)?.property ?? ''}
+              property={propertyLabel}
               isInitializer={getInductionData(vc)?.action === 'initializer'}
               headerRightContent={
                 <>

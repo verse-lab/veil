@@ -43,12 +43,16 @@ inductive ViolationKind where
   | assertionFailure (exceptionId : Int)
 deriving Inhabited, Hashable, BEq, Repr
 
+/-- Preserve legacy numeric IDs when a JavaScript consumer can represent them exactly. -/
+def assertionIdJson (id : Int) : Json :=
+  if id.natAbs ≤ 9007199254740991 then toJson id else toJson (toString id)
+
 instance : ToJson ViolationKind where
   toJson
     | .assumptionFailure violates => Json.mkObj [("kind", "assumption_failure"), ("violates", toJson violates)]
     | .safetyFailure violates => Json.mkObj [("kind", "safety_failure"), ("violates", toJson violates)]
     | .deadlock => Json.mkObj [("kind", "deadlock")]
-    | .assertionFailure exId => Json.mkObj [("kind", "assertion_failure"), ("exception_id", toJson exId)]
+    | .assertionFailure exId => Json.mkObj [("kind", "assertion_failure"), ("exception_id", assertionIdJson exId)]
 
 inductive EarlyTerminationCondition where
   | foundViolatingState
@@ -77,7 +81,7 @@ instance [ToJson σₕ] : ToJson (EarlyTerminationReason σₕ) where
   toJson
     | .foundViolatingState fp violates => Json.mkObj [("kind", "found_violating_state"), ("state_fingerprint", toJson fp), ("violates", toJson violates)]
     | .deadlockOccurred fp => Json.mkObj [("kind", "deadlock_occurred"), ("state_fingerprint", toJson fp)]
-    | .assertionFailed fp exId => Json.mkObj [("kind", "assertion_failed"), ("state_fingerprint", toJson fp), ("exception_id", toJson exId)]
+    | .assertionFailed fp exId => Json.mkObj [("kind", "assertion_failed"), ("state_fingerprint", toJson fp), ("exception_id", assertionIdJson exId)]
     | .reachedDepthBound depth => Json.mkObj [("kind", "reached_depth_bound"), ("depth", toJson depth)]
     | .cancelled => Json.mkObj [("kind", "cancelled")]
 

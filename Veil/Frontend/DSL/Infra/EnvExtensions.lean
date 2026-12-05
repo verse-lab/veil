@@ -13,12 +13,15 @@ open Lean
 namespace Veil
 
 structure LocalEnvironment where
+  /-- Baseline for recording only declarations contributed by this opening. -/
+  openedFragment? : Option Module := none
   currentModule : Option Module
+  /-- The opening identifier and its Lean scope depth, for matching `end`. -/
+  moduleScope? : Option (Ident × Nat) := none
 deriving Inhabited
 
 structure GlobalEnvironment where
   modules : Std.HashMap Name Module
-  assertions : AssertionEnvironment
 deriving Inhabited
 
 def GlobalEnvironment.containsModule (genv : GlobalEnvironment) (name : Name) : Bool :=
@@ -45,6 +48,12 @@ def getCurrentModule [Monad m] [MonadEnv m] [MonadError m] (errMsg : MessageData
   else
     throwError errMsg
 
+/-- Siblings can independently generate the same default name (`inv_0`, etc.).
+Keep single-file spellings and qualify anonymous declarations in extensions. -/
+def fragmentDefaultName [Monad m] [MonadEnv m] (name : Name) : m Name := do
+  if (← localEnv.get).openedFragment?.isSome then return (← getEnv).mainModule ++ name
+  return name
+
 /-- The role of a binder of `Module.instantiationTemplate`. -/
 inductive InstantiationBinder where
   /-- A parameter set by the field of `Instantiation` of this name. -/
@@ -55,15 +64,26 @@ inductive InstantiationBinder where
   | sortAssumption
 deriving Inhabited
 
-/-- Where a declaration of a module is: its file, as `Lean.Elab.getFileName` gives it where the module
-is declared, and its position there, as in LSP (0-based line, UTF-16 character) -/
-structure DeclSource where
-  /-- The name that model checking results give it -/
-  name : String
-  file : String
-  line : Nat
-  character : Nat
-deriving Inhabited, Lean.ToJson
+/-- The DSL description and declaration-time context needed to verify a finalized spec in
+another Lean file. The verifier manager and discharger tasks belong to the importing file. -/
+structure FinalizedSpec where
+  definingModule : Name
+  fragmentCount : Nat
+  mod : Module
+
+private initialize finalizedSpecExt :
+    SimplePersistentEnvExtension FinalizedSpec (NameMap FinalizedSpec) ←
+  registerSimplePersistentEnvExtension {
+    addEntryFn := fun s spec => s.insert spec.mod.name spec
+    addImportedFn := mkStateFromImportedEntries (fun s spec => s.insert spec.mod.name spec) {}
+  }
+
+def getFinalizedSpec? [Monad m] [MonadEnv m] (name : Name) : m (Option FinalizedSpec) := do
+  return (finalizedSpecExt.getState (← getEnv)).find? name
+
+def saveFinalizedSpec (mod : Module) (fragmentCount : Nat) : Elab.Command.CommandElabM Unit := do
+  let entry : FinalizedSpec := { mod, fragmentCount, definingModule := (← getEnv).mainModule }
+  modifyEnv (finalizedSpecExt.addEntry · entry)
 
 /-- What checking a module takes, without the module itself. `#gen_executable` records it, so
 that `#mc_config` can build its model checker in the files importing the one declaring it. -/
@@ -100,15 +120,6 @@ initialize executableModuleExt :
 or in an imported one. -/
 def getExecutableModule? [Monad m] [MonadEnv m] (name : Name) : m (Option ExecutableModule) :=
   return (executableModuleExt.getState (← getEnv))[name]?
-
-def mkNewAssertion [Monad m] [MonadEnv m] [MonadError m] (proc : Name) (stx : Syntax) : m AssertionId := do
-  let mod ← getCurrentModule (errMsg := "Cannot have a Veil assertion outside of a module")
-  let gctx ← globalEnv.get
-  let actx := gctx.assertions
-  let assert := { id := actx.maxId, ctx := { module := mod.name, procedure := proc, stx := stx } }
-  let actx' := { actx with maxId := actx.maxId + 1, find := actx.find.insert actx.maxId assert }
-  globalEnv.modify (fun gctx => { gctx with assertions := actx' })
-  return actx.maxId
 
 section DevelopingTools
 
