@@ -994,20 +994,20 @@ private def getInvariantConjuncts (body : Expr) (count : Nat) : MetaM (Array Exp
   let mut rest := body
   let mut conjuncts := #[]
   for _ in [:count - 1] do
-    unless rest.isAppOfArity ``And 2 do throwError "unexpected assembled invariant conjunction"
-    conjuncts := conjuncts.push rest.appFn!.appArg!
-    rest := rest.appArg!
+    let some (clause, tail) := rest.and? | throwError "unexpected assembled invariant conjunction"
+    conjuncts := conjuncts.push clause
+    rest := tail
   return conjuncts.push rest
 
 /-- Reuse the clause's elaborated arguments, including its own extracted
 Decidable instances, in the order expected by its generated certificate. -/
 private def getInvariantLocalRProp (clause : Expr) (theoryStateArgs : Array Expr) : MetaM Expr := do
-  let some clauseName := clause.getAppFn.constName?
+  let .app (.app predicate th) st := clause | throwError "expected a clause applied to theory and state"
+  let some clauseName := predicate.getAppFn.constName?
     | throwError "expected a named invariant clause"
-  let clauseArgs := clause.getAppArgs
-  let params := clauseArgs.extract 0 (clauseArgs.size - 2)
-  unless clauseArgs.size ≥ 2 && clauseArgs.extract params.size clauseArgs.size == theoryStateArgs do
+  unless #[th, st] == theoryStateArgs do
     throwError "unexpected theory and state arguments for {clauseName}"
+  let params := predicate.getAppArgs
   let name := clauseName ++ `instLocalRProp
   let env ← getEnv
   unless generatedLocalRProp.hasTag env name && isInstanceCore env name do
@@ -1027,10 +1027,9 @@ private def mkInvariantConjunctionCore (coreProjections : Array Expr) (fieldCoun
     let bodies := cores.map (·.beta fields)
     mkLambdaFVars fields (bodies.pop.foldr mkAnd bodies.back!)
 
-/-- Combine the clause equalities in assembly order. The first clause's RHS
-also supplies the field application template for the named simplified core. -/
+/-- Combine the clause equalities in assembly order. -/
 private def mkInvariantConjunctionEq (coreEqs : Array Expr) (theoryStateArgs : Array Expr) :
-    MetaM (Expr × Expr) := do
+    MetaM Expr := do
   let leaves ← coreEqs.mapM fun coreEq => do
     let proof := mkAppN coreEq theoryStateArgs
     let some (_, lhs, rhs) := (← inferType proof).eq?
@@ -1043,8 +1042,7 @@ private def mkInvariantConjunctionEq (coreEqs : Array Expr) (theoryStateArgs : A
   let andCongr := mkAppN (mkConst ``congrArg₂ [u, u, u]) #[prop, prop, prop, mkConst ``And]
   let (_, _, proof) := leaves.pop.foldr (init := leaves.back!) fun (p, p', hp) (q, q', hq) =>
     (mkAnd p q, mkAnd p' q', mkAppN andCongr #[p, p', q, q', hp, hq])
-  let (_, templateRhs, _) := leaves[0]!
-  return (templateRhs, proof)
+  return proof
 
 private def Module.simplifyAssembledInvariantCore (mod : Module) (nm : Name) : TermElabM Unit := do
   let className ← resolveGlobalConstNoOverloadCore localRPropTCName
@@ -1067,10 +1065,12 @@ private def Module.simplifyAssembledInvariantCore (mod : Module) (nm : Name) : T
     let coreEqs ← instances.mapM (mkProjection · `core_eq)
     -- Take the proof binders from `core_eq` to preserve the exported theorem's
     -- argument names, even though `Invariants` calls its theory binder `rd`.
-    forallTelescope (← inferType coreEqs[0]! >>= instantiateMVars) fun eqArgs _ => do
-      let (templateRhs, proof) ← mkInvariantConjunctionEq coreEqs eqArgs
+    forallTelescope (← inferType coreEqs[0]! >>= instantiateMVars) fun eqArgs eq => do
+      let some (_, _, templateRhs) := eq.eq? | throwError "unexpected shape of core_eq type for {nm}"
+      let proof ← mkInvariantConjunctionEq coreEqs eqArgs
       let lhs := mkAppN (mkConst nmFull) (params ++ eqArgs)
-      saveNormalizedLocalRPropEq nm coreName params eqArgs lhs templateRhs coreProjections[0]! proof simplified
+      saveNormalizedLocalRPropEq nm coreName params eqArgs lhs
+        (templateRhs := templateRhs) (templateCore := coreProjections[0]!) (rawProof := proof) (core := simplified)
 
 /-- Simplify the assembled invariant core directly when the generated
 certificates are active. Retain instance synthesis for other cases. -/
