@@ -168,46 +168,48 @@ private def Module.assembleLabelDef [Monad m] [MonadQuotation m] [MonadExceptOf 
   let mod ← mod.registerDerivedDefinition derivedDef
   return (labelDef, mod)
 
+/-- Build the `Label.casesOn` branches directly to avoid proof search on wide action lists.
+`wrapDisjunct` adds one `Or.inr` for each earlier action. For `A ∨ B ∨ C`, the branch for
+`B` returns `Or.inr (Or.inl p)` and the branch for `C` returns `Or.inr (Or.inr p)`. -/
+private def labelCasesForwardBranches [Monad m] [MonadQuotation m] (h : Ident)
+    (wrapDisjunct : Term → m Term) : List ProcedureSpecification → m (List Term)
+  | [] => pure []
+  | act :: rest => do
+    let args ← act.params.mapM fun p => mkFreshIdent p.userSyntax
+    let witness ← args.foldrM (init := (h : Term)) fun arg proof =>
+      `(term| Exists.intro $arg $proof)
+    let here ← if rest.isEmpty then pure witness else `(term| Or.inl $witness)
+    let branch ← `(term| fun $args:ident* $h => $(← wrapDisjunct here))
+    let later ← labelCasesForwardBranches h (fun p => do wrapDisjunct (← `(term| Or.inr $p))) rest
+    return branch :: later
+
 private def Module.assembleLabelCasesLemma [Monad m] [MonadQuotation m] [MonadExceptOf Exception m] [AddErrorMessageContext m] (mod : Module) : m (Command × Module) := do
   mod.throwIfAlreadyDeclared labelCasesName
   let P := mkIdent `P
   let labelT ← mod.labelTypeStx
-  let exs ← mod.actions.mapM (fun a => do
-    let constructor := Lean.mkIdent $ labelTypeName ++ a.name
-    match a.params with
+  let actions := mod.actions
+  let disjuncts ← actions.mapM fun act => do
+    let constructor := Lean.mkIdent $ labelTypeName ++ act.name
+    match act.params with
     | #[] => `(term| $P ($constructor))
     | params =>
-      let br ← parametersToExplicitBinders params
-      `(term| (∃ $br, $P ($constructor $(← explicitBindersToTerms br)*))))
+      let binders ← parametersToExplicitBinders params
+      `(term| (∃ $binders, $P ($constructor $(← explicitBindersToTerms binders)*)))
   let label := mkIdent `label
   let h := mkIdent `h
-  let disjunction ← repeatedOr exs
+  let disjunction ← repeatedOr disjuncts
   let casesOn := mkIdent (labelTypeName ++ `casesOn)
-  let forwardBranches ← mod.actions.zipIdx.mapM fun (a, i) => do
-    let args := (Array.range a.params.size).map fun j =>
-      mkVeilImplementationDetailIdent (Name.mkSimple s!"arg{j}")
-    let mut proof : Term := ⟨h.raw⟩
-    for arg in args.reverse do
-      proof ← `(term| Exists.intro $arg $proof)
-    -- The final disjunct has no trailing Or.inl in repeatedOr.
-    if i + 1 < mod.actions.size then
-      proof ← `(term| Or.inl $proof)
-    for _ in [:i] do
-      proof ← `(term| Or.inr $proof)
-    `(term| fun $args:ident* $h => $proof)
+  let forwardBranches := (← labelCasesForwardBranches h pure actions.toList).toArray
   let forwardProof ← `(term| fun hex => Exists.elim hex (fun l =>
     $casesOn (motive := fun l => $P l → $disjunction) l $forwardBranches*))
-  -- Eliminate the disjunction in constructor order and recover each label
-  -- from its predicate proof. This keeps the generated proof independent of
-  -- tactic search limits on wide action lists.
-  let branches ← mod.actions.mapM fun a => do
-    let mut body ← `(term| ⟨_, $h⟩)
-    for _ in a.params do
-      body ← `(term| Exists.elim $h (fun _ $h => $body))
+  -- Each disjunct supplies the witnesses for its constructor and a proof of P at that label.
+  let reverseBranches ← actions.mapM fun act => do
+    let body ← act.params.foldrM (init := ← `(term| ⟨_, $h⟩)) fun _ body =>
+      `(term| Exists.elim $h (fun _ $h => $body))
     `(term| fun $h => $body)
-  let reverseProof ← match branches.back? with
+  let reverseProof ← match reverseBranches.back? with
     | none => `(term| False.elim)
-    | some last => branches.pop.foldrM (init := last) fun branch rest =>
+    | some last => reverseBranches.pop.foldrM (init := last) fun branch rest =>
       `(term| fun $h => Or.elim $h $branch $rest)
   let casesLemma ← `(command|set_option linter.unusedSectionVars false in
     theorem $labelCases ($P : $labelT -> Prop) :
