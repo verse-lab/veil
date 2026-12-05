@@ -2,10 +2,11 @@ module
 
 public import Veil
 public meta import Lean
+meta import all Veil.Frontend.DSL.Infra.Assertions
 
 /-! Compare the complete generated actions at all representations, including
-state reads, writes and assertion sites. Each action starts in its own section so the two
-copies allocate the same assertion-site IDs. -/
+state reads, writes and assertion sites. Both elaborations start with the same
+assertion table so they allocate the same assertion-site IDs. -/
 
 open Lean Elab Command Veil
 set_option veil.deferVCGeneration true
@@ -13,6 +14,7 @@ set_option linter.unusedVariables false
 
 elab "#compare_field_views " kind:procedureKind name:ident binders:(explicitBinders)? "{" body:doSeq "}" : command => do
   let uncached := mkIdent (name.getId.appendAfter "Uncached")
+  let assertionSites := PersistentEnvExtension.getState assertionExt (← getEnv)
   for (proc, enabled) in [(uncached, false), (name, true)] do
     elabCommand (← `(section))
     try
@@ -20,6 +22,9 @@ elab "#compare_field_views " kind:procedureKind name:ident binders:(explicitBind
       elabCommand (← `($kind:procedureKind $proc:ident $[$binders]? { $body }))
     finally
       elabCommand (← `(end))
+    -- Keep the uncached definition for comparison and roll back its assertion sites.
+    if !enabled then
+      modifyEnv fun env => PersistentEnvExtension.setState assertionExt env assertionSites
   let cachedDo := mkIdent (name.getId ++ `do)
   let uncachedDo := mkIdent (uncached.getId ++ `do)
   elabCommand (← `(example : @$cachedDo = @$uncachedDo := rfl))
