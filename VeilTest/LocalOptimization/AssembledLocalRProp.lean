@@ -67,8 +67,9 @@ action idle { require True }
 invariant [generated] value = 0
 trusted invariant [assumed] True
 
--- The trusted clause has no generated certificate. Normal synthesis can
--- still discharge it with the instance for True.
+-- Trusted clauses also get certificates. Disable this one explicitly to
+-- exercise fallback to the generic instance for True.
+attribute [-instance] assumed.instLocalRProp
 /-- trace: [veil.localRProp.assembly] using instance synthesis: no active generated locality instance for MissingAssembledLocality.assumed -/
 #guard_msgs in
 set_option trace.veil.localRProp.assembly true in
