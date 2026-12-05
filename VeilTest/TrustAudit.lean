@@ -42,7 +42,7 @@ def isCore (n : Name) : Bool :=
    `Int, `Fin, `BitVec, `ByteArray, `FloatArray].any (·.isPrefixOf n)
 
 /-- Lean v4.36.0 generates, with an inductive type `T`, a `T.ctorIdx` that the compiler implements by
-`T.ctorIdx._impl`, which reads the object's tag (`Lean.mkCtorIdxImpl`). It generates both for the project's
+`T.ctorIdx._impl`, which reads the object's tag (`Lean.mkCtorIdx`). It generates both for the project's
 types too, so this is the toolchain's `@[implemented_by]` rather than Veil's. -/
 def isGeneratedCtorIdx (env : Environment) (n impl : Name) : Bool :=
   match n with
