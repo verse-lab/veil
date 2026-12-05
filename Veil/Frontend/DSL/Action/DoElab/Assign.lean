@@ -437,7 +437,7 @@ private def elabLocalAssignment (ctx : Context) (target : Target) (rhs : Term)
 
 private def elabPureAssignment (ctx : Context) (target : Target)
     (type? : Option Term) (rhs : Term)
-    (stx : DoElem) (dec : DoElemCont) : DoElabM Expr := do
+    (stx : DoElem) (dec : DoElemCont) (scopedWrite : Bool) : DoElabM Expr := do
   let rhs ← match type? with
     | none => pure rhs
     | some typeStx =>
@@ -448,21 +448,39 @@ private def elabPureAssignment (ctx : Context) (target : Target)
       value as `(v : τ)`. -/
       `(($rhs : $typeStx))
   match ← resolveAssignmentTarget ctx target with
-  | .local => elabLocalAssignment ctx target rhs stx dec
+  | .local =>
+    let work := elabLocalAssignment ctx target rhs stx dec
+    if scopedWrite then openStateAround ctx.mod work else work
   | .state component =>
-    checkStateTargetTypeAscription component target type?
-    elabStateAssignment ctx component target rhs stx dec
+    let elaborateWrite (next : DoElemCont) := do
+      checkStateTargetTypeAscription component target type?
+      elabStateAssignment ctx component target rhs stx next
+    unless scopedWrite do return ← elaborateWrite dec
+    /- A state write introduces no user locals. Close its field views and
+    generated `get` around this write before elaborating the next statement.
+    Otherwise every opening abstracts all later statements as well. -/
+    let dec ← dec.ensureUnitAt stx
+    let write ← openStateAround ctx.mod do
+      elaborateWrite (← DoElemCont.mkPure dec.resultType)
+    dec.mkBindUnlessPure write
 
 /-! ## Assignment statement handlers -/
 
-@[doElem_elab Lean.Parser.Term.doReassign]
-def elabStateReassign : DoElab := fun stx dec => do
+/-- Elaborate a pure assignment. The scope regression also exercises the previous
+continuation-wide opening with the same assignment implementation. -/
+def elabStateReassignWithScope (scopedWrite : Bool) : DoElab := fun stx dec => do
   let ctx ← requireVeilDoBlock
   let some (target, type?, rhs) ← catchUnsupported? (parseReassign stx)
     | -- Pattern-shaped targets are Lean's business, but their right-hand
       -- sides still read state: keep this statement's fresh opening.
       openStateAround ctx.mod <| Lean.Elab.Do.elabDoReassign stx dec
-  openStateAround ctx.mod <| elabPureAssignment ctx target type? rhs stx dec
+  if scopedWrite then
+    elabPureAssignment ctx target type? rhs stx dec true
+  else
+    openStateAround ctx.mod <| elabPureAssignment ctx target type? rhs stx dec false
+
+@[doElem_elab Lean.Parser.Term.doReassign]
+def elabStateReassign : DoElab := elabStateReassignWithScope true
 
 /-- Bind the result of the arrow's right-hand side `rhs` to a fresh local and
 hand it to `k`. A plain-expression `rhs` is elaborated under the statement's
