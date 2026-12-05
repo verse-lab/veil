@@ -12,11 +12,6 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-FIELD_VIEW_CACHE_CHECK_ARGS = (
-    ["-Dweak.veil.action.debug.verifyFieldViewCache=true"]
-    if os.environ.get("VEIL_TEST_VERIFY_FIELD_VIEW_CACHE") == "true"
-    else []
-)
 
 
 class LeanServer:
@@ -25,7 +20,7 @@ class LeanServer:
         print(f"{label} evidence: {self.work}", flush=True)
         self.stderr = (self.work / "server.stderr").open("w")
         self.proc = subprocess.Popen(
-            ["lake", "serve", "--", *FIELD_VIEW_CACHE_CHECK_ARGS], cwd=ROOT, stdin=subprocess.PIPE,
+            ["lake", "serve"], cwd=ROOT, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=self.stderr, start_new_session=True,
         )
         self.messages = queue.Queue()
