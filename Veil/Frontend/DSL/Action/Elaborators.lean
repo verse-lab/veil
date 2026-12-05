@@ -1060,9 +1060,10 @@ def Module.defineTransitionAbstractForNext (mod : Module) : TermElabM Unit := do
         fun (_, ty, proof) (tail, tailProof) =>
           (mkAnd ty tail, mkApp4 (mkConst ``And.intro) ty tail proof tailProof)
       return mkApp3 (mkConst ``IteratedPred.bigor_exists_implies) pairs allProofs vs.back!
-    let app ← withLetDecl `ar (← inferType r') r' fun ar => do
-      withLetDecl `as₀ (← inferType s₀') s₀' fun as₀ => do
-        withLetDecl `as₁ (← inferType s₁') s₁' fun as₁ => do
+    -- Action theorem arguments are looked up by name in this local context.
+    let app ← withLetDecl (← mkFreshUserName `ar) (← inferType r') r' fun ar => do
+      withLetDecl (← mkFreshUserName `as₀) (← inferType s₀') s₀' fun as₀ => do
+        withLetDecl (← mkFreshUserName `as₁) (← inferType s₁') s₁' fun as₁ => do
           let app ← buildProof ar as₀ as₁
           mkLetFVars #[ar, as₀, as₁] app (generalizeNondepLet := false)
     let proof ← mkLambdaFVars vs app >>= instantiateMVars
