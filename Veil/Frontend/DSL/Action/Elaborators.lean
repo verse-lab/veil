@@ -1060,9 +1060,10 @@ def Module.defineTransitionAbstractForNext (mod : Module) : TermElabM Unit := do
         fun (_, ty, proof) (tail, tailProof) =>
           (mkAnd ty tail, mkApp4 (mkConst ``And.intro) ty tail proof tailProof)
       return mkApp3 (mkConst ``IteratedPred.bigor_exists_implies) pairs allProofs vs.back!
-    let app ← withLetDecl `ar (← inferType r') r' fun ar => do
-      withLetDecl `as₀ (← inferType s₀') s₀' fun as₀ => do
-        withLetDecl `as₁ (← inferType s₁') s₁' fun as₁ => do
+    -- Action theorem arguments are looked up by name in this local context.
+    let app ← withLetDecl (← mkFreshUserName `ar) (← inferType r') r' fun ar => do
+      withLetDecl (← mkFreshUserName `as₀) (← inferType s₀') s₀' fun as₀ => do
+        withLetDecl (← mkFreshUserName `as₁) (← inferType s₁') s₁' fun as₁ => do
           let app ← buildProof ar as₀ as₁
           mkLetFVars #[ar, as₀, as₁] app (generalizeNondepLet := false)
     let proof ← mkLambdaFVars vs app >>= instantiateMVars
@@ -1161,95 +1162,9 @@ where
   mvarToParam (inAction : Name) (i : Nat) (typeSyntax : Term) : TermElabM Parameter := do
     return { kind := .definitionParameter inAction .typeclass, name := Name.mkSimple s!"{inAction}_dec_{i}", «type» := typeSyntax, userSyntax := .missing }
 
-register_option veil.action.debug.verifyStateWriteScope : Bool := {
-  defValue := false
-  descr := "Compare each elaborated procedure, action, and initializer with the previous lowering of state writes."
-}
-
-initialize registerTraceClass `veil.action.stateWriteScope
-
-/-- The two elaborations can give private matchers and proof helpers the same name.
-Remove each run's own fresh definitions before comparing the bodies in the common environment. -/
-private def unfoldActionHelpers (initial : Environment) (body : Expr) : TermElabM Expr := do
-  let current := (← getEnv).setExporting false
-  let body ← withEnv initial <| Meta.unfoldDeclsFrom current body
-  for name in body.getUsedConstants do
-    unless initial.contains name do
-      throwError "state-write equivalence cannot compare generated declaration {name}"
-  return body
-
-/-- Definitional equality can erase trace labels. Compare the arguments of choice
-and assertion primitives and of calls to previously checked Veil procedures. -/
-private def equalActionBodies (actual previous : Expr) : TermElabM Bool := do
-  let used := actual.getUsedConstantsAsSet.union previous.getUsedConstantsAsSet
-  let ns ← getCurrNamespace
-  let procedures := (← getCurrentModule).procedures
-  let calls := procedures.flatMap fun proc =>
-    #[ns ++ proc.info.nameInMode .none, ns ++ proc.info.nameInMode Mode.internal,
-      ns ++ proc.info.nameInMode Mode.external]
-  let tracedOperations := #[``MonadNonDet.pick, ``MonadNonDet.pickSuchThat,
-    ``VeilM.pickSuchThat, ``VeilM.pickSubtype, ``VeilM.require, ``VeilM.requireSubtype,
-    ``VeilM.assert, ``VeilM.assertSubtype]
-  let mut opaqueHeads : NameMap Name := {}
-  for declName in tracedOperations ++ calls do
-    if !used.contains declName then continue
-    let info ← getConstInfo declName
-    let name ← mkFreshUserName `_veil_scope_check_head
-    Lean.addDecl <| .axiomDecl {
-      name := name
-      levelParams := info.levelParams
-      «type» := info.type
-      isUnsafe := false }
-    opaqueHeads := opaqueHeads.insert declName name
-  let protect (body : Expr) := body.replace fun expr => match expr with
-    | .const name levels => (opaqueHeads.find? name).map fun opaqueName => .const opaqueName levels
-    | _ => none
-  -- Keep traced operations opaque even when a Lean wrapper unfolds to one.
-  Meta.withFreshCache <| Meta.withCanUnfoldPred (fun cfg info =>
-    if tracedOperations.contains info.name then pure false else Meta.canUnfoldDefault cfg info) <|
-    Meta.withNewMCtxDepth <| Meta.isDefEq (protect actual) (protect previous)
-
 def elabProcedureBody (vs : Array Expr) (pi : ProcedureInfo) (br : Option (TSyntax ``Lean.explicitBinders)) (l : ActionSyntax) : TermElabM (Array Parameter × Expr) := do
   let body ← `(veil_do $(mkIdent pi.name) in $environmentTheory, $environmentState in $l)
-  let opts ← getOptions
-  unless veil.action.debug.verifyStateWriteScope.get opts && Action.DoElab.veil.action.debug.scopeStateWrites.get opts do
-    return ← elabProcedureCore vs pi br body
-  let initial := (← getEnv).setExporting false
-  let saved ← Term.saveState
-  let traces ← getTraceState
-  let reference ← try
-    Core.setMessageLog {}
-    withOptions (Action.DoElab.veil.action.debug.scopeStateWrites.set · false) <| withCurrHeartbeats do
-      let (params, previous) ← elabProcedureCore vs pi br body
-      if (← Core.getMessageLog).hasErrors then
-        throwError "the previous lowering logged an elaboration error"
-      pure (.ok (params, ← unfoldActionHelpers initial previous) : Except Exception _)
-  catch ex =>
-    if ex.isInterrupt then throw ex
-    pure (.error ex)
-  finally
-    saved.restore (restoreInfo := true)
-    setTraceState traces
-  withCurrHeartbeats do
-    -- Report the production diagnostic when the source is invalid.
-    let (params, current) ← elabProcedureCore vs pi br body
-    let (previousParams, previous) ← match reference with
-      | .ok pair => pure pair
-      | .error ex =>
-        throwError "cannot verify previous state-write lowering for {pi.name}: {ex.toMessageData}"
-    let saved ← Term.saveState
-    try
-      withCurrHeartbeats do
-        let actual ← unfoldActionHelpers initial current
-        let equal ← withEnv initial <| equalActionBodies actual previous
-        let paramIds := Array.map fun (p : Parameter) => (p.name, p.kind)
-        unless equal && paramIds params == paramIds previousParams do
-          trace[veil.action.stateWriteScope] "previous body: {previous}\nscoped body: {actual}"
-          throwError "state-write equivalence failed for {pi.name}"
-    finally
-      saved.restore (restoreInfo := true)
-    trace[veil.action.stateWriteScope] "verified {pi.name}"
-    return (params, current)
+  elabProcedureCore vs pi br body
 
 def elabTransitionTerm (vs : Array Expr) (pi : ProcedureInfo) (br : Option (TSyntax ``Lean.explicitBinders)) (t : Term) : TermElabM (Array Parameter × Expr) := do
   let body ← `(@$(mkIdent ``id) ($(mkIdent ``Transition) $environmentTheory $environmentState) ($t))

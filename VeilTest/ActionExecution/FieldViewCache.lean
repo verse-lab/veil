@@ -31,44 +31,55 @@ elab "#compare_field_views " kind:procedureKind name:ident binders:(explicitBind
 
 veil module FieldViewActions
 
-param bound : Nat
-individual cursor : Fin (bound + 1)
-individual count : Nat
-immutable individual offset : Nat
-relation seen : Bool → Bool
+individual x : Nat
 function table (key : Bool) : Bool → Nat
 veil_set_field_representation function Veil.CanonicalField
 #gen_state
 
-procedure bump {
-  count := count + 1
-  return count
+-- From ActionExecution/Updates.write_function_residue. The second index
+-- selects a value from the function returned by the field getter.
+/-- trace: [veil.action.cacheFieldViews] reused x
+[veil.action.cacheFieldViews] reused table -/
+#guard_msgs(trace) in
+set_option trace.veil.action.cacheFieldViews true in
+#compare_field_views procedure write_function_residue {
+  table true false := 9
+  return table true false
 }
 
-#compare_field_views action scalar (step : Nat) {
-  let before := count
-  count := before + step
-  count := count + offset
-  return (before, count, cursor)
+-- From ActionExecution/ControlFlow.early_return. Each path must return the
+-- value of x after the last write on that path.
+#compare_field_views procedure early_return (stop : Bool) {
+  x := x + 1
+  if stop then
+    return x
+  x := x + 10
+  return x
 }
 
-#compare_field_views procedure indexed (key : Bool) {
-  seen key := !(seen key)
-  table key false := count
-  count := table key false + table key true
-  return (count, seen key, seen (!key))
+-- From ActionExecution/RegressionCoverage.assertion_allocation_probe. Compare
+-- assertion-site IDs as well as reads on the continuation after the match.
+#compare_field_views procedure assertion_allocation_probe (input : Option Bool) {
+  match input with
+  | some value => assert value = value
+  | none => assert True
+  assert x = x
+  return x
 }
 
-#compare_field_views procedure branches (key : Bool) {
-  if h : seen key = true then
-    let n ← bump
-    table key true := n + count
-  else
-    count := count + 2
-  return (count, table key true)
-}
+end FieldViewActions
 
--- The matched name shadows the field in one arm. The join reopens the field.
+veil module FieldViewParameterized
+
+param bound : Nat
+individual cursor : Fin (bound + 1)
+individual count : Nat
+function table (key : Bool) : Bool → Nat
+veil_set_field_representation function Veil.CanonicalField
+#gen_state
+
+-- The pattern shadows count in only one branch. At the join the views must
+-- read the new state, including the cursor whose type mentions bound.
 /--
 warning: local `count` shadows mutable state component `count`; references to this name resolve to the local
 ---
@@ -79,18 +90,10 @@ warning: local `count` shadows mutable state component `count`; references to th
   match input with
   | some count => table true true := count
   | none => count := count + 1
-  return (count, table true true)
+  return (cursor, count, table true true)
 }
 
-#compare_field_views procedure checked {
-  require count ≥ offset
-  let k : Bool :| seen k = true
-  count := table k true
-  assert count = table k true
-  return (cursor, count)
-}
-
-end FieldViewActions
+end FieldViewParameterized
 
 veil module FieldViewResolution
 
@@ -99,10 +102,9 @@ individual x : Nat
 
 -- The second opening must take the hit path. Disabling reuse must keep this
 -- very same action definitionally equal (checked by the command above).
-/-- trace: [veil.action.cacheFieldViews] verified x -/
+/-- trace: [veil.action.cacheFieldViews] reused x -/
 #guard_msgs(trace) in
 set_option trace.veil.action.cacheFieldViews true in
-set_option veil.action.debug.verifyFieldViewCache true in
 #compare_field_views procedure twoReads {
   let first := x
   return (first, x)
@@ -183,11 +185,10 @@ individual x : Nat
 def selectLevels.{u,v} (_ : Type (max u v)) (_ : Type u) (_ : Type v) : Nat := 7
 
 -- The partial application leaves a universe constraint for the following
--- statement. Getter replay must preserve its postponement.
-/-- trace: [veil.action.cacheFieldViews] verified x -/
+-- statement. The second opening must preserve that constraint until the call to f.
+/-- trace: [veil.action.cacheFieldViews] reused x -/
 #guard_msgs(trace) in
 set_option trace.veil.action.cacheFieldViews true in
-set_option veil.action.debug.verifyFieldViewCache true in
 #compare_field_views procedure postponedUniverse {
   let f := selectLevels Type
   return x + f Nat Type
