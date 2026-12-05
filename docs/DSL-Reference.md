@@ -476,6 +476,9 @@ states and is preserved by every action:
 #check_invariants
 ```
 
+A module can omit `safety` and `invariant` clauses. In that case,
+`#check_invariants` still checks `doesNotThrow` for the initializer and actions.
+
 Results are streamed into an InfoView widget. For clauses that are not
 preserved, clicking on the clause reveals a _counterexample to induction_
 (CTI): a pre-state satisfying the invariant, a transition, and a post-state
