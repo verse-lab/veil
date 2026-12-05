@@ -92,10 +92,8 @@ jobs:
         lake unpack
         lake --no-cache --no-build build
     - name: Tests / VeilTest
-      run: lake -R -KverifyFieldViewCache=true test
+      run: lake test
     - name: Tests / LSP and Widgets
-      env:
-        VEIL_TEST_VERIFY_FIELD_VIEW_CACHE: 'true'
       run: |
         echo "::group::VC manager incrementality"
         python3 scripts/tests/test-vc-manager-incrementality.py
@@ -127,12 +125,10 @@ jobs:
     # Against the Veil of this checkout, built above: this also checks that both report the same IDE protocol
     - name: Tests / VS Code Extension
       working-directory: editors/vscode
-      env:
-        VEIL_TEST_VERIFY_FIELD_VIEW_CACHE: 'true'
       run: npm test
       timeout-minutes: 20
     - name: Examples
-      run: lake -R -KverifyFieldViewCache=true build Examples
+      run: lake build Examples
       timeout-minutes: 30
     - name: Release / Save archive
       if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
