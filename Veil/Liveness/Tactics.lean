@@ -329,7 +329,9 @@ def elabLivenessNarrowAction : DesugarTacticM Unit := veilWithMainContext do
   let some nextHyp := nextHyp? | return
   -- Simplify `Next` first
   veilWithMainContext do
-    let simps := #[labelCases, assembledNextTr]
+    -- The abstract transition lemma uses a right-associated disjunction.
+    let simps := #[labelCases, assembledNextTr] ++
+      (if usesIndexedActionTags actions.size then #[mkIdent ``_root_.or_assoc] else #[])
     veilEvalTactic (← `(tactic| simp only [$[$simps:ident],*] at $(mkIdent nextHyp.userName):ident))
   -- Drop the branches in `Next` by `simp` with negative action hypotheses
   if !negActHyps.isEmpty then
