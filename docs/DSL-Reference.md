@@ -281,7 +281,10 @@ Specifications with more than 244 actions use grouped labels internally. Use
 the same action names in `match` patterns, temporal properties, and symbolic
 traces. Both model checkers report the action name and its arguments. An action
 with an empty parameter type contributes no label values. Veil can still
-construct a default label from an action in another group.
+construct a default label from an action in another group. Symbolic action
+tags also retain their names at every size. For example, `reprStr ActionTag_IndT.send`
+produces `send`, and `Lean.toJson ActionTag_IndT.send` produces the JSON string
+`"send"`.
 
 #### Procedures
 

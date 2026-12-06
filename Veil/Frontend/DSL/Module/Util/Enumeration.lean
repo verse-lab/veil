@@ -37,11 +37,25 @@ type rules out unused indices and keeps every named tag available to Lean client
 SMT queries use its natural-number value, constrained by the action disjunct. -/
 def mkIndexedActionTags (elems : Array Ident) : CommandElabM (Array Command) := do
   let name := Ident.toEnumConcreteType actionTagType
-  let typeDecl ← `(command| abbrev $name := Fin $(Syntax.mkNatLit elems.size))
+  -- Keep the bound as a module-specific definition. Instance search can then
+  -- distinguish its tags from ordinary Fin values and from other modules of
+  -- the same size, while all Fin operations still use the original index.
+  let count := mkVeilImplementationDetailIdent `actionTagCount
+  let names := mkVeilImplementationDetailIdent `actionTagNames
+  let countDecl ← `(command| def $count : Nat := $(Syntax.mkNatLit elems.size))
+  let nonzero ← `(command| instance : NeZero $count := ⟨by decide⟩)
+  let typeDecl ← `(command| abbrev $name := Fin $count)
+  let strings := elems.map fun el => Syntax.mkStrLit el.getId.eraseMacroScopes.getString!
+  -- The kernel can check a long array's size past the elaborator's recursion limit.
+  let table ← `(command| def $names : Vector String $count := ⟨#[$[$strings],*], by decide +kernel⟩)
+  let reprInst ← `(command| instance : Repr $name where
+    reprPrec tag _ := Std.Format.text (Vector.get $names tag))
+  let jsonInst ← `(command| instance : Lean.ToJson $name where
+    toJson tag := Lean.Json.str (Vector.get $names tag))
   let tags ← elems.mapIdxM fun i el => do
     let tag := Lean.mkIdent (name.getId ++ el.getId)
     `(command| @[match_pattern] abbrev $tag : $name := ⟨$(Syntax.mkNatLit i), by decide⟩)
-  return #[typeDecl] ++ tags
+  return #[countDecl, nonzero, typeDecl, table, reprInst, jsonInst] ++ tags
 
 /-- Generate a concrete inductive type and instances for an enum-like type.
     Used for both user-defined enums and generated ActionTag types. -/
