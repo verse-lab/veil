@@ -38,6 +38,17 @@ elab "veil_enum_nodup% " enumId:Lean.Parser.ident : term => do
   let owner ← resolveGlobalConstNoOverload enumId
   return mkConst (generatedName `Enumeration owner `enumList_nodup)
 
+/-- The concrete tag of a wide module is its declaration-order index. The finite
+type rules out unused indices and keeps every named tag available to Lean clients.
+SMT queries use its natural-number value, constrained by the action disjunct. -/
+def mkIndexedActionTags (elems : Array Ident) : CommandElabM (Array Command) := do
+  let name := Ident.toEnumConcreteType actionTagType
+  let typeDecl ← `(command| abbrev $name := Fin $(Syntax.mkNatLit elems.size))
+  let tags ← elems.mapIdxM fun i el => do
+    let tag := Lean.mkIdent (name.getId ++ el.getId)
+    `(command| @[match_pattern] abbrev $tag : $name := ⟨$(Syntax.mkNatLit i), by decide⟩)
+  return #[typeDecl] ++ tags
+
 /-- Generate a concrete inductive type and instances for an enum-like type.
     Used for both user-defined enums and generated ActionTag types. -/
 def mkEnumConcreteType {m} [Monad m] [MonadQuotation m] [MonadResolveName m] (id : Ident) (elems : Array Ident) : m (Array (TSyntax `command)) := do

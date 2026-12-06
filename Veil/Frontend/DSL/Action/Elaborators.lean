@@ -1022,7 +1022,9 @@ def Module.defineTransitionAbstractForNext (mod : Module) : TermElabM Unit := do
     (← `(bracketedBinder| ($s₁ : $environmentState)) ),
     (← `(bracketedBinder| ($idxs : $(mkIdent ``List) ($(mkIdent ``Fin) $(Syntax.mkNatLit actions.size)))) )]
 
-  elabBinders allBinders fun vs => withoutErrToSorry do
+  let depth := if usesIndexedActionTags actions.size && (← MonadRecDepth.getMaxRecDepth) != 0 then
+    4 * actions.size else 0
+  withAtLeastMaxRecDepth depth <| elabBinders allBinders fun vs => withoutErrToSorry do
     let rss := vs.extract params.size (params.size + 3)
     let pairType ← elabType (← `((ts : List Type) × (IteratedPred ts × IteratedPred ts)))
     let sortIdents ← mod.uninterpretedParamIdents

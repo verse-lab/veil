@@ -276,6 +276,11 @@ action recv (sender n next : node) {
 }
 ```
 
+Each action has a label that carries its arguments, such as `Label.send n next`.
+Specifications with more than 244 actions use grouped labels internally. Use
+the same action names in `match` patterns, temporal properties, and symbolic
+traces. Both model checkers report the action name and its arguments.
+
 #### Procedures
 
 Internal helper routines that can be called from actions and other procedures,

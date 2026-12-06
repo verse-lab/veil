@@ -170,7 +170,10 @@ def classifyTraceModelValues (model : Model) (mod : Module) (numStates : Nat)
   let mut transitionTags : Std.HashMap Nat Expr := {}
   let mut specificActionParams : Std.HashMap (Nat × Nat) Expr := {}
   let mut anyActionParams : Std.HashMap (Nat × Name × Nat) Expr := {}
-  let mut tagToAction : Std.HashMap Nat Name := {}
+  let actions := mod.actions
+  let mut tagToAction : Std.HashMap Nat Name := if usesIndexedActionTags actions.size then
+    .ofList (actions.toList.mapIdx fun i act => (i, act.name))
+  else {}
   let mut extraVals : Array (Expr × Expr) := #[]
 
   for (nameExpr, valueExpr) in model.values do
@@ -212,7 +215,7 @@ def classifyTraceModelValues (model : Model) (mod : Module) (numStates : Nat)
 /-! ## Label Construction -/
 
 /-- Resolve the action name from a tag expression using the tag-to-action mapping.
-    The tag is a Fin value, and we use the mapping built from `__veil_tag.*` entries.
+    Abstract tags use the values of `__veil_tag.*`. Numeric tags use declaration order.
     Returns (actionName, tagValue) if resolved, or none otherwise. -/
 def resolveActionFromTag (ctx : ModelContext) (tagExpr : Expr)
     (tagToAction : Std.HashMap Nat Name) : IO (Option (Name × Nat)) := do

@@ -132,11 +132,12 @@ tag and arguments. The step is written with the normalized transition relation `
 given. A module without actions has no transitions. -/
 def stepDisjunction (trNorm? : Option Name) (i : Nat) (curr next : Ident) :
     TermElabM (Term × Array (TSyntax ``bracketedBinder)) := do
-  if ctx.mod.actions.isEmpty then return (← `(False), #[])
+  let acts := ctx.mod.actions
+  if acts.isEmpty then return (← `(False), #[])
   let tag := mkIdent (.mkSimple s!"_tr{i}_tag")
-  let mut binders := #[← `(bracketedBinder| ($tag : $actionTagType))]
+  let mut binders := #[← `(bracketedBinder| ($tag : $(symbolicActionTagType acts.size)))]
   let mut disjuncts := #[]
-  for act in ctx.mod.actions do
+  for (act, k) in acts.zipIdx do
     let (_, params) ← ctx.mod.declarationAllParams act.name act.declarationKind
     let args := params.mapIdx fun j p ↦
       mkIdent (.mkSimple s!"_tr{i}_act_{act.name}_arg{j}_{p.name}")
@@ -146,9 +147,9 @@ def stepDisjunction (trNorm? : Option Name) (i : Nat) (curr next : Ident) :
     let step ← match trNorm? with
       | some n => `($(mkIdent n) $(ctx.sorts)* $(ctx.th) $curr $lbl $next)
       | none => `(($(ctx.rtsExpr)).$(mkIdent `tr) $(ctx.th) $curr $lbl $next)
-    let tagValue := mkIdent (actionTagEnumInstName ++ act.name)
+    let tagValue := symbolicActionTag acts.size k act.name
     disjuncts := disjuncts.push (← `(($tag = $tagValue ∧ $step)))
-  return (← repeatedOr disjuncts, binders)
+  return (← actionDisjunction disjuncts, binders)
 
 /-- The statement of query `q`: the negation of its conjunction, universally quantified over the
 module's sorts and instances, the `ActionTag` type when there are transitions, the tag, argument
@@ -170,7 +171,7 @@ def statement (trNorm? : Option Name) (q : Query) : TermElabM Term := do
     conj := conj ++ (← ctx.applyPreds lits last)
     binders := binders ++
       (← vars.mapIdxM fun i s ↦ `(bracketedBinder| ($(varIdent i) : $(mkIdent s))))
-  let tagBinders ← if q.steps > 0 && !ctx.mod.actions.isEmpty then
+  let tagBinders ← if q.steps > 0 && !ctx.mod.actions.isEmpty && !usesIndexedActionTags ctx.mod.actions.size then
       pure #[← `(bracketedBinder| ($actionTagType : Type)),
         ← `(bracketedBinder|
           ($actionTagEnumInst : $(Ident.toEnumClass actionTagType) $actionTagType))]
