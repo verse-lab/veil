@@ -287,8 +287,33 @@ def elabLivenessNarrowInit : DesugarTacticM Unit := veilWithMainContext do
   let _ ← applyTransitionAbstract findHypHeadedByConst
     (toTransitionName (toExtName initializerName)) (toTransitionAbstractName (toExtName initializerName))
 
-/-- General handling of both `Next` and other non-`Init` actions. -/
-def elabLivenessNarrowAction : DesugarTacticM Unit := veilWithMainContext do
+/-- Lift the action-specific abstraction lemmas through the actual disjunction
+left by pruning. This preserves both the grouping and existential witnesses
+without reducing an index lookup in a list of all the module's actions. -/
+private partial def abstractActionBranches (source : Expr) : MetaM Expr := do
+  match_expr source with
+  | Or left right =>
+    mkAppM ``Or.imp #[← abstractActionBranches left, ← abstractActionBranches right]
+  | Exists dom pred =>
+    let name := if pred.isLambda then pred.bindingName! else `arg
+    withLocalDeclD name dom fun x => do
+      let branch ← abstractActionBranches (pred.beta #[x])
+      mkAppM ``Exists.imp #[← mkLambdaFVars #[x] branch]
+  | False => return ← mkAppOptM ``id #[some source]
+  | _ =>
+    let .const (.str act "tr") us := source.getAppFn
+      | throwError "expected an action transition, got {source}"
+    -- Each action's abstraction lemma takes exactly the transition's arguments
+    -- and proves an implication at those same arguments.
+    return mkAppN (mkConst (toTransitionAbstractName act) us) source.getAppArgs
+
+elab "veil_abstract_action_branches% " h:term : term => do
+  let h ← Term.elabTerm h none
+  return mkApp (← abstractActionBranches (← inferType h)) h
+
+/-- Narrow concrete transitions. Return the name of a grouped hypothesis so
+its equivalent updates can be simplified after concretizing the state. -/
+private def narrowAction : DesugarTacticM (Option Name) := veilWithMainContext do
   let mod ← getCurrentModule (errMsg := "liveness_narrow_action: not inside a Veil module")
   let nextStepHyps ← getHypDeclsByFinding findHypsContainingConst assembledNextStepName
   unless nextStepHyps.isEmpty do
@@ -324,20 +349,22 @@ def elabLivenessNarrowAction : DesugarTacticM Unit := veilWithMainContext do
     for actName in posActHyps do
       let _ ← applyTransitionAbstract findHypHeadedByConst
         (toTransitionName (toExtName actName)) (toTransitionAbstractName (toExtName actName))
-    return
+    return none
   -- Otherwise, consider negative actions and `Next`
-  let some nextHyp := nextHyp? | return
+  let some nextHyp := nextHyp? | return none
   -- Simplify `Next` first
   veilWithMainContext do
-    -- The abstract transition lemma uses a right-associated disjunction.
-    let simps := #[labelCases, assembledNextTr] ++
-      (if usesIndexedActionTags actions.size then #[mkIdent ``_root_.or_assoc] else #[])
-    veilEvalTactic (← `(tactic| simp only [$[$simps:ident],*] at $(mkIdent nextHyp.userName):ident))
+    veilEvalTactic (← `(tactic| simp only [$labelCases:ident, $assembledNextTr:ident] at $(mkIdent nextHyp.userName):ident))
   -- Drop the branches in `Next` by `simp` with negative action hypotheses
   if !negActHyps.isEmpty then
     let simps := toClear ++ (#[``_root_.false_or, ``_root_.or_false].map Lean.mkCIdent)
     veilWithMainContext do
       veilEvalTactic (← `(tactic| (simp only [$[$simps:ident],*] at $(mkIdent nextHyp.userName):ident) ; clear $[$toClear:ident]* ))
+  if usesIndexedActionTags actions.size then
+    let h := mkIdent nextHyp.userName
+    veilWithMainContext do
+      veilEvalTactic (← `(tactic| replace $h:ident := veil_abstract_action_branches% $h))
+    return some nextHyp.userName
   -- Keep "active" branches
   let activeIdxs := Array.range actions.size |>.filter fun i => negActHyps.all (fun (_, idx) => idx != i)
   -- Construct `Fin` indices directly and disable `Fin.reduceFinMk` below so their values
@@ -358,6 +385,10 @@ def elabLivenessNarrowAction : DesugarTacticM Unit := veilWithMainContext do
         ($(mkVeilImplementationDetailIdent `idxs) := [$activeIdxsList,*])
         ($(mkVeilImplementationDetailIdent `r₀) := $(mkIdent `th))
         _ _ $(mkIdent nextHyp.userName):ident ; dsimp [$[$dsimps:ident],*, -$(mkIdent ``Fin.reduceFinMk):ident] at $(mkIdent nextHyp.userName):ident))
+  return none
+
+/-- General handling of both `Next` and other non-`Init` actions. -/
+def elabLivenessNarrowAction : DesugarTacticM Unit := discard narrowAction
 
 /-! ## Common pipeline -/
 
@@ -402,7 +433,7 @@ def elabUnveilTemporal : DesugarTacticM Unit := do
   -- Narrowing
   -- elabLivenessNarrowNext
   elabLivenessNarrowInit
-  elabLivenessNarrowAction
+  let groupedHyp? ← narrowAction
   elabLivenessNarrowEnabled
   elabLivenessNarrowAssumptions
   elabLivenessNarrowInvariants
@@ -424,6 +455,12 @@ def elabUnveilTemporal : DesugarTacticM Unit := do
   veilWithMainContext do
     veilEvalTactic (← elabSimplifyBeforeConcretizeWp (fast := true) (simpHinv := true))
   elabUnfoldConcretizedFieldTypes
+  if let some h := groupedHyp? then veilWithMainContext do
+    -- Different actions can unfold to the same state update. Coalesce these
+    -- branches before the next tactic spends case splits on identical facts.
+    if let some decl := (← getLCtx).findFromUserName? h then
+      if decl.type.isAppOf ``Or then
+        veilEvalTactic (← `(tactic| simp only [or_self, or_self_left, or_self_right] at $(mkIdent h):ident))
 
 /-- Present equality of Boolean fields propositionally to the SMT Bool embedding.
 Leave literal comparisons alone so the rewrite does not recurse on `b = true`. -/

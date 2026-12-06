@@ -274,7 +274,7 @@ private def Module.labelInductive [Monad m] [MonadQuotation m] [MonadExceptOf Ex
     `(Command.ctor| | $(mkIdent a.name):ident $(← a.binders)* : $labelT)
   let reprClass := if name.getId == labelTypeName then ``Repr else ``ConstructorRepr
   let classes := #[``DecidableEq, reprClass, ``ToJson, ``Display, ``Hashable, ``Enumeration, ``FinEncodableInjOnly]
-  let instances := (if ctors.isEmpty then classes else classes ++ #[``Inhabited, ``Nonempty]).map Lean.mkIdent
+  let instances := (if ctors.isEmpty || name.getId != labelTypeName then classes else classes ++ #[``Inhabited, ``Nonempty]).map Lean.mkIdent
   `(inductive $name $(← mod.uninterpretedParamBinders)* where $[$ctors]* deriving $[$instances:ident],*)
 
 private def labelAlternatives [Monad m] [MonadQuotation m] [MonadExceptOf Exception m]
@@ -363,8 +363,31 @@ private def Module.labelGroupDecls [Monad m] [MonadQuotation m] [MonadExceptOf E
       labelT := ← `($(mkIdent name) $(← mod.uninterpretedParamIdents)*)
       alternatives := ← labelAlternatives labelTypeName group }
 
-def Module.assembleLabel [Monad m] [MonadQuotation m] [MonadExceptOf Exception m]
-    [AddErrorMessageContext m] (mod : Module) : m (Array Command × Module) := do
+/-- Choose a witness from the complete action list. As in Lean's deriving
+handler, first try without any assumptions on the sorts. Section variables
+let Lean retain only the instances actually used by the chosen constructor. -/
+private def Module.labelWitnessInstance (mod : Module) (cls : Name) : CommandElabM Command := do
+  let params ← (← mod.uninterpretedParamBinders).mapM mkImplicitBinder
+  let classId := Lean.mkIdent cls
+  let paramIds ← mod.uninterpretedParamIdents
+  let sortIds : Array Ident ← liftTermElabM <| elabBinders params fun xs =>
+    (xs.zip paramIds).filterMapM fun (x, id) => do
+      return if ← isType x then some id else none
+  let instIds ← sortIds.mapM fun s => Term.mkFreshIdent s
+  let insts ← (instIds.zip sortIds).mapM fun (i, s) => `(bracketedBinder| [$i : $classId $s])
+  let witness := Lean.mkIdent (if cls == ``Inhabited then ``default else ``Classical.ofNonempty)
+  let candidates ← mod.actions.mapM fun (act : ProcedureSpecification) => do
+    let ctor := Lean.mkIdent (labelTypeName ++ act.name)
+    let fields := Array.replicate act.params.size witness
+    `(tactic| exact $ctor $fields*)
+  let choose ← `(tactic| first $[| $candidates:tactic]* | fail "no action supplies a label witness")
+  let choose ← if instIds.isEmpty then pure choose else
+    `(tactic| first | (clear $[$instIds:ident]*; $choose:tactic) | $choose:tactic)
+  let cmd ← `(command| instance : $classId $(← mod.labelTypeStx) := ⟨by $choose:tactic⟩)
+  if params.isEmpty then return cmd
+  `(command| variable $params* $insts* in $cmd:command)
+
+def Module.assembleLabel (mod : Module) : CommandElabM (Array Command × Module) := do
   let actions := mod.actions
   let (leafDecls, labelDef, aliases, casesLemma) ←
     if usesIndexedActionTags actions.size then do
@@ -375,7 +398,8 @@ def Module.assembleLabel [Monad m] [MonadQuotation m] [MonadExceptOf Exception m
       let casesLemma ← `(command| set_option linter.unusedSectionVars false in
         theorem $labelCases ($P : $(← mod.labelTypeStx) → Prop) :
           (∃ l, $P l) ↔ $(group.alternatives) := by simp only [$[$lemmas:ident],*])
-      pure (group.leafDecls, labelDef, group.aliases, casesLemma)
+      let instances ← #[``Inhabited, ``Nonempty].mapM mod.labelWitnessInstance
+      pure (group.leafDecls, labelDef, group.aliases ++ instances, casesLemma)
     else
       pure (#[], ← mod.labelInductive labelType actions, #[], ← mod.labelLeafCases labelTypeName actions)
   let mod ← mod.registerDerivedDefinition {
