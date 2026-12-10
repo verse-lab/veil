@@ -1,19 +1,14 @@
 import Lake
 open Lake DSL System
 
-require smt from git "https://github.com/verse-lab/lean-smt.git" @ "b8633e75c15b51134b4e6d6d3d15668d959e519f"
-require Loom from git "https://github.com/verse-lab/loom.git" @ "dc269f28f868233c64c96ccdf3b680558fc54186"
-require VerifiedHAMT from git "https://github.com/verse-lab/VerifiedHAMT.git" @ "244601f8deb02c0d6d8f855bebc4bbe368ad0c98"
-require Lasso from git "https://github.com/verse-lab/Lasso.git" @ "74515461312c16e466a0fbd1f0debc1acae564ad"
-require lentil from git "https://github.com/verse-lab/Lentil.git" @ "75fb39dffb8cd2750cf9b3e1e98791ca849352ed"
+require smt from git "https://github.com/verse-lab/lean-smt.git" @ "cc0a5f48a7a1109a2a2f935d8e222d5d5e512053"
+require Loom from git "https://github.com/verse-lab/loom.git" @ "2eb9326c97da6a4a1b52ccc246f9fb2e369116a9"
+require VerifiedHAMT from git "https://github.com/verse-lab/VerifiedHAMT.git" @ "74fddb4b3dad649c9861a4448ad10d3c8c1a925b"
+require Lasso from git "https://github.com/verse-lab/Lasso.git" @ "4e7d99987a6297ea3e83de417ef75e91180aab59"
+require lentil from git "https://github.com/verse-lab/Lentil.git" @ "9659a16e2b4e1c234644e2ac930733b3841d1aec"
 
 require batteries from git "https://github.com/leanprover-community/batteries" @ "v4.36.0"
 require aesop from git "https://github.com/leanprover-community/aesop" @ "v4.36.0"
-
--- lean-smt pins these at their Lean v4.35.0 versions. The root package's requirements take precedence.
-require auto from git "https://github.com/leanprover-community/lean-auto.git" @ "v4.36.0"
-require cvc5 from git "https://github.com/abdoo8080/lean-cvc5.git" @ "8744fd2b77e226858177cd41de600b7ff6041fa9"
-require Qq from git "https://github.com/leanprover-community/quote4" @ "v4.36.0"
 
 require proofwidgets from git "https://github.com/leanprover-community/ProofWidgets4" @ "2f0f3520daeac2d9310ff25b7a877a0e5cdaa203"
 
