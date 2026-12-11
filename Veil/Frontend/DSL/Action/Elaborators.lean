@@ -1005,29 +1005,15 @@ where
       rfl)
     proveAndCheck tac goal nm "source → target (native transition case)"
 
+open Meta in
 def Module.defineTransitionAbstractForNext (mod : Module) : TermElabM Unit := do
-  -- Completely syntax-based approach here
   let actions := mod.actions
-  if actions.isEmpty then
-    return
-  -- Sanity check
-  for act in actions do
-    let _ ← resolveGlobalConstNoOverloadCore <| toTransitionAbstractName <| toExtName act.name
-
-  -- Prepare
-  let [r₀, s₀, s₁, r₀', s₀', s₁', idxs] := [`r₀, `s₀, `s₁, `r₀', `s₀', `s₁', `idxs].map mkVeilImplementationDetailIdent | unreachable!
-  let sortIdents ← mod.uninterpretedParamIdents
-  let abstractStateSortTerm ← `($fieldAbstractDispatcher $sortIdents*)
-  let abstractStateTypeTerm ← `($stateIdent $abstractStateSortTerm)
-  let theoryTy ← `($theoryIdent $sortIdents*)
-  let hole ← `(term| _ )
-
-  let absr₀ ← `($(mkIdent ``readFrom) $r₀)
-  let absst₀ ← mod.toAbstractStateBodyStx (← `($(mkIdent ``getFrom) $s₀)) abstractStateSortTerm
-  let absst₁ ← mod.toAbstractStateBodyStx (← `($(mkIdent ``getFrom) $s₁)) abstractStateSortTerm
-
+  if actions.isEmpty then return
+  let theoremNames ← actions.mapM fun act =>
+    resolveGlobalConstNoOverloadCore <| toTransitionAbstractName <| toExtName act.name
+  let [r₀, s₀, s₁, idxs] := [`r₀, `s₀, `s₁, `idxs].map mkVeilImplementationDetailIdent | unreachable!
   let some dk := mod._declarations[assembledNextName]?
-    | throwError "simplifyLocalRPropCore: {assembledNextName} not found in module declarations"
+    | throwError m!"defineTransitionAbstractForNext: {assembledNextName} not found in module declarations"
   let (params, _) ← mod.declarationAllParams assembledNextName dk
   let binders ← params.mapM fun x => x.binder >>= mkImplicitBinder
   let allBinders : Array (TSyntax ``Lean.Parser.Term.bracketedBinder) := binders ++ [
@@ -1036,35 +1022,52 @@ def Module.defineTransitionAbstractForNext (mod : Module) : TermElabM Unit := do
     (← `(bracketedBinder| ($s₁ : $environmentState)) ),
     (← `(bracketedBinder| ($idxs : $(mkIdent ``List) ($(mkIdent ``Fin) $(Syntax.mkNatLit actions.size)))) )]
 
-  let res ← actions.mapM fun s => do
-    let tr := Lean.mkIdent <| toTransitionName <| toExtName s.name
-    let (allModParams, actualParams) ← mod.declarationAllParams s.name s.declarationKind
-    let allParams := allModParams ++ actualParams
-    let allArgs ← allParams.mapM (·.arg)
-    let actualBinders ← actualParams.mapM fun x => x.binder >>= bracketedBinderToFunBinder
-    let specializedArgs := Module.declareTransitionWeakeningLemma.specializeArgsForStateAbstractStx allParams allArgs theoryTy abstractStateTypeTerm abstractStateSortTerm hole
-    let lhs ← mkFunSyntax actualBinders <| ← `(term| @$tr $allArgs* $r₀ $s₀ $s₁)
-    let rhs ← mkFunSyntax actualBinders <| ← `(term| @$tr $specializedArgs* $r₀' $s₀' $s₁')
-    let placeholders := Array.replicate actualParams.size hole
-    let trPair ← `(⟨[$placeholders,*], ($lhs, $rhs)⟩)
-    let thm ← mkFunSyntax actualBinders <| ← `(@$(mkIdent <| toTransitionAbstractName <| toExtName s.name) $allArgs* $r₀ $s₀ $s₁)
-    pure (trPair, thm)
-  let (actionTrPairs, actionTrAbstractProofs) := res.unzip
-  let bigAndProof := actionTrAbstractProofs.foldr (β := Term) (init := mkIdent ``True.intro) fun pf acc =>
-    Syntax.mkApp (mkIdent ``And.intro) #[pf, acc]
-  -- Long list literals can postpone elaboration of the pairs needed to type the proof.
-  let body ←
-    `(letI $r₀' := $absr₀
-      letI $s₀' := $absst₀
-      letI $s₁' := $absst₁
-      let_mvar% ?pairs := [$actionTrPairs,*];
-      $(mkIdent ``IteratedPred.bigor_exists_implies) ?pairs
-        (wait_if_contains_mvar% ?pairs; $bigAndProof) $idxs)
-  elabBinders allBinders fun vs => do
-    let proof ← withoutErrToSorry <| elabTermAndSynthesize (← `(by classical exact $body)) none
-    let proof ← Meta.mkLambdaFVars vs proof >>= instantiateMVars
-    let statement ← Meta.inferType proof
-    discard <| addVeilTheorem (toTransitionAbstractName assembledNextName) statement proof
+  elabBinders allBinders fun vs => withoutErrToSorry do
+    let rss := vs.extract params.size (params.size + 3)
+    let pairType ← elabType (← `((ts : List Type) × (IteratedPred ts × IteratedPred ts)))
+    let sortIdents ← mod.uninterpretedParamIdents
+    let sort ← `($fieldAbstractDispatcher $sortIdents*)
+    let r' ← mkAppM ``readFrom #[rss[0]!]
+    let abstractState (s : Ident) := do
+      let body ← mod.toAbstractStateBodyStx (← `($(mkIdent ``getFrom) $s)) sort
+      elabTermAndSynthesize body none
+    let s₀' ← abstractState s₀
+    let s₁' ← abstractState s₁
+    -- Concrete state projections can be large. Let-bind them once so kernel
+    -- checking each action only has to unfold the shared abstract state.
+    let buildProof (ar as₀ as₁ : Expr) : TermElabM Expr := do
+      let entries ← (actions.zip theoremNames).mapM fun (act, thm) => do
+        let (modParams, actParams) ← mod.declarationAllParams act.name act.declarationKind
+        let args ← modParams.mapM fun p => do
+          if p.name.isAnonymous then return none
+          return some (← getFVarFromUserName p.name)
+        let head ← Tactic.classical <| mkAppOptM thm args
+        forallBoundedTelescope (← inferType head) (some actParams.size) fun xs _ => do
+          let h := mkAppN (mkAppN head xs) rss
+          let .forallE _ source (.app (.app (.app abstractTr _) _) _) _ ← inferType h
+            | throwError "expected a transition implication from {thm}"
+          -- Reuse the specialization in the action theorem. Only its last three
+          -- arguments change to the let-bound theory and states above.
+          let target := mkApp3 abstractTr ar as₀ as₁
+          let ts ← mkListLit (mkSort .one) (← xs.toList.mapM fun x => inferType x)
+          let preds ← mkAppM ``Prod.mk #[← mkLambdaFVars xs source, ← mkLambdaFVars xs target]
+          let pair ← mkAppOptM ``Sigma.mk #[none, some pairType.appArg!, some ts, some preds]
+          return (pair, ← mkForallFVars xs (← mkArrow source target), ← mkLambdaFVars xs h)
+      let pairs ← mkListLit pairType (entries.toList.map (·.1))
+      -- Construct the conjunction with its types, avoiding elaboration against
+      -- a fold over the entire list of dependent pairs.
+      let (_, allProofs) := entries.foldr (init := (Lean.mkConst ``True, Lean.mkConst ``True.intro))
+        fun (_, ty, proof) (tail, tailProof) =>
+          (mkAnd ty tail, mkApp4 (mkConst ``And.intro) ty tail proof tailProof)
+      return mkApp3 (mkConst ``IteratedPred.bigor_exists_implies) pairs allProofs vs.back!
+    -- Action theorem arguments are looked up by name in this local context.
+    let app ← withLetDecl (← mkFreshUserName `ar) (← inferType r') r' fun ar => do
+      withLetDecl (← mkFreshUserName `as₀) (← inferType s₀') s₀' fun as₀ => do
+        withLetDecl (← mkFreshUserName `as₁) (← inferType s₁') s₁' fun as₁ => do
+          let app ← buildProof ar as₀ as₁
+          mkLetFVars #[ar, as₀, as₁] app (generalizeNondepLet := false)
+    let proof ← mkLambdaFVars vs app >>= instantiateMVars
+    discard <| addVeilTheorem (toTransitionAbstractName assembledNextName) (← inferType proof) proof
 
 -- NOTE: Currently, the following only works for actions
 open Meta AuxiliaryDefinitions in
