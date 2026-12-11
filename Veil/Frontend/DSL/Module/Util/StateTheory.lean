@@ -1,5 +1,7 @@
 module
 
+meta import all Lean.Elab.Tactic.Ext
+
 public meta import Veil.Frontend.DSL.Module.Util.Basic
 public meta import Veil.Frontend.DSL.State.ConcreteRegistry
 public meta import Veil.Frontend.DSL.Infra.Quantifiers
@@ -267,6 +269,48 @@ where
   mkDisplayInstance : m Command := do
     `(veil_deriving $(mkIdent ``Veil.Display) for $theoryIdent with_priority low)
 
+/-- Use the constructor's injectivity equation at the two states' projections.
+Veil generates `State` with independent fields, so structure eta gives the
+same equality and right-associated conjunction as Lean's extensionality API. -/
+private def stateProjectionEquality (state : InductiveVal) (injectivity : Expr)
+    (fieldCount : Nat) (params : Array Expr) (x y : Expr) : Expr :=
+  let fields := (Array.range fieldCount).map (Lean.mkProj state.name)
+  mkAppN injectivity (params ++ fields.map (· x) ++ fields.map (· y))
+
+private def addStateExtTheorem (name : Name) (levels : List Name) (statement proof : Expr) : TermElabM Unit := do
+  addDecl <| .thmDecl { name, levelParams := levels, «type» := statement, value := proof }
+  modifyEnv (addProtected · name)
+  addDeclarationRangesFromSyntax name (← getRef)
+
+/-- Predeclare the two theorems consumed by `[ext] State`. Keep Lean's theorem
+names, types, and registration, while avoiding successive field substitutions. -/
+private def defineStateExtTheorems (stateName : Name) : TermElabM Unit := do
+  let state ← getConstInfoInduct stateName
+  let fieldCount := (getStructureFields (← getEnv) stateName).size
+  -- An empty state has no constructor injectivity theorem. Lean handles it directly.
+  if fieldCount == 0 then return
+  let injectivity ← mkConstWithLevelParams (stateName ++ `mk.injEq)
+  let extName := stateName ++ `ext
+  let extIffName := stateName ++ `ext_iff
+  let projectionEquality (xs : Array Expr) :=
+    stateProjectionEquality state injectivity fieldCount (xs.take state.numParams)
+      xs[state.numParams]! xs[state.numParams + 1]!
+  let extType ← Lean.Elab.Tactic.Ext.mkExtType stateName true
+  let extProof ← Meta.forallTelescope extType fun xs _ => do
+    let fieldEqualities := xs.toList.drop (state.numParams + 2)
+    let conjunction ← Meta.mkAndIntroN fieldEqualities
+    Meta.mkLambdaFVars xs (← Meta.mkEqMPR (projectionEquality xs) conjunction)
+  addStateExtTheorem extName state.levelParams extType extProof
+  let extIffType ← Lean.Elab.Tactic.Ext.mkExtIffType extName
+  let extIffProof ← Meta.forallTelescope extIffType fun xs goal => do
+    let args := goal.getAppArgs.push (projectionEquality xs)
+    Meta.mkLambdaFVars xs (mkAppN (Lean.mkConst ``Iff.of_eq) args)
+  addStateExtTheorem extIffName state.levelParams extIffType extIffProof
+
+/-- Internal command emitted just before `[ext] State` by the state generator. -/
+elab "veil_define_state_ext " state:Lean.Parser.ident : command => liftTermElabM do
+  defineStateExtTheorems (← resolveGlobalConstNoOverloadCore state.getId)
+
 /-! ## Public Structure Declaration APIs -/
 
 def Module.declareTheoryStructure [Monad m] [MonadQuotation m] [MonadExceptOf Exception m] [AddErrorMessageContext m] (mod : Module) : m (Module × Array Syntax) := do
@@ -291,11 +335,12 @@ def Module.declareFieldsAbstractedStateStructure [Monad m] [MonadQuotation m] [M
   let smtAttr : Array Syntax ← if mod.mutableComponents.isEmpty then pure #[] else
     let tmp : Syntax ← `(attribute [$(mkIdent `smtSimp):ident] $(mkIdent $ stateName ++ `mk ++ `injEq):ident)
     pure #[tmp]
+  let defineExt ← `(command| veil_define_state_ext $stateIdent)
   let extAttr ← `(command| attribute [ext] $stateIdent)   -- cannot use `$(mkIdent `ext)` here
   let extIffAttr ← `(command| attribute [$(mkIdent `smtSimp):ident] $(mkIdent $ stateName ++ `ext_iff):ident)
   let substate : Parameter := { kind := .moduleTypeclass .environmentState, name := environmentSubStateName, «type» := ← `($(mkIdent ``IsSubStateOf) $stateStx $environmentState), userSyntax := .missing }
   let compactThms := stateIteEtaFields.elim #[] (#[·])
-  return ({ mod with parameters := mod.parameters.push substate, _declarations := mod._declarations.insert environmentSubStateName .moduleParameter }, stateDefs ++ concreteFieldRepInsts ++ abstractFieldRepInsts ++ #[enumerationInst] ++ compactThms ++ smtAttr ++ #[extAttr, extIffAttr])
+  return ({ mod with parameters := mod.parameters.push substate, _declarations := mod._declarations.insert environmentSubStateName .moduleParameter }, stateDefs ++ concreteFieldRepInsts ++ abstractFieldRepInsts ++ #[enumerationInst] ++ compactThms ++ smtAttr ++ #[defineExt, extAttr, extIffAttr])
 where
   /-- Generate `FieldRepresentation` and `LawfulFieldRepresentation` instances for a given field type dispatcher. -/
   mkFieldRepresentationInstancesCore (mod : Module)
