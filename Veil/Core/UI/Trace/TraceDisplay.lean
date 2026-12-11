@@ -41,7 +41,7 @@ structure TraceDisplayProps where
   /-- Display orientation: "vertical" or "horizontal" -/
   layout : String := "vertical"
   /-- Optional raw HTML representation of the SMT model, for displaying the unprocessed model. -/
-  rawHtml : Option Html := none
+  rawHtml : Option ProofWidgets.Html := none
   /-- Which command produced `result`. The widget picks its renderer from this
   rather than from which keys happen to be present. -/
   kind : Veil.TraceDisplay.ResultKind := .modelCheck
@@ -58,7 +58,7 @@ def displayTraceWidget (stx : Syntax) (kind : Veil.TraceDisplay.ResultKind)
     (resultJson : Json) : Elab.Command.CommandElabM Unit := do
   let props : TraceDisplayProps :=
     { result := resultJson, layout := "vertical", kind }
-  let html := Html.ofComponent TraceDisplayViewer props #[]
+  let html := ProofWidgets.Html.ofComponent TraceDisplayViewer props #[]
   Elab.Command.liftCoreM <| Widget.savePanelWidgetInfo
     (hash HtmlDisplayPanel.javascript)
     (return json% { html: $(← rpcEncode html) })
@@ -73,16 +73,13 @@ open Lean Elab Command in
 @[command_elab displayTraceCmd]
 def elabDisplayTraceCmd : CommandElab := fun
   | stx@`(#displayTrace $trace) => do
-    let t ← `(open ProofWidgets.Jsx in <TraceDisplayViewer trace={$trace} layout={"vertical"} />)
+    let t ← `(jsx%{<ProofWidgets.TraceDisplayViewer result={$trace} />})
     let html ← ← liftTermElabM <| ProofWidgets.HtmlCommand.evalCommandMHtml <| ← ``(HtmlEval.eval $t)
     liftCoreM <| Widget.savePanelWidgetInfo
       (hash HtmlDisplayPanel.javascript)
       (return json% { html: $(← rpcEncode html) })
       stx
   | stx => throwError "Unexpected syntax {stx}."
-
--- macro_rules
---  | `(#displayTrace $trace:term) => `(open ProofWidgets.Jsx in #html <TraceDisplayViewer trace={$trace} layout={"vertical"} />)
 
 end DisplayTraceCommand
 

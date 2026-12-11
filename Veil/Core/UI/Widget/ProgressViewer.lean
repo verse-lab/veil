@@ -19,7 +19,7 @@ public meta section
 
 namespace Veil.ModelChecker
 
-open Lean Server Elab Command ProofWidgets Jsx Veil.ModelChecker.Concrete RefreshComponent Recharts
+open Lean Server Elab Command ProofWidgets Veil.ModelChecker.Concrete RefreshComponent Recharts
 
 /-- Props for Recharts Tooltip (empty for default behavior). -/
 structure TooltipProps where
@@ -144,30 +144,30 @@ private def statusWithCompilation (p : Progress) : String :=
   | _ => p.status
 
 /-- Generate HTML for compilation failure message with details. -/
-private def compilationFailureHtml (err : String) : Html :=
-  <details style={json% {"marginTop": "8px"}}>
+private def compilationFailureHtml (err : String) : ProofWidgets.Html :=
+  jsx%{<details style={json% {"marginTop": "8px"}}>
     <summary style={json% {"color": "#cc6600", "cursor": "pointer", "fontSize": "12px"}}>
       Compilation failed - continuing with interpreted mode (click for details)
     </summary>
     <pre style={json% {"whiteSpace": "pre-wrap", "wordBreak": "break-word", "fontFamily": "monospace", "fontSize": "11px", "margin": "8px 0", "padding": "8px", "backgroundColor": "var(--vscode-textBlockQuote-background, #222)", "borderRadius": "4px", "maxHeight": "200px", "overflow": "auto"}}>
       {.text err}
     </pre>
-  </details>
+  </details>}
 
 /-- Generate HTML for a single log line. -/
-private def logLineHtml (line : Concrete.CompilationLogLine) : Html := Id.run do
+private def logLineHtml (line : Concrete.CompilationLogLine) : ProofWidgets.Html := Id.run do
   let timeStr := formatElapsedTime line.timestamp
   let contentStyle := if line.isError
     then json% {"color": "#ff8888"}
     else json% {"color": "#cccccc"}
-  return <div style={json% {"fontFamily": "monospace", "fontSize": "10px", "whiteSpace": "pre-wrap", "wordBreak": "break-all"}}>
+  return jsx%{<div style={json% {"fontFamily": "monospace", "fontSize": "10px", "whiteSpace": "pre-wrap", "wordBreak": "break-all"}}>
     <span style={json% {"color": "#666", "marginRight": "8px"}}>[{.text timeStr}]</span>
     <span style={contentStyle}>{.text line.content}</span>
-  </div>
+  </div>}
 
 /-- Generate HTML for live compilation log during compilation. -/
-private def compilationLogHtml (elapsedMs : Nat) (logLines : Array Concrete.CompilationLogLine) : Html :=
-  <details style={json% {"marginTop": "8px"}}>
+private def compilationLogHtml (elapsedMs : Nat) (logLines : Array Concrete.CompilationLogLine) : ProofWidgets.Html :=
+  jsx%{<details style={json% {"marginTop": "8px"}}>
     <summary style={json% {"color": "var(--vscode-descriptionForeground)", "cursor": "pointer", "fontSize": "12px"}}>
       Compilation log ({.text (toString logLines.size)} lines, {.text (formatElapsedTime elapsedMs)})
     </summary>
@@ -181,16 +181,16 @@ private def compilationLogHtml (elapsedMs : Nat) (logLines : Array Concrete.Comp
     }}>
       {.element "div" #[] (logLines.map logLineHtml)}
     </div>
-  </details>
+  </details>}
 
 /-- Common style for right-aligned text. -/
 private def rightAlignStyle : Json := json% {"textAlign": "right"}
 
-private def statRow (label value : String) : Html :=
-  <tr>
+private def statRow (label value : String) : ProofWidgets.Html :=
+  jsx%{<tr>
     <td style={json% {"paddingRight": "12px"}}>{.text label}</td>
     <td style={rightAlignStyle}>{.text value}</td>
-  </tr>
+  </tr>}
 
 /-- The action of a label and its arguments, as a trace shows them: a constructor's name, and its
 arguments as `k=v, …` (`ValueDisplay.ctor?`). Any other label is an action of its own, without
@@ -256,7 +256,7 @@ private def gridRowStyle (highlight : Bool := false) : Json :=
 private def variantNumStyle : Json := json% {"textAlign": "right", "color": "#aaa", "fontSize": "10px"}
 
 /-- Render a single variant row (for expanded view): a label's arguments and its statistics. -/
-private def variantRow (variant : String × ActionStatDisplay) : Html :=
+private def variantRow (variant : String × ActionStatDisplay) : ProofWidgets.Html :=
   let (args, stat) := variant
   let displayName := if args.isEmpty then "(no args)" else args
   .element "div" #[("style", gridRowStyle (stat.statesGenerated == 0))] #[
@@ -277,17 +277,17 @@ private def actionGroupCss : String :=
   ".veil-action-group > summary { cursor: pointer; }
 .veil-action-group[open] > summary .veil-action-toggle { transform: rotate(90deg); }"
 
-/-- Render an action group as Html. For multi-variant groups, uses details/summary. -/
-private def actionGroupHtml (group : ActionGroup) : Html := Id.run do
+/-- Render an action group as ProofWidgets.Html. For multi-variant groups, uses details/summary. -/
+private def actionGroupHtml (group : ActionGroup) : ProofWidgets.Html := Id.run do
   let rowStyle := gridRowStyle (group.totalGenerated == 0)
   if group.variants.length == 1 then
-    return <div style={rowStyle}>
+    return jsx%{<div style={rowStyle}>
       <span>{.element "span" #[("style", toggleStyle)] #[]}{.text group.baseName}</span>
       <span style={rightAlignStyle}>{.text (toString group.totalGenerated)}</span>
       <span style={rightAlignStyle}>{.text (toString group.totalDistinct)}</span>
-    </div>
+    </div>}
   else
-    return <details className="veil-action-group">
+    return jsx%{<details className="veil-action-group">
       <summary style={rowStyle}>
         <span>{.element "span" #[("className", .str "veil-action-toggle"), ("style", toggleStyle)]
           #[.text "▶"]}{.text group.baseName}</span>
@@ -297,7 +297,7 @@ private def actionGroupHtml (group : ActionGroup) : Html := Id.run do
       <div>
         {.element "span" #[] (group.variants.map variantRow).toArray}
       </div>
-    </details>
+    </details>}
 
 /-- Get list of never-enabled action names from groups and all action labels. -/
 private def getNeverEnabledActions (groups : List ActionGroup) (allActionLabels : List String) : List String :=
@@ -307,7 +307,7 @@ private def getNeverEnabledActions (groups : List ActionGroup) (allActionLabels 
   (zeroInGroups ++ missingFromGroups).mergeSort (· < ·)
 
 /-- Render warning for actions that were never enabled. -/
-private def neverEnabledWarning (neverEnabled : List String) : Html :=
+private def neverEnabledWarning (neverEnabled : List String) : ProofWidgets.Html :=
   if neverEnabled.isEmpty then .text ""
   else
     let warningStyle := json% {"color": "#cc6600", "fontSize": "11px", "marginTop": "6px", "padding": "4px 8px", "backgroundColor": "#332200", "borderRadius": "4px"}
@@ -319,13 +319,13 @@ private def neverEnabledWarning (neverEnabled : List String) : Html :=
 private def rightBoldStyle : Json := json% {"textAlign": "right", "fontWeight": "bold"}
 
 /-- Render action coverage with grouped actions using CSS Grid. -/
-private def actionCoverageHtml (actionStats : List ActionStatDisplay) (allActionLabels : List String) : Html := Id.run do
+private def actionCoverageHtml (actionStats : List ActionStatDisplay) (allActionLabels : List String) : ProofWidgets.Html := Id.run do
   if actionStats.isEmpty && allActionLabels.isEmpty then return .text ""
   let groups := groupActionStats actionStats
   let neverEnabled := getNeverEnabledActions groups allActionLabels
   let warningText := if neverEnabled.isEmpty then "" else s!" — {neverEnabled.length} never enabled ⚠"
   let headerStyle := json% {"display": "grid", "gridTemplateColumns": "1fr 70px 60px", "gap": "8px", "padding": "2px 0", "borderBottom": "1px solid #444", "marginBottom": "4px"}
-  return <details style={json% {"marginTop": "8px"}}>
+  return jsx%{<details style={json% {"marginTop": "8px"}}>
     <summary style={json% {"cursor": "pointer", "fontSize": "12px", "color": "var(--vscode-descriptionForeground)"}}>
       Action Coverage ({.text (s!"{groups.length} actions")}{.element "span" #[("style", json% {"color": "#cc6600"})] #[.text warningText]})
     </summary>
@@ -339,7 +339,7 @@ private def actionCoverageHtml (actionStats : List ActionStatDisplay) (allAction
       <div>{.element "span" #[] (groups.map actionGroupHtml).toArray}</div>
       {neverEnabledWarning neverEnabled}
     </div>
-  </details>
+  </details>}
 
 /-! ## Progress History Charts -/
 
@@ -431,9 +431,9 @@ private def historyToChartData (history : Array ProgressHistoryPoint) (getValue 
   }
 
 /-- Render a single chart with the given configuration. -/
-private def renderChart (history : Array ProgressHistoryPoint) (leftMargin : Nat) (config : ChartConfig) : Html := Id.run do
+private def renderChart (history : Array ProgressHistoryPoint) (leftMargin : Nat) (config : ChartConfig) : ProofWidgets.Html := Id.run do
   let data := historyToChartData history config.getValue
-  return <div style={json% {"marginBottom": "12px"}}>
+  return jsx%{<div style={json% {"marginBottom": "12px"}}>
     <div style={json% {"fontSize": "11px", "color": "var(--vscode-descriptionForeground)", "marginBottom": "4px"}}>
       {.text config.title}
     </div>
@@ -443,7 +443,7 @@ private def renderChart (history : Array ProgressHistoryPoint) (leftMargin : Nat
       <Tooltip />
       <Line type={.monotone} dataKey="value" stroke={config.color} dot?={true} />
     </LineChart>
-  </div>
+  </div>}
 
 /-- Chart configurations for all metrics in display order. -/
 private def chartConfigs : Array ChartConfig := #[
@@ -463,15 +463,15 @@ private def formatTimeHMS (ms : Nat) : String :=
 private def tableCellStyle : Json := json% {"padding": "4px 8px", "textAlign": "right"}
 
 /-- Create a table header cell. -/
-private def th (text : String) : Html :=
+private def th (text : String) : ProofWidgets.Html :=
   .element "th" #[("style", json% {"padding": "4px 8px", "textAlign": "right", "fontWeight": "bold"})] #[.text text]
 
 /-- Create a table data cell. -/
-private def td (text : String) : Html :=
+private def td (text : String) : ProofWidgets.Html :=
   .element "td" #[("style", tableCellStyle)] #[.text text]
 
 /-- Render a single row in the history table. -/
-private def historyTableRow (point : ProgressHistoryPoint) : Html :=
+private def historyTableRow (point : ProgressHistoryPoint) : ProofWidgets.Html :=
   .element "tr" #[("style", json% {"borderBottom": "1px solid var(--vscode-panel-border)"})] #[
     .element "td" #[("style", json% {"padding": "4px 8px", "textAlign": "right", "fontFamily": "monospace"})] #[.text (formatTimeHMS point.timestamp)],
     td (toString point.diameter), td (toString point.statesFound),
@@ -479,20 +479,20 @@ private def historyTableRow (point : ProgressHistoryPoint) : Html :=
   ]
 
 /-- Render the history as a table view (TLC-style). -/
-private def renderTableView (history : Array ProgressHistoryPoint) : Html := Id.run do
+private def renderTableView (history : Array ProgressHistoryPoint) : ProofWidgets.Html := Id.run do
   let headerStyle := json% {"borderBottom": "1px solid var(--vscode-panel-border)", "position": "sticky", "top": "0", "backgroundColor": "var(--vscode-textBlockQuote-background)"}
-  let headerRow : Html := .element "tr" #[("style", headerStyle)] #[th "Time", th "Diameter", th "Found", th "Distinct", th "Queue"]
+  let headerRow : ProofWidgets.Html := .element "tr" #[("style", headerStyle)] #[th "Time", th "Diameter", th "Found", th "Distinct", th "Queue"]
   let tableRows := #[headerRow] ++ history.map historyTableRow
-  return <div style={json% {"maxHeight": "300px", "overflow": "auto"}}>
+  return jsx%{<div style={json% {"maxHeight": "300px", "overflow": "auto"}}>
     <table style={json% {"borderCollapse": "collapse", "fontSize": "11px", "width": "100%"}}>
       {.element "tbody" #[] tableRows}
     </table>
-  </div>
+  </div>}
 
 /-- Render the history as graphs. -/
-private def renderGraphView (history : Array ProgressHistoryPoint) (leftMargin : Nat) : Html :=
+private def renderGraphView (history : Array ProgressHistoryPoint) (leftMargin : Nat) : ProofWidgets.Html :=
   let charts := chartConfigs.map fun config =>
-    Html.ofComponent ChartErrorBoundary ⟨⟩ #[renderChart history leftMargin config]
+    ProofWidgets.Html.ofComponent ChartErrorBoundary ⟨⟩ #[renderChart history leftMargin config]
   .element "div" #[] charts
 
 /-- Convert history to JSON string for export. -/
@@ -508,7 +508,7 @@ private def historyToJsonString (history : Array ProgressHistoryPoint) : String 
   toString (toJson rows)
 
 /-- Render the metrics history section (collapsible) with table/graph toggle. -/
-private def metricsHistoryHtml (history : Array ProgressHistoryPoint) : Html := Id.run do
+private def metricsHistoryHtml (history : Array ProgressHistoryPoint) : ProofWidgets.Html := Id.run do
   if history.size < 2 then return .text ""  -- Need at least 2 points for a chart
   let pointCount := history.size
   let timeRange := match (history[0]?, history[history.size - 1]?) with
@@ -522,21 +522,21 @@ private def metricsHistoryHtml (history : Array ProgressHistoryPoint) : Html := 
   let tableView := renderTableView history
   let graphView := renderGraphView history leftMargin
   let historyJson := historyToJsonString history
-  return <details style={json% {"marginTop": "8px"}}>
+  return jsx%{<details style={json% {"marginTop": "8px"}}>
     <summary style={json% {"cursor": "pointer", "fontSize": "12px", "color": "var(--vscode-descriptionForeground)"}}>
       Metrics History ({.text (toString pointCount)} samples, {.text timeRange})
     </summary>
     <div style={json% {"marginTop": "4px", "fontSize": "11px"}}>
-      {Html.ofComponent MetricsHistoryToggle ⟨historyJson⟩ #[tableView, graphView]}
+      {ProofWidgets.Html.ofComponent MetricsHistoryToggle ⟨historyJson⟩ #[tableView, graphView]}
     </div>
-  </details>
+  </details>}
 
 /-- Render the depth histogram of the traces run so far, collapsible like the
 model checker's metrics history.
 
 Nothing is drawn until at least two traces are in, since a "distribution" over one
 sample says nothing that the single trace does not. -/
-private def depthHistogramHtml (h : Veil.Histogram) : Html := Id.run do
+private def depthHistogramHtml (h : Veil.Histogram) : ProofWidgets.Html := Id.run do
   let total := h.total
   if total ≤ 1 then return .text ""
   let buckets := h.buckets
@@ -544,7 +544,7 @@ private def depthHistogramHtml (h : Veil.Histogram) : Html := Id.run do
   let rows := buckets.map fun b => Id.run do
     let label := if h.bucketWidth == 1 then toString b.1 else s!"{b.1}-{b.2.1}"
     let pct := b.2.2 * 100 / peak
-    return <tr>
+    return jsx%{<tr>
       <td style={json% {"paddingRight": "8px", "textAlign": "right"}}>{.text label}</td>
       <td>
         <div style={json% {"background": "var(--vscode-panel-border)", "borderRadius": "2px",
@@ -554,19 +554,19 @@ private def depthHistogramHtml (h : Veil.Histogram) : Html := Id.run do
         </div>
       </td>
       <td style={json% {"paddingLeft": "8px"}}>{.text (toString b.2.2)}</td>
-    </tr>
-  return <details style={json% {"marginTop": "8px"}}>
+    </tr>}
+  return jsx%{<details style={json% {"marginTop": "8px"}}>
     <summary style={json% {"cursor": "pointer", "fontSize": "12px", "color": "var(--vscode-descriptionForeground)"}}>
       Trace Depths ({.text (toString total)} traces)
     </summary>
     <table style={json% {"marginTop": "4px", "fontSize": "11px", "borderCollapse": "collapse"}}>
       {.element "tbody" #[] rows}
     </table>
-  </details>
+  </details>}
 
-/-- Convert Progress to Html for display, with optional Stop button. Uses TLC-style terminology. -/
-def progressToHtml (p : Progress) (instanceId? : Option Nat := none) : Html := Id.run do
-  let (progressRows, metricsHistory, actionCoverage) : Array Html × Html × Html :=
+/-- Convert Progress to ProofWidgets.Html for display, with optional Stop button. Uses TLC-style terminology. -/
+def progressToHtml (p : Progress) (instanceId? : Option Nat := none) : ProofWidgets.Html := Id.run do
+  let (progressRows, metricsHistory, actionCoverage) : Array ProofWidgets.Html × ProofWidgets.Html × ProofWidgets.Html :=
     match p.details with
     | .liveness live =>
         (#[
@@ -585,24 +585,24 @@ def progressToHtml (p : Progress) (instanceId? : Option Nat := none) : Html := I
           statRow "Distinct States:" (toString m.distinctStates),
           statRow "Queue:" (toString m.queue),
         ], metricsHistoryHtml m.history, actionCoverageHtml m.actionStats m.allActionLabels)
-  return <div className="model-checker-progress" style={json% {"fontFamily": "monospace", "padding": "8px"}}>
+  return jsx%{<div className="model-checker-progress" style={json% {"fontFamily": "monospace", "padding": "8px"}}>
     {if p.isRunning then
-      <div style={json% {"marginTop": "8px", "display": "flex", "alignItems": "center", "gap": "12px"}}>
+      jsx%{<div style={json% {"marginTop": "8px", "display": "flex", "alignItems": "center", "gap": "12px"}}>
         <div style={json% {"color": "#0066cc"}}>
           <i>{.text (statusWithCompilation p)}</i>
         </div>
         {match instanceId? with
-         | some id => Html.ofComponent StopButton ⟨id, p.startTimeMs⟩ #[]
+         | some id => ProofWidgets.Html.ofComponent StopButton ⟨id, p.startTimeMs⟩ #[]
          | none => .text ""}
-      </div>
-    else if p.isCancelled then
-      <div style={json% {"marginTop": "8px", "color": "#cc6600", "fontWeight": "bold"}}>
-        Cancelled
-      </div>
-    else
-      <div style={json% {"marginTop": "8px"}}>
-        <div style={json% {"color": "#00aa00", "fontWeight": "bold"}}>Done!</div>
       </div>}
+    else if p.isCancelled then
+      jsx%{<div style={json% {"marginTop": "8px", "color": "#cc6600", "fontWeight": "bold"}}>
+        Cancelled
+      </div>}
+    else
+      jsx%{<div style={json% {"marginTop": "8px"}}>
+        <div style={json% {"color": "#00aa00", "fontWeight": "bold"}}>Done!</div>
+      </div>}}
     <table style={json% {"borderCollapse": "collapse"}}>
       {.element "tbody" #[] (progressRows.push (statRow "Elapsed time:" (formatElapsedTime p.elapsedMs)))}
     </table>
@@ -612,10 +612,10 @@ def progressToHtml (p : Progress) (instanceId? : Option Nat := none) : Html := I
      | .inProgress ms lines => if lines.isEmpty then .text "" else compilationLogHtml ms lines
      | .failed err => compilationFailureHtml err
      | _ => .text ""}
-  </div>
+  </div>}
 
 /-- Display a widget with the given HTML. -/
-private def displayWidget (atStx : Syntax) (html : Html) : CommandElabM Unit := do
+private def displayWidget (atStx : Syntax) (html : ProofWidgets.Html) : CommandElabM Unit := do
   liftCoreM <| Widget.savePanelWidgetInfo
     (hash HtmlDisplayPanel.javascript)
     (return json% { html: $(← Server.rpcEncode html) })
@@ -631,15 +631,15 @@ private def hasTraceData : Json → Bool
   | _ => false
 
 /-- Render an error box with the given message. -/
-private def errorBox (errorMsg : String) : Html :=
-  <div style={json% {"padding": "12px", "margin": "8px", "backgroundColor": "var(--vscode-inputValidation-errorBackground, #5a1d1d)", "border": "1px solid var(--vscode-inputValidation-errorBorder, #be1100)", "borderRadius": "6px"}}>
+private def errorBox (errorMsg : String) : ProofWidgets.Html :=
+  jsx%{<div style={json% {"padding": "12px", "margin": "8px", "backgroundColor": "var(--vscode-inputValidation-errorBackground, #5a1d1d)", "border": "1px solid var(--vscode-inputValidation-errorBorder, #be1100)", "borderRadius": "6px"}}>
     <div style={json% {"fontWeight": "bold", "marginBottom": "8px", "color": "var(--vscode-errorForeground, #f48771)"}}>
       {.text "Error"}
     </div>
     <pre style={json% {"whiteSpace": "pre-wrap", "wordBreak": "break-word", "fontFamily": "monospace", "fontSize": "12px", "margin": "0", "color": "var(--vscode-editor-foreground)"}}>
       {.text errorMsg}
     </pre>
-  </div>
+  </div>}
 
 /- The progress instance already knows which command it belongs to, so the widget
 does not have to guess it from whichever keys the result JSON happens to carry. -/
@@ -649,12 +649,12 @@ private def resultKindOf (p : Progress) : Veil.TraceDisplay.ResultKind :=
   | .simulation .. => .simulate
   | .liveness .. => .liveness
 
-private def noResultData : Html :=
-  <div style={json% {"color": "#cc6600"}}><i>No result data available</i></div>
+private def noResultData : ProofWidgets.Html :=
+  jsx%{<div style={json% {"color": "#cc6600"}}><i>No result data available</i></div>}
 
 /-- Create the final result display with both progress summary and result viewer. -/
-def mkFinalResultHtml (p : Progress) (resultJson : Option Json) : Html :=
-  <div className="model-checker-result">
+def mkFinalResultHtml (p : Progress) (resultJson : Option Json) : ProofWidgets.Html :=
+  jsx%{<div className="model-checker-result">
     {progressToHtml p}
     {match resultJson with
      | some json =>
@@ -662,12 +662,12 @@ def mkFinalResultHtml (p : Progress) (resultJson : Option Json) : Html :=
        | some errorMsg => errorBox errorMsg
        | none =>
          if hasTraceData json then
-           Html.ofComponent TraceDisplayViewer
+           ProofWidgets.Html.ofComponent TraceDisplayViewer
              { result := json, layout := "vertical", rawHtml := none,
                kind := resultKindOf p } #[]
          else noResultData
      | none => noResultData}
-  </div>
+  </div>}
 
 private partial def runProgressUpdates (id : Nat) (token : RefreshToken) : CoreM Unit := do
   IO.sleep 100
@@ -679,7 +679,7 @@ private partial def runProgressUpdates (id : Nat) (token : RefreshToken) : CoreM
     token.update (mkFinalResultHtml progress (← getResultJson id))
 
 /-- Create a streaming progress widget that polls progress by instance ID. -/
-def mkProgressWidget (instanceId : Nat) : CoreM Html := do
+def mkProgressWidget (instanceId : Nat) : CoreM ProofWidgets.Html := do
   mkRefreshComponentM (.text "Starting model checker...") (runProgressUpdates instanceId)
 
 /-- Display a streaming progress widget at the given syntax. The command elaborator publishes it
