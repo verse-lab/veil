@@ -623,6 +623,118 @@ enums and action tags, so their projections are available in both files.
 
 To check a single action, use `#check_action <name>`.
 
+#### Refinement proofs
+
+A Veil module exposes its successful actions through `relationalTransitionSystem`.
+A refinement proof fixes a theory for each system, maps initial states, and
+matches each concrete step from related states. The simulation predicate is
+`Veil.CSLib.LTS.IsSimulation`, ported from CSLib.
+
+For a TLA+ specification `Init /\ [][Next]_vars`, import
+`Veil.Refinement.Stuttering`. The adapter `stutteringLTS` allows one native
+action or an unchanged state at each index. Prove the initial-state obligation
+and use `simulation_of_stuttering_steps` to match the actions.
+`map_stuttering_execution` then lifts the result to infinite executions.
+
+The [Paxos proof](../Examples/Refinement/Paxos/Refinement/PaxosToConsensus.lean) composes two
+such simulations. A phase 1b response raises an acceptor's promise, a first
+phase 2b response casts a vote, and a repeated response stutters. A first quorum
+decision maps to Consensus's `Choose` action. The
+[Ring proof](../Examples/Refinement/Ring/Refinement.lean) uses visible receive
+labels and silent sends. Its weak simulation transfers the abstract
+single-leader invariant to the concrete list of elected leaders.
+
+#### Model checking a refinement map
+
+Use `#check_refinement` with the concrete system on the left and the abstract
+system on the right. The record after `via` requires both a state relation and
+an action map. For example, the [three-node Ring check](../Examples/Refinement/Ring/ModelCheck.lean)
+uses the same observation functions as the [Ring proof](../Examples/Refinement/Ring/Refinement.lean).
+
+```lean
+open scoped Veil
+open RingRef
+
+#check_refinement compiled concreteRing refines abstractRing via {
+  states := fun s => [projectRing s]
+  actions := .weak observeConcrete observeAbstract
+}
+```
+
+**State relation.** `states s` lists the abstract states related to concrete
+state `s`. For a projection `f`, return the singleton list `[f s]`. More
+generally, the checker uses the relation `R s u` defined by
+`c.reachable s ∧ u ∈ states s` and checks two obligations.
+
+1. For each concrete initial state, at least one listed image must be abstract initial.
+2. For **every** related pair `(s, u)` and **every** successful concrete step
+   from `s` to `t`, there must be **some** matching abstract transition from
+   `u` to a state in `states t`.
+
+For example, if `states s = [u, v]`, both `u` and `v` must be able to match
+each concrete step. They may choose different successors. An abstract state
+listed by the caller is checked even if it is unreachable from abstract
+initialization. A failure shows the failing initial state or the concrete
+edge, its particular abstract source and the candidate abstract destinations.
+
+**Action map.** In both labelled modes, `f` observes concrete labels and
+`g` observes abstract labels. The observations must have the same type with
+a `DecidableEq` instance. Weak simulation additionally uses `Veil.CSLib.HasTau`
+to designate the silent event `τ`.
+
+| `actions` | What matches one concrete step |
+| --- | --- |
+| `.strong id id` | One abstract action with the identical label, including its arguments. |
+| `.strong rename id` | One abstract action labelled `rename label`. |
+| `.strong f g` | One abstract action with the same observation, even for a self-loop or a `τ` event. |
+| `.weak f g` | For a visible event, one matching event with any finite number of silent steps before and after it. For `τ`, zero or more silent steps. |
+| `.stuttering` | No abstract action or one abstract action with any label. |
+
+In Ring, sends are silent and receives are visible. A concrete receive can
+match an abstract receive followed by a send. For the [Paxos maps](../Examples/Refinement/Paxos/Refinement/ModelCheck.lean),
+`.stuttering` checks the TLA-style safety specification `Init /\ [][Next]_vars`.
+Use this form to migrate a former state-only check.
+
+```lean
+#check_refinement compiled (finitePaxos 3 1) refines (finiteVoting 3 1) via {
+  states := fun s => [paxosToVoting s]
+  actions := .stuttering
+}
+```
+
+The command accepts executable systems outside a `veil module` and supports
+the execution modes of `#model_check`. Parallel breadth-first search enumerates
+reachable concrete states. The checker then checks the listed pairs, computing
+saturated successors for weak simulation. The concrete reachable graph and the
+abstract searches must be finite. These checks do not cover fairness.
+
+Lean callers can obtain the verdict and its proof directly.
+
+```lean
+let ⟨result, correct⟩ ← Veil.Refinement.checkRefinement concreteRing abstractRing {
+  states := fun s => [projectRing s]
+  actions := .weak observeConcrete observeAbstract
+}
+```
+
+The proof `correct` states that `result.refines = true` if and only if
+`Veil.Refinement.MappedSimulation` holds. Its step obligation is CSLib's
+`LTS.IsSimulation` on the supplied relation. Strong simulation observes both
+systems, weak simulation additionally saturates the abstract system, and
+stuttering uses `stutteringLTS` on both sides.
+
+The command carries that certificate through to the result encoder in both
+interpreted and compiled mode. For every completed check,
+[`Veil.Refinement.checkRefinementCommand_iff`](../Veil/Refinement/Command.lean)
+proves both equivalences for the `result` field read by the UI.
+
+* `no_violation_found` iff initialization and the selected CSLib simulation both hold.
+* `found_violation` iff at least one of those obligations fails.
+
+A failure rules out the supplied relation and observation maps. A different
+map may still work. Cancellation has its own `cancelled` tag and makes no
+claim about refinement.
+
 #### Synthesizing Invariants
 
 `#updr` tries to prove your `safety` properties automatically. It searches

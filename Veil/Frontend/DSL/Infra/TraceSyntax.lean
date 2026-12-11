@@ -15,7 +15,7 @@ scoped syntax (name := any_action_star) "*" : trace_line
 scoped syntax (name := any_action) atomic("any" "action") : trace_line
 syntax traceAnyAction := any_action_star <|> any_action
 
-scoped syntax (name := traceAnyNActions) "any " num " actions": trace_line
+scoped syntax (name := traceAnyNActions) "any " num &" actions" : trace_line
 
 scoped syntax (name := traceActionName) ident : trace_line
 syntax traceAction := (traceActionName <|> traceAnyAction <|> traceAnyNActions)
