@@ -61,6 +61,14 @@ def actionTagType : Ident := mkIdent actionTagTypeName
 def actionTagLabelEquivName : Name := Name.append actionTagTypeName `label_equiv
 def actionTagLabelEquiv : Ident := mkIdent actionTagLabelEquivName
 
+/-- Beyond the runtime's constructor-tag range, the generated label and its
+symbolic tag both use the action's position in declaration order. -/
+def usesIndexedActionTags (count : Nat) : Bool :=
+  count > Lean.maxCtorTag + 1 || count ≥ Lean.maxCtorFields
+
+def symbolicActionTagType (count : Nat) : Ident :=
+  if usesIndexedActionTags count then mkIdent ``Nat else actionTagType
+
 def instantiationTypeName : Name := `Instantiation
 def instantiationType : Ident := mkIdent instantiationTypeName
 
@@ -165,6 +173,10 @@ def exception : Ident := mkIdent exceptionName
 /-- Name of the ActionTag_Enum instance binder -/
 def actionTagEnumInstName : Name := mkVeilImplementationDetailName `tag
 def actionTagEnumInst : Ident := mkIdent actionTagEnumInstName
+
+def symbolicActionTag (count index : Nat) (act : Name) : Term :=
+  if usesIndexedActionTags count then ⟨Syntax.mkNatLit index⟩
+  else mkIdent (actionTagEnumInstName ++ act)
 
 def transitionWeakeningLemmaName : Name := `_transitionWeakeningLemma
 def transitionWeakeningLemma : Ident := mkIdent transitionWeakeningLemmaName

@@ -1,5 +1,6 @@
 module
 
+public meta import Veil.Frontend.DSL.Action.LabelSum
 public meta import Veil.Frontend.DSL.Module.Util.LocalRProp
 public meta import Veil.Core.Tools.ModelChecker.TransitionSystem
 
@@ -151,23 +152,6 @@ def Module.labelTypeStx [Monad m] [MonadQuotation m] [MonadExceptOf Exception m]
 
 /-! ## Label Assembly (Private) -/
 
-private def Module.assembleLabelDef [Monad m] [MonadQuotation m] [MonadExceptOf Exception m] [AddErrorMessageContext m] (mod : Module) : m (Command × Module) := do
-  mod.throwIfAlreadyDeclared labelTypeName
-  let labelT ← mod.labelTypeStx
-  let actionNames := Std.HashSet.ofArray $ mod.actions.map (·.name)
-  let ctors ← mod.actions.mapM (fun a => do
-    `(Command.ctor| | $(mkIdent a.name):ident $(← a.binders)* : $labelT ))
-  let labelDef ← do
-    let instances := #[``DecidableEq,``Repr, ``ToJson, ``Veil.Display, ``Hashable, ``Veil.Enumeration, ``Veil.FinEncodableInjOnly].map Lean.mkIdent
-    if ctors.isEmpty then
-      `(inductive $labelType $(← mod.uninterpretedParamBinders)* where $[$ctors]* deriving $[$instances:ident],*)
-    else
-      let instances := instances ++ #[``Inhabited, ``Nonempty].map Lean.mkIdent
-      `(inductive $labelType $(← mod.uninterpretedParamBinders)* where $[$ctors]* deriving $[$instances:ident],*)
-  let derivedDef : DerivedDefinition := { name := labelTypeName, kind := .stateLike, params := #[], extraParams := #[], derivedFrom := actionNames, stx := labelDef }
-  let mod ← mod.registerDerivedDefinition derivedDef
-  return (labelDef, mod)
-
 /-- The two proofs contributed by one action. For an action with fields `xs`,
 the forward branch has type `∀ xs, P (.act xs) → rhs`. The reverse branch
 turns that action's disjunct into a witness for `∃ l, P l`. -/
@@ -227,27 +211,93 @@ scoped elab "veil_label_cases_proof%" : term <= expectedType => do
       labelTy pred rhs hex minor)
   return mkApp4 (mkConst ``Iff.intro) lhs rhs forward reverse
 
-private def Module.assembleLabelCasesLemma [Monad m] [MonadQuotation m] [MonadExceptOf Exception m] [AddErrorMessageContext m] (mod : Module) : m (Command × Module) := do
-  mod.throwIfAlreadyDeclared labelCasesName
+/-- The ordinary representation uses one runtime constructor per action. Beyond the
+runtime's tag range, use a balanced sum of small inductives. Small leaves also bound
+the cost of deriving the instances and proving the existential cases lemma. -/
+private inductive LabelLayout where
+  | leaf (typeName : Name) (start stop : Nat)
+  | split (left right : LabelLayout)
+
+private def groupLabels (start stop : Nat) : LabelLayout :=
+  if stop - start ≤ 32 then
+    .leaf ((mkVeilImplementationDetailName (.mkSimple s!"actionGroup{start}")) ++ labelTypeName) start stop
+  else
+    let mid := start + (stop - start) / 2
+    .split (groupLabels start mid) (groupLabels mid stop)
+termination_by stop - start
+decreasing_by all_goals (simp_wf; omega)
+
+private def labelLayout (size : Nat) : LabelLayout :=
+  if usesIndexedActionTags size then groupLabels 0 size else .leaf labelTypeName 0 size
+
+/-- Build dispatch from the same tree as the constructors, for both verification
+and executable extraction. Only the selected branch is applied. -/
+def labelDispatch [Monad m] [MonadQuotation m] (label : Ident) (branches : Array Term) : m Term :=
+  go (labelLayout branches.size) label
+where
+  go : LabelLayout → Ident → m Term
+    | .leaf _ start stop, l => `($l.$(mkIdent `casesOn) $(branches.extract start stop)*)
+    | .split left right, l => do
+      let x := mkIdent `__veil_group
+      `($(mkIdent ``LabelSum.casesOn) $l (fun $x => $(← go left x)) (fun $x => $(← go right x)))
+
+/-- Keep wildcard queries shallow, using the same grouping and declaration order
+as the label. In ordinary modules the disjunction remains right-associated. -/
+def actionDisjunction [Monad m] [MonadQuotation m] (branches : Array Term) : m Term :=
+  go (labelLayout branches.size)
+where
+  go : LabelLayout → m Term
+    | .leaf _ start stop => repeatedOr (branches.extract start stop)
+    | .split left right => do `($(← go left) ∨ $(← go right))
+
+/-- Inject the proof for action `index` into `actionDisjunction`. Certificates
+instantiate the solver query with this action's tag and arguments. -/
+def introActionDisjunct [Monad m] [MonadQuotation m] (index count : Nat) (h : Term) : m Term :=
+  go (labelLayout count)
+where
+  firstIndex : LabelLayout → Nat
+    | .leaf _ start _ => start
+    | .split left _ => firstIndex left
+  go : LabelLayout → m Term
+    | .leaf _ start stop => do
+      let mut proof ← if index + 1 == stop then pure h else `(Or.inl $h)
+      for _ in [start:index] do proof ← `(Or.inr $proof)
+      return proof
+    | .split left right => do
+      if index < firstIndex right then `(Or.inl $(← go left)) else `(Or.inr $(← go right))
+
+private def Module.labelInductive [Monad m] [MonadQuotation m] [MonadExceptOf Exception m]
+    [AddErrorMessageContext m] (mod : Module) (name : Ident) (actions : Array ProcedureSpecification) :
+    m Command := do
+  let labelT ← `($name $(← mod.uninterpretedParamIdents)*)
+  let ctors ← actions.mapM fun a => do
+    `(Command.ctor| | $(mkIdent a.name):ident $(← a.binders)* : $labelT)
+  let reprClass := if name.getId == labelTypeName then ``Repr else ``ConstructorRepr
+  let classes := #[``DecidableEq, reprClass, ``ToJson, ``Display, ``Hashable, ``Enumeration, ``FinEncodableInjOnly]
+  let instances := (if ctors.isEmpty || name.getId != labelTypeName then classes else classes ++ #[``Inhabited, ``Nonempty]).map Lean.mkIdent
+  `(inductive $name $(← mod.uninterpretedParamBinders)* where $[$ctors]* deriving $[$instances:ident],*)
+
+private def labelAlternatives [Monad m] [MonadQuotation m] [MonadExceptOf Exception m]
+    [AddErrorMessageContext m] (name : Name) (actions : Array ProcedureSpecification) : m Term := do
   let P := mkIdent `P
-  let labelT ← mod.labelTypeStx
-  let actions := mod.actions
-  let disjuncts ← actions.mapM fun act => do
-    let constructor := Lean.mkIdent $ labelTypeName ++ act.name
-    match act.params with
-    | #[] => `(term| $P ($constructor))
-    | params =>
-      let binders ← parametersToExplicitBinders params
-      `(term| (∃ $binders, $P ($constructor $(← explicitBindersToTerms binders)*)))
+  let alternatives ← actions.mapM fun a => do
+    let ctor := Lean.mkIdent (name ++ a.name)
+    let prop ← `($P ($ctor $(← a.params.mapM (·.arg))*))
+    if a.params.isEmpty then return prop
+    `(∃ $(← parametersToExplicitBinders a.params), $prop)
+  repeatedOr alternatives
+
+private def Module.labelLeafCases [Monad m] [MonadQuotation m] [MonadExceptOf Exception m]
+    [AddErrorMessageContext m] (mod : Module) (name : Name) (actions : Array ProcedureSpecification) :
+    m Command := do
+  let labelCases := mkIdent (name ++ `cases)
+  let P := mkIdent `P
+  let labelT ← `($(mkIdent name) $(← mod.uninterpretedParamIdents)*)
   let label := mkIdent `label
-  let disjunction ← repeatedOr disjuncts
-  let casesLemma ← `(command|set_option linter.unusedSectionVars false in
+  `(command|set_option linter.unusedSectionVars false in
     theorem $labelCases ($P : $labelT -> Prop) :
       (∃ $label:ident : $labelT, $P $label) ↔
-      $disjunction := veil_label_cases_proof%)
-  let derivedDef : DerivedDefinition := { name := labelCasesName, kind := .stateLike, params := #[], extraParams := #[], derivedFrom := {labelTypeName}, stx := casesLemma }
-  let mod ← mod.registerDerivedDefinition derivedDef
-  return (casesLemma, mod)
+      $(← labelAlternatives name actions) := veil_label_cases_proof%)
 
 def Module.mkInstantiationStructure [Monad m] [MonadQuotation m] [MonadExceptOf Exception m] [AddErrorMessageContext m]
     (mod : Module) : m (Array Command) := do
@@ -279,10 +329,86 @@ def Module.mkInstantiationStructure [Monad m] [MonadQuotation m] [MonadExceptOf 
 
 /-! ## Public Label Assembly -/
 
-def Module.assembleLabel [Monad m] [MonadQuotation m] [MonadExceptOf Exception m] [AddErrorMessageContext m] (mod : Module) : m (Array Command × Module) := do
-  let (labelDef, mod) ← mod.assembleLabelDef
-  let (casesLemma, mod) ← mod.assembleLabelCasesLemma
-  return (#[labelDef, casesLemma], mod)
+private structure LabelGroupDecls where
+  leafDecls : Array Command
+  aliases : Array Command
+  casesLemmas : Array Ident
+  labelT : Term
+  alternatives : Term
+
+private def Module.labelGroupDecls [Monad m] [MonadQuotation m] [MonadExceptOf Exception m]
+    [AddErrorMessageContext m] (mod : Module) (actions : Array ProcedureSpecification)
+    (layout : LabelLayout) (path : List Name := []) : m LabelGroupDecls := do
+  match layout with
+  | .split left right =>
+    let l ← mod.labelGroupDecls actions left (``LabelSum.left :: path)
+    let r ← mod.labelGroupDecls actions right (``LabelSum.right :: path)
+    return {
+      leafDecls := l.leafDecls ++ r.leafDecls, aliases := l.aliases ++ r.aliases
+      casesLemmas := l.casesLemmas ++ r.casesLemmas
+      labelT := ← `($(mkIdent ``LabelSum) $(l.labelT) $(r.labelT))
+      alternatives := ← `($(l.alternatives) ∨ $(r.alternatives)) }
+  | .leaf name start stop =>
+    let group := actions.extract start stop
+    let sorts ← (← mod.uninterpretedParamBinders).mapM mkImplicitBinder
+    let labelT ← mod.labelTypeStx
+    let aliases ← group.mapM fun a => do
+      let ctor := Lean.mkIdent (labelTypeName ++ a.name)
+      let leaf ← `($(mkIdent (name ++ a.name)) $(← a.params.mapM (·.arg))*)
+      let value ← path.foldlM (init := leaf) fun t side => `($(mkIdent side) $t)
+      `(command| @[match_pattern] abbrev $ctor $sorts* $(← a.binders)* : $labelT := $value)
+    return {
+      leafDecls := #[← mod.labelInductive (mkIdent name) group, ← mod.labelLeafCases name group]
+      aliases, casesLemmas := #[mkIdent (name ++ `cases)]
+      labelT := ← `($(mkIdent name) $(← mod.uninterpretedParamIdents)*)
+      alternatives := ← labelAlternatives labelTypeName group }
+
+/-- Choose a witness from the complete action list. As in Lean's deriving
+handler, first try without any assumptions on the sorts. Section variables
+let Lean retain only the instances actually used by the chosen constructor. -/
+private def Module.labelWitnessInstance (mod : Module) (cls : Name) : CommandElabM Command := do
+  let params ← (← mod.uninterpretedParamBinders).mapM mkImplicitBinder
+  let classId := Lean.mkIdent cls
+  let paramIds ← mod.uninterpretedParamIdents
+  let sortIds : Array Ident ← liftTermElabM <| elabBinders params fun xs =>
+    (xs.zip paramIds).filterMapM fun (x, id) => do
+      return if ← isType x then some id else none
+  let instIds ← sortIds.mapM fun s => Term.mkFreshIdent s
+  let insts ← (instIds.zip sortIds).mapM fun (i, s) => `(bracketedBinder| [$i : $classId $s])
+  let witness := Lean.mkIdent (if cls == ``Inhabited then ``default else ``Classical.ofNonempty)
+  let candidates ← mod.actions.mapM fun (act : ProcedureSpecification) => do
+    let ctor := Lean.mkIdent (labelTypeName ++ act.name)
+    let fields := Array.replicate act.params.size witness
+    `(tactic| exact $ctor $fields*)
+  let choose ← `(tactic| first $[| $candidates:tactic]* | fail "no action supplies a label witness")
+  let choose ← if instIds.isEmpty then pure choose else
+    `(tactic| first | (clear $[$instIds:ident]*; $choose:tactic) | $choose:tactic)
+  let cmd ← `(command| instance : $classId $(← mod.labelTypeStx) := ⟨by $choose:tactic⟩)
+  if params.isEmpty then return cmd
+  `(command| variable $params* $insts* in $cmd:command)
+
+def Module.assembleLabel (mod : Module) : CommandElabM (Array Command × Module) := do
+  let actions := mod.actions
+  let (leafDecls, labelDef, aliases, casesLemma) ←
+    if usesIndexedActionTags actions.size then do
+      let group ← mod.labelGroupDecls actions (groupLabels 0 actions.size)
+      let labelDef ← `(command| abbrev $labelType $(← mod.uninterpretedParamBinders)* := $(group.labelT))
+      let P := mkIdent `P
+      let lemmas := #[mkIdent ``LabelSum.exists_iff] ++ group.casesLemmas
+      let casesLemma ← `(command| set_option linter.unusedSectionVars false in
+        theorem $labelCases ($P : $(← mod.labelTypeStx) → Prop) :
+          (∃ l, $P l) ↔ $(group.alternatives) := by simp only [$[$lemmas:ident],*])
+      let instances ← #[``Inhabited, ``Nonempty].mapM mod.labelWitnessInstance
+      pure (group.leafDecls, labelDef, group.aliases ++ instances, casesLemma)
+    else
+      pure (#[], ← mod.labelInductive labelType actions, #[], ← mod.labelLeafCases labelTypeName actions)
+  let mod ← mod.registerDerivedDefinition {
+    name := labelTypeName, kind := .stateLike,
+    params := #[], extraParams := #[], derivedFrom := .ofArray (actions.map (·.name)), stx := labelDef }
+  let mod ← mod.registerDerivedDefinition {
+    name := labelCasesName, kind := .stateLike,
+    params := #[], extraParams := #[], derivedFrom := {labelTypeName}, stx := casesLemma }
+  return (leafDecls ++ #[labelDef] ++ aliases ++ #[casesLemma], mod)
 
 /-! ## Next Action Assembly -/
 
@@ -300,9 +426,9 @@ def Module.assembleNext (mod : Module) : CommandElabM (Command × Module) := do
   let labelT ← mod.labelTypeStx
   let nextT ← `(term|$labelT → $(mkIdent ``VeilM) $(mkIdent ``Mode.external) $environmentTheory $environmentState $(mkIdent ``Unit))
   let label := mkIdent `label
-  let casesOn := mkIdent $ Name.append label.getId `casesOn
+  let dispatch ← labelDispatch label acts
   let attrs ← #[`nextSimp].mapM (fun attr => `(attrInstance| $(Lean.mkIdent attr):ident))
-  let nextDef ← `(command|@[$attrs,*] def $assembledNextAct $[$(binders)]* : $nextT := fun ($label : $labelT) => $casesOn $acts*)
+  let nextDef ← `(command|@[$attrs,*] def $assembledNextAct $[$(binders)]* : $nextT := fun ($label : $labelT) => $dispatch)
   let nextParam := { kind := .definitionParameter assembledNextActName .explicit, name := label.getId, «type» := labelT, userSyntax := .missing }
   let derivedDef : DerivedDefinition := { name := assembledNextActName, kind := .actionLike, params := #[nextParam], extraParams := extraParams, derivedFrom := actionNames, stx := nextDef }
   let mod ← mod.registerDerivedDefinition derivedDef
@@ -353,7 +479,7 @@ def Module.assembleNextTrAndStep (mod : Module) : CommandElabM (Array Command ×
     let actualBinders ← actualParams.mapM (·.binder)
     let actualBinders ← actualBinders.mapM bracketedBinderToFunBinder
     mkFunSyntax actualBinders <| ← `(@$name $args* $rd $st $st')
-  let body ← `($label.$(mkIdent `casesOn) $branches*)
+  let body ← labelDispatch label branches
   let nextTrDef ← `(command|
     def $assembledNextTr $[$(binders)]* : $nextTrT :=
       fun ($rd : $environmentTheory) ($st : $environmentState) ($label : $labelT) ($st' : $environmentState) => $body)

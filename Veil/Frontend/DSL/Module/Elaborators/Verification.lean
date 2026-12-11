@@ -38,7 +38,9 @@ private def Module.prepareVerification (mod : Module) (stx : Syntax) : CommandEl
   -- NOTE: ActionTag is query-local (not a module sort), but we generate the
   -- axiomatisation class and concrete type here for convenience
   let actionNames := mod.actions.map (fun (a : ProcedureSpecification) => Lean.mkIdent a.name)
-  if !actionNames.isEmpty then
+  if usesIndexedActionTags actionNames.size then
+    for cmd in ← mkIndexedActionTags actionNames do elabVeilCommand cmd
+  else if !actionNames.isEmpty then
     let (className, classDecl) ← mkEnumAxiomatisation actionTagType actionNames
     elabVeilCommand classDecl
     for cmd in (← mkEnumConcreteType actionTagType actionNames) do

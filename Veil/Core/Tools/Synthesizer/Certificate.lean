@@ -91,13 +91,6 @@ def freshIdent (n : Name) : CommandElabM Ident := return mkIdent (← liftCoreM 
 
 /-! ### Proof terms -/
 
-/-- A proof of disjunct `k` of a right-nested disjunction of `n` from a proof `h` of it. -/
-def orIntro (k n : Nat) (h : Term) : TermElabM Term := do
-  if n ≤ 1 then return h
-  let mut t ← if k + 1 == n then pure h else `(Or.inl $h)
-  for _ in [:k] do t ← `(Or.inr $t)
-  return t
-
 /-- The projection `h.2.….2.1` of conjunct `i` of a right-nested conjunction of `n`. -/
 def andProj (h : Term) (i n : Nat) : TermElabM Term := do
   let mut t := h
@@ -243,15 +236,17 @@ def consecutionProof (mod : Veil.Module) (ctx : QueryCtx) (consNames : Array Nam
       for k' in [:mod.actions.size] do
         if k' == k then allArgs := allArgs ++ args.map (·)
         else for _ in [:arities[k']!] do allArgs := allArgs.push (← `(default))
+      let tagArgs : Array Term ← if usesIndexedActionTags arities.size then
+          pure #[symbolicActionTag arities.size k act.name]
+        else pure #[tagType, ← `(inferInstance), mkIdent (tagType.getId ++ act.name)]
       let proofs ← (Array.range n).mapM fun i ↦ do
         let step : Term ← match trEq? with
           | some trEq =>
             if consPlain[i]! then pure htr
             else `(Eq.mp ($trEq $(ctx.sorts)* $(ctx.th) $s ($ctor $args*) $s') $htr)
           | none => pure htr
-        `(Classical.byContradiction fun hc ↦ $(mkIdent consNames[i]!) $(ctx.sorts)* $tagType
-            inferInstance $(mkIdent (tagType.getId ++ act.name)) $allArgs* $(ctx.th) $s $s'
-            ⟨$has, $hInvs,*, $(← orIntro k mod.actions.size (← `(⟨rfl, $step⟩))), hc⟩)
+        `(Classical.byContradiction fun hc ↦ $(mkIdent consNames[i]!) $(ctx.sorts)* $tagArgs* $allArgs* $(ctx.th) $s $s'
+            ⟨$has, $hInvs,*, $(← introActionDisjunct k arities.size (← `(⟨rfl, $step⟩))), hc⟩)
       let pat : Term ← if args.isEmpty then pure ctor else `($ctor $args*)
       `(matchAltExpr| | $pat, $htr => $(← anonymousTuple proofs))
   `(match $lbl:ident, $htr:ident with $alts:matchAlt*)

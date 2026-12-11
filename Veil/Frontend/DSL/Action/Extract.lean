@@ -5,7 +5,7 @@ public meta import Veil.Frontend.DSL.Module.Names
 public import Veil.Core.Tools.ModelChecker.ExecutionOutcome
 public import Veil.Frontend.DSL.Action.Semantics.WP
 
-public import Veil.Frontend.DSL.State.Types
+public import Veil.Frontend.DSL.Action.LabelSum
 
 public section
 
@@ -391,7 +391,7 @@ def specializeAndExtractActions (mod : Module) (extractedActions : Array Special
   let finalBody ← do
     let multiExecType ← `(term| $(mkIdent ``VeilMultiExecM) ($κ) Int $environmentTheory $environmentState $(mkIdent ``Unit))
     -- Need this annotation to avoid the `failed to elaborate eliminator, expected type is not available` error
-    `(fun ($lIdent : $labelT) => (($lIdent.$(mkIdent `casesOn) $alts*) : $multiExecType))
+    `(fun ($lIdent : $labelT) => ($(← labelDispatch lIdent alts) : $multiExecType))
   let actionNames := Std.HashSet.ofArray $ mod.actions.map (·.name)
   let (baseParams, extraParams) ← mod.mkDerivedDefinitionsParamsMapFn (pure ·) (.derivedDefinition .actionLike actionNames)
   let defBody ← buildingTermWithDefaultχSpecialized baseParams extraParams injectedBinders finalBody mod

@@ -114,9 +114,9 @@ private def mkBinderPair (id : Ident) (ty : Term) : TermElabM BinderPair := do
           ← `(bracketedExplicitBinders| ($(identToBinderIdent id) : $ty)))
 
 /-- Create a tag binder for a transition -/
-private def mkTagBinder (trIdx : Nat) : TermElabM (Ident × BinderPair) := do
+private def mkTagBinder (trIdx actionCount : Nat) : TermElabM (Ident × BinderPair) := do
   let tagId := mkIdent $ Name.mkSimple s!"_tr{trIdx}_tag"
-  return (tagId, ← mkBinderPair tagId actionTagType)
+  return (tagId, ← mkBinderPair tagId (symbolicActionTagType actionCount))
 
 /-- Create parameter binders with unique names for a transition -/
 private def mkParamBinders (params : Array Parameter) (prefix_ : String)
@@ -128,8 +128,7 @@ private def mkParamBinders (params : Array Parameter) (prefix_ : String)
 
 /-- Build the transition expression: `tag = tagMember ∧ rts.tr th st label st'` -/
 private def mkTransitionExpr (rtsExpr theoryId currState nextState : TSyntax `term)
-    (tagId : Ident) (actionName : Name) (argIdents : Array Ident) : TermElabM (TSyntax `term) := do
-  let actionTagMember := mkIdent $ actionTagEnumInstName ++ actionName
+    (tagId : Ident) (actionTagMember : Term) (actionName : Name) (argIdents : Array Ident) : TermElabM (TSyntax `term) := do
   let labelConstructor := mkIdent $ labelTypeName ++ actionName
   let labelExpr ← `(term| ($labelConstructor $argIdents*))
   let trExpr ← `(term| (($rtsExpr).$(mkIdent `tr) $theoryId $currState $labelExpr $nextState))
@@ -138,11 +137,13 @@ private def mkTransitionExpr (rtsExpr theoryId currState nextState : TSyntax `te
 /-- Build a disjunction representing any action transition with ActionTag constraint -/
 private def mkAnyActionDisjunction (mod : Module) (rtsExpr theoryId currState nextState : TSyntax `term)
     (tagId : Ident) (trIdx : Nat) : TermElabM (TSyntax `term × Array BinderPair) := do
-  let results ← mod.actions.mapM fun act => do
+  let acts := mod.actions
+  let results ← acts.mapIdxM fun i act => do
     let (_, specificParams) ← mod.declarationAllParams act.name act.declarationKind
     let (argIdents, binders) ← mkParamBinders specificParams s!"_tr{trIdx}_act_{act.name}"
-    return (← mkTransitionExpr rtsExpr theoryId currState nextState tagId act.name argIdents, binders)
-  return (← repeatedOr (results.map (·.1)), results.flatMap (·.2))
+    let tag := symbolicActionTag acts.size i act.name
+    return (← mkTransitionExpr rtsExpr theoryId currState nextState tagId tag act.name argIdents, binders)
+  return (← actionDisjunction (results.map (·.1)), results.flatMap (·.2))
 
 /-- Collect module-level binders (sorts, user parameters, sort assumptions, user-defined typeclasses) -/
 private def collectModuleBinders (mod : Module) : TermElabM (Array BinderPair) := do
@@ -193,16 +194,18 @@ structure TraceElabCtx where
 private def processTransition (ctx : TraceElabCtx) (curr next : Ident) (trIdx : Nat)
     : TraceSpecLine → TermElabM (TSyntax `term × BinderAccum)
   | .action actionName => do
-    let proc := ctx.mod.actions.find? (·.name == actionName)
-    let specificParams ← match proc with
-      | some p => pure (← ctx.mod.declarationAllParams p.name p.declarationKind).2
-      | none => throwError s!"action '{actionName}' not found. Available: {ctx.mod.actions.map (·.name)}"
-    let (tagId, tagPair) ← mkTagBinder trIdx
+    let acts := ctx.mod.actions
+    let some i := acts.findIdx? (·.name == actionName)
+      | throwError s!"action '{actionName}' not found. Available: {acts.map (·.name)}"
+    let proc := acts[i]!
+    let (_, specificParams) ← ctx.mod.declarationAllParams proc.name proc.declarationKind
+    let (tagId, tagPair) ← mkTagBinder trIdx acts.size
     let (argIdents, paramPairs) ← mkParamBinders specificParams s!"_tr{trIdx}"
-    return (← mkTransitionExpr ctx.rtsExpr ctx.theoryId curr next tagId actionName argIdents,
+    let tag := symbolicActionTag acts.size i actionName
+    return (← mkTransitionExpr ctx.rtsExpr ctx.theoryId curr next tagId tag actionName argIdents,
             { params := paramPairs, tags := #[tagPair] })
   | .anyAction => do
-    let (tagId, tagPair) ← mkTagBinder trIdx
+    let (tagId, tagPair) ← mkTagBinder trIdx ctx.mod.actions.size
     let (disjunction, paramBinders) ← mkAnyActionDisjunction ctx.mod ctx.rtsExpr ctx.theoryId curr next tagId trIdx
     return (disjunction, { params := paramBinders, tags := #[tagPair] })
   | _ => unreachable!
@@ -375,7 +378,7 @@ def elabTraceSpec (r : TSyntax `expected_smt_result) (name : Option (TSyntax `id
 
     let vcName ← match name with | some n => pure n.getId | none => mkFreshUserName `trace
     let conjunction ← repeatedAnd finalState.assertions
-    let actionTagBinders ← if mod.actions.isEmpty then pure #[] else mkActionTagBinders
+    let actionTagBinders ← if mod.actions.isEmpty || usesIndexedActionTags mod.actions.size then pure #[] else mkActionTagBinders
     let allBinders := (← collectModuleBinders mod) ++ actionTagBinders ++ finalState.binders.all
     let bracketedBinders := allBinders.map (·.1)
     let stateNames := stateIds.toArray
