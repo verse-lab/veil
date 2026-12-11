@@ -47,7 +47,7 @@ def Module.defineAssertion (mod : Module) (base : StateAssertion) : CommandElabM
     if base.kind matches .assumption then
       mod.proveLocalityForTheoryPredicate base.name base.userSyntax (some veilTerm.expr)
       mod.tryDefineLocalAbstractEqForTheoryPredicate base.name base.userSyntax
-    else if (base.kind matches .invariant) || (base.kind matches .safety) then
+    else if base.kind matches .invariant | .safety | .trustedInvariant then
       mod.proveLocalityForStatePredicate base.name base.userSyntax (some veilTerm.expr)
       mod.tryDefineLocalAbstractEqForStatePredicate base.name base.userSyntax
   return mod
