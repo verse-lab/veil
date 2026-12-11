@@ -1,10 +1,10 @@
 import Lake
 open Lake DSL System
 
-require smt from git "https://github.com/verse-lab/lean-smt.git" @ "cc0a5f48a7a1109a2a2f935d8e222d5d5e512053"
-require Loom from git "https://github.com/verse-lab/loom.git" @ "2eb9326c97da6a4a1b52ccc246f9fb2e369116a9"
-require VerifiedHAMT from git "https://github.com/verse-lab/VerifiedHAMT.git" @ "74fddb4b3dad649c9861a4448ad10d3c8c1a925b"
-require Lasso from git "https://github.com/verse-lab/Lasso.git" @ "4e7d99987a6297ea3e83de417ef75e91180aab59"
+require smt from git "https://github.com/verse-lab/lean-smt.git" @ "7b2760192b0371b7d1f435baec3ae34e29151073"
+require Loom from git "https://github.com/verse-lab/loom.git" @ "9652dc9c5f1bacb6346ccb4ea4eb35e741e87c85"
+require VerifiedHAMT from git "https://github.com/verse-lab/VerifiedHAMT.git" @ "d70e672ab25429ae28c334823d5aa947b740cf5a"
+require Lasso from git "https://github.com/verse-lab/Lasso.git" @ "221eed6f68db435a6336282cb78134ffa5bc0e6b"
 require lentil from git "https://github.com/verse-lab/Lentil.git" @ "9659a16e2b4e1c234644e2ac930733b3841d1aec"
 
 require batteries from git "https://github.com/leanprover-community/batteries" @ "v4.36.0"
