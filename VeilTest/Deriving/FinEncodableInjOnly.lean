@@ -252,7 +252,15 @@ inductive WideMixed (node : Type u) where
   | b21 (m n : node)
   | b22 (n : node) (b : Bool)
   | b23
-deriving FinEncodableInjOnly
+
+-- Measure the derivation that builds the proxy. The previous implementation
+-- exhausts this budget on 24 constructors, and the direct recursors fit below it.
+set_option maxHeartbeats 5500 in
+deriving instance Enumeration for WideMixed
+deriving instance FinEncodableInjOnly for WideMixed
+
+#guard (Enumeration.allValues (α := WideMixed (Fin 2))).length ==
+  FinEncodableInjOnly.card (κ := WideMixed (Fin 2))
 
 example (x : WideMixed (Fin 2)) :
     FinEncodableInjOnly.encode x =
