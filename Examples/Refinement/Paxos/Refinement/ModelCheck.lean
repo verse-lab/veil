@@ -113,23 +113,28 @@ def finitePaxos (nodes maxBallot : Nat) [NeZero nodes] :=
 -- The expected counts independently match TLC's complete reachable graphs.
 /-- info: ✅ No violation (explored 599 states) -/
 #guard_msgs in
-#check_refinement compiled (finiteVoting 3 1) refines finiteConsensus via votingToConsensus
+#check_refinement compiled (finiteVoting 3 1) refines finiteConsensus via
+  { states := fun s => [votingToConsensus s], actions := .stuttering }
 
 /-- info: ✅ No violation (explored 6752 states) -/
 #guard_msgs in
-#check_refinement compiled (finiteVoting 3 2) refines finiteConsensus via votingToConsensus
+#check_refinement compiled (finiteVoting 3 2) refines finiteConsensus via
+  { states := fun s => [votingToConsensus s], actions := .stuttering }
 
 /-- info: ✅ No violation (explored 3921 states) -/
 #guard_msgs in
-#check_refinement compiled (finitePaxos 3 1) refines (finiteVoting 3 1) via paxosToVoting
+#check_refinement compiled (finitePaxos 3 1) refines (finiteVoting 3 1) via
+  { states := fun s => [paxosToVoting s], actions := .stuttering }
 
 -- Four acceptors, two ballots and two values. MinQuorum now selects three of four acceptors.
 /-- info: ✅ No violation (explored 3009 states) -/
 #guard_msgs in
-#check_refinement compiled (finiteVoting 4 1) refines finiteConsensus via votingToConsensus
+#check_refinement compiled (finiteVoting 4 1) refines finiteConsensus via
+  { states := fun s => [votingToConsensus s], actions := .stuttering }
 
 /-- info: ✅ No violation (explored 20609 states) -/
 #guard_msgs in
-#check_refinement compiled (finitePaxos 4 1) refines (finiteVoting 4 1) via paxosToVoting
+#check_refinement compiled (finitePaxos 4 1) refines (finiteVoting 4 1) via
+  { states := fun s => [paxosToVoting s], actions := .stuttering }
 
 end PaxosRefinement

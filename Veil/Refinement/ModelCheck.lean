@@ -1,38 +1,196 @@
 module
 
-public import Veil.Refinement.Stuttering
+public import Veil.Refinement.ActionMap
 public import Veil.Core.Tools.ModelChecker.Concrete.MapReduce
 public import Veil.Util.Multiprocessing
 
 /-!
-# Model checking a supplied refinement map
+# Checking a supplied state relation and action map
 
-For `Init /\ [][Next]_vars`, check the image of every concrete initial state
-and each edge out of a reachable concrete state. An abstract edge may stutter.
-The checker uses the successful transitions of Veil's executable systems.
+The parallel search enumerates the reachable concrete states. For each of
+their listed abstract images we check the outgoing concrete edges against
+the abstract transitions selected by the action map. A completed verdict
+is equivalent to initialization and CSLib simulation for this relation.
 -/
 
 public section
 namespace Veil.Refinement
 
-open RelationalTransitionSystem CSLib
+open CSLib ModelChecker ModelChecker.Concrete
 
-/-- The executable representation generated for a concrete Veil instance. -/
-abbrev Executable (ρ σ l ε : Type) (th : ρ) :=
-  EnumerableTransitionSystem ρ (List ρ) σ (List σ) ε l (Transitions l ε σ) th
+variable {ρ σ l ε ρ' τ k ε' : Type} {th : ρ} {th' : ρ'}
+  (c : Executable ρ σ l ε th) (a : Executable ρ' τ k ε' th')
+  (m : RefinementMap σ τ l k)
 
-/-- A failing initial state or an unmatched reachable concrete action. -/
-inductive Mismatch (σ l : Type) where
+/-- The supplied relation on reachable concrete states. There is no search
+for a smaller relation and no restriction to reachable abstract images. -/
+@[expose] def RefinementMap.related (s : σ) (u : τ) : Prop :=
+  c.reachable s ∧ u ∈ m.states s
+
+/-- Initialization is Veil's extra obligation. The step obligation is exactly
+CSLib's predicate on the supplied relation and the two presented LTSs. -/
+@[expose] def MappedSimulation : Prop :=
+  (∀ s ∈ c.initStates, ∃ u ∈ a.initStates, m.related c s u) ∧
+  m.actions.Simulates c a (m.related c)
+
+private abbrev StepsMatch (p : σ × τ) :=
+  ∀ e ∈ (c.tr th p.1).successes, ∃ v ∈ m.states e.2,
+    m.actions.Matches a p.2 e.1 v
+
+private theorem simulation_iff :
+    MappedSimulation c a m ↔
+      (∀ s ∈ c.initStates, ∃ u ∈ a.initStates, u ∈ m.states s) ∧
+      ∀ p : σ × τ, m.related c p.1 p.2 → StepsMatch c a m p := by
+  rw [MappedSimulation, ActionMap.simulates_iff]
+  constructor
+  · rintro ⟨init, sim⟩
+    constructor
+    · intro s hs
+      obtain ⟨u, hu, _, hm⟩ := init s hs
+      exact ⟨u, hu, hm⟩
+    · rintro ⟨s,u⟩ hr ⟨label,t⟩ ht
+      obtain ⟨v, hstep, _, hv⟩ := sim s u hr (label,t) ht
+      exact ⟨v, hv, hstep⟩
+  · rintro ⟨init, steps⟩
+    constructor
+    · intro s hs
+      obtain ⟨u, hu, hm⟩ := init s hs
+      exact ⟨u, hu, .init s hs, hm⟩
+    · rintro s u hr ⟨label,t⟩ ht
+      obtain ⟨v, hv, hstep⟩ := steps (s,u) hr (label,t) ht
+      exact ⟨v, hstep, .step _ _ hr.1 ⟨label, ht⟩, hv⟩
+
+/-- Retain the failing abstract source as well as the concrete edge. -/
+inductive Mismatch (σ τ l : Type) where
   | initial (state : σ)
-  | step (before : σ) (label : l) (after : σ)
+  | step (before : σ) (source : τ) (label : l) (after : σ)
 deriving Repr, Inhabited, DecidableEq, Hashable
 
-structure CheckResult (σ l : Type) where
+structure CheckResult (σ τ l : Type) where
   explored : Nat
-  mismatch : Option (Mismatch σ l)
-deriving Repr, Inhabited
+  mismatch : Option (Mismatch σ τ l)
+deriving Repr
 
-def CheckResult.refines (r : CheckResult σ l) : Bool := r.mismatch.isNone
+@[expose] def CheckResult.refines (r : CheckResult σ τ l) : Bool := r.mismatch.isNone
+
+abbrev CertifiedResult :=
+  {r : CheckResult σ τ l // r.refines = true ↔ MappedSimulation c a m}
+
+/-- A completed check certifies both positive and negative verdicts. -/
+theorem checkRefinement_iff (result : CertifiedResult c a m) :
+    result.val.refines = true ↔ MappedSimulation c a m := result.property
+
+/-- Carry the equivalence with the remaining obligations to make the scan
+tail-recursive. Each related source pair is checked independently. -/
+private def checkPairs [DecidableEq τ] (cancel : IO.CancelToken) (goal : Prop) (pairs : List (σ × τ))
+    (remaining : goal ↔ ∀ p ∈ pairs, StepsMatch c a m p) :
+    IO (Option {why : Option (Mismatch σ τ l) // why = none ↔ goal}) := do
+  if ← cancel.isSet then return none
+  match hs : pairs with
+  | [] => return some ⟨none, by simp [remaining, hs]⟩
+  | (s,u) :: rest =>
+    have next : goal ↔ StepsMatch c a m (s,u) ∧ ∀ p ∈ rest, StepsMatch c a m p := by
+      rw [remaining, hs, List.forall_mem_cons]
+    let edges := (c.tr th s).successes
+    if empty : edges.isEmpty then
+      return ← checkPairs cancel goal rest (by
+        rw [next, and_iff_right]
+        unfold edges at empty
+        simp [StepsMatch, List.isEmpty_iff.mp empty])
+    let some ⟨test, correct⟩ ← m.actions.prepare a u cancel | return none
+    let bad := edges.find? fun e => !(m.states e.2).any (test e.1)
+    have ok : bad = none ↔ StepsMatch c a m (s,u) := by
+      simp [bad, edges, List.find?_eq_none, StepsMatch, correct]
+    match h : bad with
+    | some (label,t) =>
+      return some ⟨some (.step s u label t), by simp only [next, ← ok, h, reduceCtorEq, false_and]⟩
+    | none => checkPairs cancel goal rest (by rw [next, and_iff_right (ok.mp h)])
+
+/-- The parallel search expects integer failures. Keep only successful actions,
+exactly the edges of the observed LTS. -/
+private def successful : Executable ρ σ l Int th where
+  initStates := c.initStates
+  tr theory s := ⟨(c.tr theory s).successes, []⟩
+
+private theorem successful_reachable (s : σ) : (successful c).reachable s ↔ c.reachable s := by
+  constructor <;> intro hr <;> induction hr with
+  | init s h => exact .init s h
+  | step s t _ hn ih =>
+    obtain ⟨label, ht⟩ := hn
+    exact .step _ _ ih ⟨label, ht⟩
+
+variable [DecidableEq σ] [Hashable σ] [DecidableEq τ] [DecidableEq l] [Hashable l] [Display l]
+
+/-- Enumerate exactly the reachable states, with full states as keys so hash
+collisions preserve distinct states. -/
+private def explore {S : Type} [DecidableEq S] [Hashable S] (sys : Executable ρ S l Int th)
+    (params : SearchParameters ρ S) (cfg : ParallelConfig) (progressId : Nat)
+    (cancelTk : IO.CancelToken) :
+    IO (Option {states : List S // ∀ p, p ∈ states ↔ sys.reachable p}) := do
+  let _ : StateFingerprint S S := {
+    beq := BEq.beq
+    rfl := BEq.rfl
+    eq_of_beq := LawfulBEq.eq_of_beq
+    hash_eq := LawfulHashable.hash_eq
+    view := id }
+  let ⟨ctx, _⟩ ← breadthFirstSearchParallel (T := LabelHashMap l) (σₕ := S)
+    (Shard := HAMTMapShard S (LogEntry S l)) params sys cfg
+    progressId cancelTk
+  match done : ctx.val.base.finished with
+  | some .exploredAllReachableStates =>
+    return some ⟨ctx.val.globalSeen.toList, by
+      intro p
+      rw [ShardedUSize.mem_toList]
+      constructor
+      · intro hp
+        obtain ⟨s, hs, rfl⟩ := ctx.property.1.visited_sound p hp
+        exact hs
+      · exact MapReduceSearchContextMainInvariants.bfs_completeness ctx.property.1 done
+          (fun _ _ _ _ eq => eq) p⟩
+  | some (.earlyTermination .cancelled) => return none
+  | _ =>
+    throw (IO.userError "Refinement search ended before exploring the reachable states")
+
+def checkRefinementWithProgress (cfg : ParallelConfig) (progressId : Nat) (cancel : IO.CancelToken) :
+    IO (Option (CertifiedResult c a m)) := do
+  let bad := c.initStates.find? fun s => !a.initStates.any (fun u => (m.states s).contains u)
+  have init : bad = none ↔ ∀ s ∈ c.initStates, ∃ u ∈ a.initStates, u ∈ m.states s := by
+    simp [bad, List.find?_eq_none]
+  match h : bad with
+  | some s =>
+    return some ⟨⟨0, some (.initial s)⟩, by
+      simp [CheckResult.refines, simulation_iff, ← init, h]⟩
+  | none =>
+    let some ⟨states, complete⟩ ← explore (successful c)
+      { invariants := [], earlyTerminationConditions := [] } cfg progressId cancel | return none
+    let pairs := states.flatMap fun s => (m.states s).map (s, ·)
+    have cover (p : σ × τ) : p ∈ pairs ↔ m.related c p.1 p.2 := by
+      rcases p with ⟨s,u⟩
+      simp [pairs, List.mem_flatMap, complete, successful_reachable, RefinementMap.related]
+    let some ⟨why, correct⟩ ← checkPairs c a m cancel _ pairs Iff.rfl | return none
+    return some ⟨⟨states.length, why⟩, by
+      simp only [CheckResult.refines, Option.isNone_iff_eq_none, correct, cover,
+        simulation_iff, ← init, h, true_and]⟩
+
+/-- Decide initialization and CSLib simulation for a supplied refinement map. -/
+def checkRefinement : IO (CertifiedResult c a m) := do
+  let ⟨progressId, cancel⟩ ← allocProgressInstance (.modelCheck {})
+  try
+    let some r ← checkRefinementWithProgress c a m { numSubTasks := ← getNumCores } progressId cancel
+      | throw (IO.userError "Refinement search cancelled")
+    return r
+  finally
+    progressRegistry.modify (·.erase progressId)
+
+end Veil.Refinement
+
+/-! ## State-only product characterization
+
+For a functional projection and `.stuttering`, the general criterion is also
+equivalent to safety of the original refinement product, even on infinite graphs.
+-/
+
+namespace Veil.Refinement
 
 variable {ρ σ l ε ρ' τ k ε' : Type} {th : ρ} {th' : ρ'}
   (c : Executable ρ σ l ε th) (a : Executable ρ' τ k ε' th') (project : σ → τ)
@@ -41,10 +199,10 @@ variable {ρ σ l ε ρ' τ k ε' : Type} {th : ρ} {th' : ρ'}
 /-- Non-error product states record the abstract state selected by the map. -/
 inductive ProductState (σ τ l : Type) where
   | paired (concrete : σ) (abstract : τ)
-  | error (why : Mismatch σ l)
+  | error (why : Mismatch σ τ l)
 deriving DecidableEq, Hashable, Repr, Inhabited
 
-def ProductState.mismatch : ProductState σ τ l → Option (Mismatch σ l)
+def ProductState.mismatch : ProductState σ τ l → Option (Mismatch σ τ l)
   | .paired .. => none
   | .error why => some why
 
@@ -57,7 +215,7 @@ private def matchesStep (out : List (k × τ)) (before after : τ) : Bool :=
 private def successorNode (out : List (k × τ)) (s : σ) (u : τ) (edge : l × σ) :
     ProductState σ τ l :=
   if matchesStep out u (project edge.2) then .paired edge.2 (project edge.2)
-  else .error (.step s edge.1 edge.2)
+  else .error (.step s u edge.1 edge.2)
 
 /-- Turn refinement of safety specifications into the invariant that an error state
 is unreachable. Every successful concrete action contributes an edge, including
@@ -139,118 +297,10 @@ private theorem product_safe_iff :
         simpa [successorNode, matchEdge s hs (l,t) ht, inv] using
           (show c.reachable t from .step _ _ hs ⟨l, ht⟩)
 
-/-- An initialized CSLib simulation whose pairs agree with the supplied map. -/
-def MappedSimulation : Prop := ∃ R : σ → τ → Prop,
-  (∀ s t, R s t → project s = t) ∧
-  (∀ s, c.toRelational.init th s → ∃ t, a.toRelational.init th' t ∧ R s t) ∧
-  LTS.IsSimulation (c.toRelational.stutteringLTS th) (a.toRelational.stutteringLTS th') R
-
-/-- The product's safety invariant is equivalent to existence of a refinement
-relation for this map, even for infinite systems. -/
 theorem refinementProduct_safe_iff :
-    (∀ why, ¬ (refinementProduct c a project).reachable (.error why)) ↔ MappedSimulation c a project := by
-  rw [product_safe_iff]
-  constructor
-  · rintro ⟨hi, steps⟩
-    refine ⟨fun s t => c.reachable s ∧ project s = t, fun _ _ h => h.2,
-      fun s hs => ⟨project s, hi s hs, .init s hs, rfl⟩, ?_⟩
-    rintro s _ ⟨hr, rfl⟩ event t step
-    cases step with
-    | refl => exact ⟨project s, .refl, hr, rfl⟩
-    | single hn =>
-      obtain ⟨l, ht⟩ := hn
-      exact ⟨project t, (matches_iff a _ _).mp (steps s hr (l,t) ht), .step _ _ hr ⟨l, ht⟩, rfl⟩
-  · rintro ⟨R, graph, hi, sim⟩
-    have related (s : σ) (hr : c.reachable s) : R s (project s) := by
-      induction hr with
-      | init s hs =>
-        obtain ⟨t, _, h⟩ := hi s hs
-        exact (graph s t h) ▸ h
-      | step s t _ hn ih =>
-        obtain ⟨u, _, hu⟩ := sim ih () t (.single hn)
-        exact (graph t u hu) ▸ hu
-    constructor
-    · intro s hs
-      obtain ⟨t, ht, h⟩ := hi s hs
-      exact (graph s t h) ▸ ht
-    · rintro s hr ⟨l,t⟩ ht
-      obtain ⟨u, ha, hu⟩ := sim (related s hr) () t (.single ⟨l, ht⟩)
-      exact (matches_iff a _ _).mpr (graph t u hu ▸ ha)
-
-open ModelChecker Concrete
-
-/-- A completed search carries the equivalence between its verdict and the
-existence of a simulation respecting the map. -/
-abbrev CertifiedResult :=
-  {r : CheckResult σ l // r.refines = true ↔ MappedSimulation c a project}
-
-private def resultOfSearch (states : List (ProductState σ τ l))
-    (complete : ∀ p, p ∈ states ↔ (refinementProduct c a project).reachable p) :
-    CertifiedResult c a project :=
-  ⟨⟨states.length, states.findSome? ProductState.mismatch⟩, by
-    rw [← refinementProduct_safe_iff]
-    simp only [CheckResult.refines, Option.isNone_iff_eq_none, List.findSome?_eq_none_iff, complete]
-    constructor
-    · intro h why hr
-      cases h (.error why) hr
-    · intro safe p hr
-      cases p with
-      | error why => exact (safe why hr).elim
-      | paired _ _ => rfl⟩
-
-section
-variable [DecidableEq σ] [Hashable σ] [DecidableEq τ] [Hashable τ]
-  [DecidableEq l] [Hashable l] [Display l]
-
-/-- Search the product using a caller's progress and cancellation handles. Only a
-complete search returns a certified verdict. Full states serve as keys, so hash
-collisions preserve distinct states. -/
-def checkRefinementWithProgress (cfg : ParallelConfig) (progressId : Nat) (cancelTk : IO.CancelToken) :
-    IO (Option (CertifiedResult c a project)) := do
-  let S := ProductState σ τ l
-  let _ : StateFingerprint S S := {
-    beq := BEq.beq
-    rfl := BEq.rfl
-    eq_of_beq := LawfulBEq.eq_of_beq
-    hash_eq := LawfulHashable.hash_eq
-    view := id }
-  let sys := refinementProduct c a project
-  let params : SearchParameters ρ S := {
-    invariants := [{ name := `refinement, property := fun _ p => p.mismatch.isNone = true }]
-    earlyTerminationConditions := [] }
-  let ⟨ctx, _⟩ ← breadthFirstSearchParallel (T := LabelHashMap l) (σₕ := S)
-    (Shard := HAMTMapShard S (LogEntry S l)) params sys cfg
-    progressId cancelTk
-  match done : ctx.val.base.finished with
-  | some .exploredAllReachableStates =>
-    return some <| resultOfSearch c a project ctx.val.globalSeen.toList (by
-      intro p
-      rw [ShardedUSize.mem_toList]
-      constructor
-      · intro hp
-        obtain ⟨s, hs, rfl⟩ := ctx.property.1.visited_sound p hp
-        exact hs
-      · exact MapReduceSearchContextMainInvariants.bfs_completeness ctx.property.1 done
-          (fun _ _ _ _ eq => eq) p)
-  | some (.earlyTermination .cancelled) => return none
-  | _ =>
-    throw (IO.userError "Refinement search ended before exploring the reachable product")
-
-/-- Run the parallel refinement check from Lean code. -/
-def checkRefinement : IO (CertifiedResult c a project) := do
-  let ⟨progressId, cancelTk⟩ ← allocProgressInstance (.modelCheck {})
-  try
-    let some r ← checkRefinementWithProgress c a project { numSubTasks := ← getNumCores } progressId cancelTk
-      | throw (IO.userError "Refinement search cancelled")
-    return r
-  finally
-    progressRegistry.modify (·.erase progressId)
-
-end
-
-omit [BEq τ] [LawfulBEq τ] in
-/-- Both directions apply to the value returned by the executable checker. -/
-theorem checkRefinement_iff_exists (result : CertifiedResult c a project) :
-    result.val.refines = true ↔ MappedSimulation c a project := result.property
+    (∀ why, ¬ (refinementProduct c a project).reachable (.error why)) ↔
+      MappedSimulation c a { states := fun s => [project s], actions := .stuttering } := by
+  rw [product_safe_iff, simulation_iff]
+  simp [MapsSteps, RefinementMap.related, StepsMatch, matches_iff, ActionMap.Matches]
 
 end Veil.Refinement

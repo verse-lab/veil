@@ -72,6 +72,10 @@ action recv {
 safety [single_leader] leader.length ≤ 1
 invariant [leader_wf] ∀ L ∈ leader, L ∈ allNodes
 invariant [msg_wf] ∀ m ∈ messages, m.payload ∈ allNodes ∧ m.src ∈ allNodes ∧ m.dst ∈ allNodes
+-- The remaining concrete well-formedness clauses of RingRef.rel.
+invariant [leader_nodup] leader.Nodup
+invariant [messages_nodup] messages.Nodup
+invariant [message_dst] ∀ m ∈ messages, m.dst = nextNode m.src
 invariant [leader_greatest] ∀ L ∈ leader, ∀ N ∈ allNodes, N ≤ L
 invariant [self_msg_greatest] ∀ m ∈ messages, m.payload = m.dst → ∀ N ∈ allNodes, N ≤ m.payload
 invariant [drop_smaller] ∀ m ∈ messages, ∀ N ∈ allNodes, btw m.payload N m.dst → N ≤ m.payload

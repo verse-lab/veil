@@ -55,3 +55,11 @@ theorem reachable_iff_canReach (sys : RelationalTransitionSystem ρ σ l)
     exact reachable_of_canReach (.init s₀ hass hinit) hpath
 
 end Veil.RelationalTransitionSystem
+
+namespace Veil.Refinement
+
+/-- The executable representation generated for a concrete Veil instance. -/
+abbrev Executable (ρ σ l ε : Type) (th : ρ) :=
+  EnumerableTransitionSystem ρ (List ρ) σ (List σ) ε l (Transitions l ε σ) th
+
+end Veil.Refinement
