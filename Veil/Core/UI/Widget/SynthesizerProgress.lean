@@ -7,52 +7,52 @@ public meta import Veil.Core.UI.Widget.RefreshComponent
 public meta section
 
 namespace Veil.Synthesizer.Progress
-open Lean Elab Command ProofWidgets Jsx RefreshComponent
+open Lean Elab Command ProofWidgets RefreshComponent
 
 private def seconds (ms : Nat) : String := s!"{ms / 1000}.{(ms % 1000) / 100} s"
 
 private def row (label value : String) : ProofWidgets.Html :=
-  <tr><th style={json% {"textAlign": "left", "paddingRight": "1em"}}>{.text label}</th>
-    <td>{.text value}</td></tr>
+  jsx%{<tr><th style={json% {"textAlign": "left", "paddingRight": "1em"}}>{.text label}</th>
+    <td>{.text value}</td></tr>}
 
 private def clauseList (clauses : Array String) : ProofWidgets.Html :=
-  if clauses.isEmpty then <p>{.text "No strengthening clauses."}</p>
+  if clauses.isEmpty then jsx%{<p>{.text "No strengthening clauses."}</p>}
   else .element "ol" #[("style", json% {"paddingLeft": "1.5em"})] <|
     clauses.map fun clause =>
-      <li style={json% {"marginBottom": "0.5em"}}>
+      jsx%{<li style={json% {"marginBottom": "0.5em"}}>
         <code style={json% {"whiteSpace": "pre-wrap", "overflowWrap": "anywhere"}}>
           {.text clause}
         </code>
-      </li>
+      </li>}
 
 private def frameDetails (s : Snapshot) : ProofWidgets.Html :=
   -- Do not control `open`: React retains the user's expanded state across refreshes.
-  <details key="frames" style={json% {"marginTop": "0.75em"}}>
+  jsx%{<details key="frames" style={json% {"marginTop": "0.75em"}}>
     <summary style={json% {"cursor": "pointer"}}>{.text "Frames"}</summary>
     <div style={json% {"maxHeight": "32em", "overflowY": "auto", "paddingRight": "0.5em"}}>
       <p>{.text "F0 represents the initial states. Every frame below also includes the checked property; the lists show its strengthening clauses."}</p>
-      {if s.frameClauses.isEmpty then <p>{.text "No frames opened yet."}</p>
+      {if s.frameClauses.isEmpty then jsx%{<p>{.text "No frames opened yet."}</p>}
        else .element "div" #[] <| s.frameClauses.mapIdx fun i clauses =>
-         <div key={s!"frame-{i + 1}"} style={json% {"marginBottom": "1em"}}>
+         jsx%{<div key={s!"frame-{i + 1}"} style={json% {"marginBottom": "1em"}}>
            <strong>{.text s!"F{i + 1} · {clauses.size} clause(s)"}</strong>
            {clauseList clauses}
-         </div>}
+         </div>}}
     </div>
-  </details>
+  </details>}
 
 private def activityDetails (s : Snapshot) : ProofWidgets.Html :=
-  <details key="recent-activity" style={json% {"marginTop": "0.75em"}}>
+  jsx%{<details key="recent-activity" style={json% {"marginTop": "0.75em"}}>
     <summary style={json% {"cursor": "pointer"}}>{.text "Recent activity"}</summary>
     <div style={json% {"maxHeight": "32em", "overflowY": "auto", "paddingRight": "0.5em"}}>
       <p>{.text "Latest first, up to 50 events."}</p>
-      {if s.recentEvents.isEmpty then <p>{.text "No search events yet."}</p>
+      {if s.recentEvents.isEmpty then jsx%{<p>{.text "No search events yet."}</p>}
        else .element "ul" #[("style", json% {"paddingLeft": "1.5em"})] <|
          s.recentEvents.reverse.map fun event =>
-           <li style={json% {"marginBottom": "0.5em", "overflowWrap": "anywhere"}}>
+           jsx%{<li style={json% {"marginBottom": "0.5em", "overflowWrap": "anywhere"}}>
              {.text event}
-           </li>}
+           </li>}}
     </div>
-  </details>
+  </details>}
 
 /-- This is a count of work performed, not an estimate of how far the search is from a proof. -/
 def render (s : Snapshot) (now : Nat) : ProofWidgets.Html := Id.run do
@@ -74,15 +74,15 @@ def render (s : Snapshot) (now : Nat) : ProofWidgets.Html := Id.run do
   rows := rows.push (row "Candidates / admitted clauses" s!"{s.candidates} / {s.admitted}")
   if s.obligationsTotal > 0 then
     rows := rows.push (row "Certificate obligations" s!"{s.obligationsDone} / {s.obligationsTotal}")
-  return <div className="veil-synthesizer-progress">
+  return jsx%{<div className="veil-synthesizer-progress">
     <strong>{.text s!"Invariant synthesis · {s.moduleName} · {heading}"}</strong>
-    {if s.status == .running then <p>{.text s.activity}</p> else .text ""}
+    {if s.status == .running then jsx%{<p>{.text s.activity}</p>} else .text ""}
     <table>{.element "tbody" #[] rows}</table>
-    {if s.lastEvent.isEmpty then .text "" else <p>{.text s.lastEvent}</p>}
-    {if s.result.isEmpty then .text "" else <p>{.text s.result}</p>}
+    {if s.lastEvent.isEmpty then .text "" else jsx%{<p>{.text s.lastEvent}</p>}}
+    {if s.result.isEmpty then .text "" else jsx%{<p>{.text s.result}</p>}}
     {frameDetails s}
     {activityDetails s}
-  </div>
+  </div>}
 
 /-- Drive one run's display until elaboration finishes or is cancelled. -/
 partial def refresh (ref : Ref) (cancel? : Option IO.CancelToken)

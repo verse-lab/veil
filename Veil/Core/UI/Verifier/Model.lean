@@ -31,7 +31,7 @@ end Smt
 
 namespace Veil
 
-open ProofWidgets Jsx in
+open ProofWidgets in
 /-- Render a table row with two columns: an interactive expression and interactive code.
 
 Parameters:
@@ -43,12 +43,11 @@ private def renderRow [Monad m] [MonadLiftT BaseIO m] [MonadLiftT MetaM m]
   -- if !(← ctx.containsFVar leftExpr) then
     -- return none
   let rightFmt ← Widget.ppExprTagged rightExpr
-  return <tr>
+  return jsx%{<tr>
     <td><InteractiveExpr expr={← Server.WithRpcRef.mk (ctx.toExprWithCtx leftExpr)} /></td>
     <td><InteractiveCode fmt={rightFmt} /></td>
-  </tr>
+  </tr>}
 
-open ProofWidgets Jsx in
 /-- Render a section (header + rows) for an SMT model table.
 
 Parameters:
@@ -65,16 +64,15 @@ private def renderSection [Monad m] [MonadLiftT BaseIO m] [MonadLiftT MetaM m]
     return #[]
   let rowsOpt ← data.mapM fun (leftExpr, rightExpr) => renderRow ctx leftExpr rightExpr
   let rows := rowsOpt.filterMap id
-  let header := <thead>
+  let header := jsx%{<thead>
     <tr>
       <th className="counterexample-column-header">{.text headers.1}</th>
       <th className="counterexample-column-header">{.text headers.2}</th>
     </tr>
-  </thead>
-  let tbody := <tbody>{...rows}</tbody>
+  </thead>}
+  let tbody := jsx%{<tbody>{...rows}</tbody>}
   return #[header, tbody]
 
-open ProofWidgets Jsx in
 /-- Render an SMT model as interactive HTML.
 
 Displays sorts (universe interpretations) and values (constant assignments)
@@ -84,9 +82,9 @@ Returns an empty model message if both `sorts` and `values` are empty. -/
 def renderSmtModel [Monad m] [MonadLiftT BaseIO m] [MonadLiftT MetaM m] (model : Smt.Model) : m ProofWidgets.Html := do
   -- Handle empty model case
   if model.isEmpty then
-    return <div className="font-code">
+    return jsx%{<div className="font-code">
       <span>{.text "Empty model"}</span>
-    </div>
+    </div>}
 
   -- Build table sections
   let mut tableContent := #[]
@@ -100,10 +98,10 @@ def renderSmtModel [Monad m] [MonadLiftT BaseIO m] [MonadLiftT MetaM m] (model :
   tableContent := tableContent ++ valuesSection
 
   -- Combine into single table
-  return <div className="font-code">
+  return jsx%{<div className="font-code">
     <table>
       {...tableContent}
     </table>
-  </div>
+  </div>}
 
 end Veil
