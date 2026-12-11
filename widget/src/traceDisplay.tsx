@@ -51,7 +51,7 @@ interface AssertionInfo {
 interface Violation {
   kind: ViolationKind;
   violates?: string[]; // Array of violated property names (only present for safety_failure)
-  exception_id?: number; // Only present for assertion_failure
+  exception_id?: number | string; // Only present for assertion_failure
   assertion_info?: AssertionInfo; // Only present for assertion_failure
 }
 

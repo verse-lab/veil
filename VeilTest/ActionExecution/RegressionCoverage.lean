@@ -276,15 +276,15 @@ run_cmd Lean.Elab.Command.liftTermElabM do
 /- Match elaboration duplicates/postpones continuations.  Assertion allocation
 must nevertheless leave exactly one source record for each source statement. -/
 run_cmd do
-  let assertions := (← Veil.globalEnv.get).assertions
+  let assertions ← Veil.getAssertions
   let mut probeAssertions : Array Veil.Assertion := #[]
-  for (_, assertion) in assertions.find do
-    if assertion.ctx.module == `ActionExecutionRegressionCoverage &&
-        assertion.ctx.procedure == `assertion_allocation_probe then
+  for (_, assertion) in assertions do
+    if assertion.source.moduleName == `ActionExecutionRegressionCoverage &&
+        assertion.source.procedureName == `assertion_allocation_probe then
       probeAssertions := probeAssertions.push assertion
   unless probeAssertions.size == 3 do
     throwError "expected three stable assertion IDs, found {probeAssertions.size}"
-  let positions := probeAssertions.filterMap (·.ctx.stx.getPos?)
+  let positions := probeAssertions.filterMap (·.stx.getPos?)
   unless positions.size == 3 && positions[0]! != positions[1]! &&
       positions[0]! != positions[2]! && positions[1]! != positions[2]! do
     throwError "assertion retry/postponement duplicated a source location"
