@@ -33,8 +33,12 @@ transition tr_act (n : node) {
 }
 
 invariant [inv] x = x
+trusted invariant [clearDiagonal] r N N = false
 
 #gen_spec
+
+-- Trusted clauses need locality instances for the assembled Invariants predicate.
+#check @clearDiagonal.instLocalRProp
 
 -- wp_local_eq should exist for the initializer and the action (not for transition)
 #check @initializer.ext.wp_local_eq
