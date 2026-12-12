@@ -421,25 +421,21 @@ Must come after `#gen_spec` since it needs the assembled transition system.
 The tactic block should prove that the temporal property holds on all
 system behaviors.
 
-The tactics run after `tstart hInit hNext hInv` and `tdsimp only [p]`:
-the proof-mode hypotheses `hInit`, `hNext` and `hInv` are the conjuncts
-`⌜ Init ⌝`, `□ ⟨ NextStep ⟩` and `□ ⌜ Invariants ⌝` of the behavior, and `p` is
-unfolded in the goal.
+The tactics start with an execution `e`, a time `i` and three Lean hypotheses
+`hInit`, `hNext` and `hInv`. These are the conjuncts `⌜ Init ⌝`, `□ ⟨ NextStep ⟩`
+and `□ ⌜ Invariants ⌝` of the behavior at `e` and `i`. The goal unfolds `p` there.
 
-With `set_option veil.temporal.moduleAtoms true in`, a formula in the proof, as in `thave`,
+With `set_option veil.temporal.moduleAtoms true in`, a formula written with `[tlfml| …]` in the proof
 reads its atoms as the declaration of a temporal property does. `⌜ … ⌝` sees the module's
 fields. The name of an action `a` stands for its transition relation at the theory `th`,
-`a.ext.tr` applied to the module parameters, and `NextStep` for that of the module. For example,
-`thave h : □ (⌜ cnt > 0 ⌝ → Enabled (down ∨ up ·)) by …` states a fact about the actions
-`down` and `up`.
+`a.ext.tr` applied to the module parameters, and `NextStep` for that of the module.
 
 `prove_temporal_by [p]` proves the theorem `p._proof`, for every representation `χ` of the
 fields and every environment state `σ` that contains the module's state.
 `prove_temporal_by (abstract) [p]` proves `p._abstract_proof` instead: the same statement
 for the module's abstract state `State (FieldAbstractType …)` alone, where fields are plain
 functions. There, actions, `NextStep`, `Init`, `Enabled` and ghosts can simply be unfolded,
-so `unveil_temporal` and `veil_solve_temporal` need none of the generated `tr_abstract`
-theorems, and a state predicate in the proof can read fields directly
+and a state predicate in the proof can read fields directly
 (`fun st => st.f x`). `Decidable` instances that the actions need and that do not exist
 for the abstract state are classical. -/
 syntax (name := proveTemporalBy)

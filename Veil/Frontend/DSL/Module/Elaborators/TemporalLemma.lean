@@ -10,9 +10,9 @@ open Lean Elab Command
 namespace Veil
 
 /-- Declare a proof-side sequent over the current model after `#gen_spec`. The module parameters
-and theory `th` are bound for the statement and proof. Write the temporal hypotheses on the left
-of `|-tl-` and name them with `tstart` in the proof.
-For the premise-free form `|-tl- Q`, `rw [Lentil.valid_eq_true_implies]` prepares `tstart`.
+and theory `th` are bound for the statement and proof. For `P |-tl- Q`, `intro e i hP`
+introduces an execution, a time and the hypothesis that `P` holds there.
+For the premise-free form `|-tl- Q`, use `intro e i`.
 A premise that several lemmas share, such as a long fairness condition, can be named once with
 `veil_temporal_def`.
 
@@ -26,8 +26,8 @@ syntax (name := temporalLemma) "veil_temporal_lemma " ident bracketedBinder* " :
 parameters are introduced under the same names as in its declaration.
 
 Like `veil_temporal_lemma`, this command must be in the scope of the model that declared the
-lemma: inside its `veil module`, after `#gen_spec`. The proof reads its atoms and runs
-`unveil_temporal` against that model. Veil does not carry this scope into an importing file.
+lemma: inside its `veil module`, after `#gen_spec`. The proof reads its atoms against that
+model. Veil does not carry this scope into an importing file.
 A tool that restores the scope there, such as InVeil's `#harness_try_scope`, can run the
 command in that file. -/
 syntax (name := proveTemporalLemma) "prove_veil_temporal_lemma " ident " := " term : command

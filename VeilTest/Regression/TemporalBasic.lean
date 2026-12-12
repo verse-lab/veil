@@ -71,6 +71,16 @@ prove_temporal_by [relationAsError] sorry
 
 -- The prelude also comes before a bracketed proof
 temporal (only := verify) [bracketedProof] ⌜ counter = limit ⌝ → ⌜ counter = limit ⌝
-prove_temporal_by [bracketedProof] { tintro h; tassumption }
+prove_temporal_by [bracketedProof] { intro h; exact h }
+
+-- The property shares its name with the execution. At every time, the safety
+-- predicate `counterRefl` already holds, so a delay of zero witnesses ◇.
+temporal (only := verify) [e] □ ◇ ⌜ counter = counter ⌝
+
+prove_temporal_by (abstract) [e]
+  have : Init _ _ FieldAbstractType th (e i) := hInit
+  have : NextStep _ _ FieldAbstractType th (e i) (e (i + 1)) := hNext 0
+  intro k
+  exact ⟨0, hInv k⟩
 
 end TemporalBasic

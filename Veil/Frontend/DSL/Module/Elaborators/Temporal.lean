@@ -108,8 +108,8 @@ private def Module.getStatementForTemporalTheorems [Monad m] [MonadQuotation m] 
   pure (thmName, allBinders ++ #[thBinder, hassBinder], thmType)
 
 /-- Generate the theorem `<p>._proof`, or `<p>._abstract_proof` for the abstract state
-(`prove_temporal_by (abstract)`). Its proof starts with the prelude
-`tstart hInit hNext hInv` and `tdsimp only [p]`, followed by the user's tactics. As for
+(`prove_temporal_by (abstract)`). Its proof introduces the execution, time and three
+behavior hypotheses and unfolds the property before running the user's tactics. As for
 `elabProveVeilInvariantGoal`, `@[incremental]` keeps the command's snapshot bundle
 available for Lean's theorem/tactic elaborators, and the generated syntax stays the
 same across proof edits, so that they reuse the prelude and the unchanged prefix of
@@ -137,12 +137,14 @@ def elabProveTemporalBy : CommandElab := fun stx => do
       -- The end of the header, `]`, should show the goal after the prelude.
       let entry : TSyntax `tactic := ⟨(← `(tactic| skip)).raw.setInfo rbrack.getHeadInfo⟩
       let steps := tacticSeqSteps tacs
+      -- A property named `e` or `i` must still resolve after introducing those locals.
+      let propDecl := mkCIdentFrom name (← liftCoreM <| realizeGlobalConstNoOverload name)
       -- The prelude names the conjuncts `⌜ Init ⌝`, `□ ⟨ NextStep ⟩` and `□ ⌜ Invariants ⌝`
       -- of the behavior, for the user's tactics to refer to, and unfolds the property.
       let cmd ← `(command|
         theorem $(mkIdent thmName) $[$allBinders]* : $thmType := by
-          tstart $(mkIdent `hInit) $(mkIdent `hNext) $(mkIdent `hInv)
-          tdsimp only [$(mkIdent propName):ident]
+          rintro $(mkIdent `e) $(mkIdent `i) ⟨$(mkIdent `hInit), $(mkIdent `hNext), $(mkIdent `hInv)⟩
+          unfold $propDecl:ident
           $entry:tactic
           $steps;*)
       -- Delegate directly to Lean's theorem/tactic elaborators, which reuse the
