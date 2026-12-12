@@ -71,7 +71,7 @@
    "inputRev": "dc269f28f868233c64c96ccdf3b680558fc54186",
    "inherited": false,
    "configFile": "lakefile.lean"},
-  {"url": "https://github.com/verse-lab/smgmt",
+  {"url": "https://github.com/verse-lab/smgmt-dev",
    "type": "git",
    "subDir": null,
    "scope": "",
