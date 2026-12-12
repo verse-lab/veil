@@ -5,6 +5,7 @@ public meta import Veil.Frontend.DSL.Module.Elaborators.TemporalDefinitions
 public meta import Veil.Frontend.DSL.Tactic
 public meta import Veil.Core.UI.Verifier.AssertionErrors
 public meta import Veil.Frontend.DSL.Module.VCGen
+public meta import Veil.Frontend.DSL.Module.VCGen.Frame
 public meta import Veil.Core.Tools.Verifier.Server
 public meta import Veil.Core.Tools.Verifier.Results
 meta import Veil.Core.Tools.Verifier.TheoremDischarger
@@ -74,6 +75,9 @@ that triggered the finalization; it is stored for use by `#model_check` when
 generating compiled model source. -/
 def Module.ensureSpecIsFinalized (mod : Module) (stx : Syntax) : CommandElabM Module := do
   if mod.isSpecFinalized then return mod
+  let mod ← mod.finishActionBodies
+  mod.finishActionWorkers
+  mod.discardUnusedActionWPs
   let mod ← mod.ensureStateIsDefined
   throwIfNoInitializerDefined mod
   warnIfNoInvariantsDefined mod
@@ -105,6 +109,10 @@ def Module.ensureSpecIsFinalized (mod : Module) (stx : Syntax) : CommandElabM Mo
           elabVeilCommand localMeetsCmd
         catch ex =>
           logWarningAt invariantCmd m!"unable to define {localMeetsSpecificationIfSuccessfulAssumingName}: {ex.toMessageData}"
+        try
+          elabVeilCommand (← liftTermElabM mod.defineFrameTheorem)
+        catch ex =>
+          logWarningAt invariantCmd m!"unable to define {frameTheoremName}: {ex.toMessageData}"
         try
           let localTrMeetsCmd ← liftTermElabM mod.defineTransitionMeetsSpecificationIfSuccessfulAssumingLocalTheorem
           elabVeilCommand localTrMeetsCmd
@@ -356,5 +364,59 @@ def elabGenTheorems : CommandElab := fun stx => do
         let remaining := current.extract 1 current.size
         if remaining.isEmpty then generators.erase mod.name
         else generators.insert mod.name remaining
+
+/-- `prove_on_instantiation`: see its syntax. Instances are elaborated here,
+once, into constants that the VCs refer to. -/
+@[command_elab Veil.proveOnInstantiation]
+def elabProveOnInstantiation : CommandElab := fun stx => do
+  let mod ← getCurrentModule (errMsg := "You cannot use prove_on_instantiation outside of a Veil module!")
+  unless mod.isStateDefined do
+    throwError "prove_on_instantiation must come after #gen_state"
+  if mod.isSpecFinalized then
+    throwError "prove_on_instantiation must come before #gen_spec (it changes the verification conditions #gen_spec generates)"
+  if mod._proofInstantiation.isSome then
+    throwError "this module already has a prove_on_instantiation"
+  let (entries, sees) ← match stx with
+    | `(command| prove_on_instantiation { $es,* } $[smt_sees { $sees,* }]?) =>
+      pure (es.getElems, (sees.map (·.getElems)).getD #[])
+    | _ => throwUnsupportedSyntax
+  let vals ← entries.mapM fun e => match e with
+    | `(proofInstEntry| $x:ident := $t:term) => pure (x, t)
+    | _ => throwUnsupportedSyntax
+  for x in sees do
+    unless vals.any (·.1.getId == x.getId) do
+      throwErrorAt x "smt_sees: `{x.getId}` is not instantiated by this command"
+  let (instEntries, fieldLemmas) ← liftTermElabM <| mod.elabProofInstantiation vals
+  -- The instances' operations unfold before SMT translation, for the VCs where
+  -- SMT sees them (elsewhere they do not occur in the SMT goal).
+  for l in fieldLemmas do
+    elabCommand (← `(attribute [$(mkIdent `smtSimp):ident, $(mkIdent `proofInstSimp):ident] $(mkCIdent l):ident))
+  let pi : ProofInstantiation := { entries := instEntries, smtSees := sees.map (·.getId) }
+  let newMod := { mod with _proofInstantiation := some pi }
+  localEnv.modifyModule fun _ => newMod
+
+@[command_elab Veil.smtSeesFor]
+def elabSmtSeesFor : CommandElab := fun stx => do
+  let mod ← getCurrentModule (errMsg := "You cannot use smt_sees_for outside of a Veil module!")
+  let some pi := mod._proofInstantiation
+    | throwError "smt_sees_for needs a prove_on_instantiation before it"
+  if mod.isSpecFinalized then
+    throwError "smt_sees_for must come before #gen_spec"
+  let (act, prop, sees) ← match stx with
+    | `(command| smt_sees_for $act:ident $prop:ident { $sees,* }) => pure (act, prop, sees.getElems)
+    | _ => throwUnsupportedSyntax
+  for x in sees do
+    unless pi.entries.any (fun e => e.roots.contains x.getId) do
+      throwErrorAt x "smt_sees_for: `{x.getId}` is not instantiated by prove_on_instantiation"
+  unless act.getId == `initializer || mod.procedures.any (·.name == act.getId) do
+    throwErrorAt act "unknown action `{act.getId}`"
+  unless prop.getId == `doesNotThrow || mod.assertions.any (·.name == prop.getId) do
+    throwErrorAt prop "unknown invariant `{prop.getId}`"
+  let key := (act.getId, prop.getId)
+  if pi.smtSeesFor.any (·.1 == key) then
+    throwError "smt_sees_for {act.getId} {prop.getId} is already set"
+  let pi' : ProofInstantiation := { pi with smtSeesFor := pi.smtSeesFor.push (key, sees.map (·.getId)) }
+  let newMod := { mod with _proofInstantiation := some pi' }
+  localEnv.modifyModule fun _ => newMod
 
 end Veil

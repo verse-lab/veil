@@ -33,7 +33,7 @@ attribute [dsimpFieldRepresentationGet ↓] FieldRepresentation.get
   Equiv.coe_fn_mk Function.comp IteratedProd'.equiv IteratedProd.toIteratedProd'
 attribute [dsimpFieldRepresentationSet ↓] FieldRepresentation.setSingle
   instFinmapLikeAsFieldRep FieldRepresentation.FinmapLike.setSingle'
-  IteratedArrow.curry IteratedProd'.equiv Equiv.coe_fn_mk IteratedProd.toIteratedProd' IteratedArrow.uncurry List.foldr
+  IteratedArrow.curry IteratedProd'.equiv Equiv.coe_fn_mk IteratedProd.toIteratedProd' IteratedArrow.uncurry List.foldr IteratedArrow IteratedProd
   IteratedProd.foldMap FieldUpdatePat.footprintRaw IteratedProd.zipWith Option.elim List.foldl
 
 -- ad-hoc subprocedure for finding the target `State.Label.toDomain/toCodomain`
@@ -274,7 +274,7 @@ where
     $(mkIdent ``Preprocessing.simpFieldRepresentationGet),
     $(mkIdent `Veil.VeilM.returnUnit),
     $[$extraDsimpsForSpecialize:ident],*]
-    (delta% $fullyAppliedAction))
+    (veil_delta% $fullyAppliedAction))
  buildExtractBody (body bodyBeforeSimp : Term) : m Term := do
   let multiExecMonadType ← `(term| $(mkIdent ``VeilMultiExecM) ($κ) ExId $environmentTheory $environmentState)
   let extractor := mkIdent <| (if useWeak then ``MultiExtractor.NonDetT.extractPartialList else ``MultiExtractor.NonDetT.extractList)
@@ -482,23 +482,28 @@ instance : NamedRep Choice where
 /- The rules below take the log instance as a parameter, as Loom's do, rather than fixing the one
    found here: extraction for the model checker uses the one under a `LogSwitch` (`Definitions.lean`),
    and Loom's lifted instance applies only where there is no switch. They also take the type of log
-   entries, which is `Choice` for Veil's actions (`runGenExtractCommand`). -/
+   entries, which is `Choice` for Veil's actions (`runGenExtractCommand`), and, as Loom's do, the
+   candidate lists (`findOf`): complete (`findOfCandidates`, `#extract!`) or partial
+   (`findOfPartialCandidates`, `#extract`). Rules for `findOfCandidates` alone would leave no rule for
+   these `VeilM` operations under `#extract`, which would then refuse every action with a pick. -/
 
 section
 
 variable {κ ρ σ : Type} [inst4 : MonadPersistentLog κ (VeilMultiExecM κ ExId ρ σ)]
+  {findable : {τ : Type} → (τ → Prop) → Type}
+  {findOf : ∀ {τ : Type} (p : τ → Prop), ExtCandidates findable κ p → Unit → List τ}
 
-def ConstrainedExtractResult.pickSuchThat_VeilM (p : τ → Prop) [∀ x, Decidable (p x)] {name : Option String} [instec : ExtCandidates Candidates κ p] [NamedRep κ] :
+def ConstrainedExtractResult.pickSuchThat_VeilM (p : τ → Prop) [∀ x, Decidable (p x)] {name : Option String} [instec : ExtCandidates findable κ p] [NamedRep κ] :
   ConstrainedExtractResult κ (VeilExecM m ρ σ) (VeilMultiExecM κ ExId ρ σ)
-  (findOfCandidates _) (VeilM.pickSuchThat τ p name) := ConstrainedExtractResult.pickList _ _ _ _ p (instec := instec)
+  findOf (VeilM.pickSuchThat τ p name) := ConstrainedExtractResult.pickList _ _ _ _ p (instec := instec)
 
 def ConstrainedExtractResult.assume_VeilM {m} (p : Prop) [decp : Decidable p] :
   ConstrainedExtractResult κ (VeilExecM m ρ σ) (VeilMultiExecM κ ExId ρ σ)
-  (findOfCandidates _) (@VeilM.assume m ρ σ p decp) := ConstrainedExtractResult.assume _ _ _ _ p (decp := decp)
+  findOf (@VeilM.assume m ρ σ p decp) := ConstrainedExtractResult.assume _ _ _ _ p (decp := decp)
 
 def ConstrainedExtractResult.require_VeilM {m ex} (p : Prop) [decp : Decidable p] :
   ConstrainedExtractResult κ (VeilExecM m ρ σ) (VeilMultiExecM κ ExId ρ σ)
-  (findOfCandidates _) (@VeilM.require m ρ σ p decp ex) :=
+  findOf (@VeilM.require m ρ σ p decp ex) :=
   match m with
   | .external => ConstrainedExtractResult.assume_VeilM p (decp := decp)
   | .internal => ConstrainedExtractResult.liftM _ _ _ _ (@VeilExecM.assert m ρ σ p decp ex)
@@ -639,6 +644,8 @@ them before the generic `bind`, which matches the same goals. -/
 section PicksAndTrailingPure
 
 variable {κ ρ σ τ β : Type} {mode : Mode} [inst4 : MonadPersistentLog κ (VeilMultiExecM κ ExId ρ σ)]
+  {findable : {τ : Type} → (τ → Prop) → Type}
+  {findOf : ∀ {τ : Type} (p : τ → Prop), ExtCandidates findable κ p → Unit → List τ}
 
 open MultiExtractor
 
@@ -646,11 +653,11 @@ open MultiExtractor
 tree does not see through (see `pickSuchThat_VeilM`). -/
 def ConstrainedExtractResult.pickSuchThat_bind_VeilM (p : τ → Prop) [∀ x, Decidable (p x)]
     {name : Option String}
-    [instec : ExtCandidates Candidates κ p] [NamedRep κ] {f : τ → VeilM mode ρ σ β}
+    [instec : ExtCandidates findable κ p] [NamedRep κ] {f : τ → VeilM mode ρ σ β}
     (hf : ∀ x, ConstrainedExtractResult κ (VeilExecM mode ρ σ)
-      (VeilMultiExecM κ ExId ρ σ) (findOfCandidates _) (f x)) :
+      (VeilMultiExecM κ ExId ρ σ) findOf (f x)) :
     ConstrainedExtractResult κ (VeilExecM mode ρ σ) (VeilMultiExecM κ ExId ρ σ)
-      (findOfCandidates _) (VeilM.pickSuchThat τ p name >>= f) :=
+      findOf (VeilM.pickSuchThat τ p name >>= f) :=
   ConstrainedExtractResult.pickList_bind _ _ _ _ p (instec := instec) hf
 
 end PicksAndTrailingPure

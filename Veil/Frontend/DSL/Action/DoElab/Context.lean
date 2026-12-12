@@ -44,9 +44,9 @@ private def actionBodyMarker (proc : Name) : Name :=
 
 private def withContextEntry (ctx : Context) (x : TermElabM α) : TermElabM α := do
   let old ← contextExt.get
-  contextExt.modify fun _ => some ctx
+  modifyEnv (contextExt.addLocalEntry · (some ctx))
   try x
-  finally contextExt.modify fun _ => old
+  finally modifyEnv (contextExt.addLocalEntry · old)
 
 /-- Install a Veil action context while preserving environment changes made by
 the elaboration itself (notably assertion allocation). -/

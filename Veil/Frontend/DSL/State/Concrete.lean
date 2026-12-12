@@ -157,11 +157,11 @@ def FieldRepresentation.FinmapLike.setSingle'Core
 def FieldRepresentation.FinmapLike.setSingle'
   (fa : FieldUpdatePat FieldDomain)
   (v : CanonicalField FieldDomain FieldCodomain) (fc : γ) :=
-  delta% FieldRepresentation.FinmapLike.setSingle'Core equiv v fc (fa.footprintRaw instfin)
+  veil_delta% FieldRepresentation.FinmapLike.setSingle'Core equiv v fc (fa.footprintRaw instfin)
 
 @[instance_reducible]
 def instFinmapLikeAsFieldRep : FieldRepresentation FieldDomain FieldCodomain γ where
-  get := delta% FieldRepresentation.FinmapLike.get equiv
+  get := veil_delta% FieldRepresentation.FinmapLike.get equiv
   setSingle := FieldRepresentation.FinmapLike.setSingle' equiv instfin
 
 theorem FieldRepresentation.FinmapLike.get_set_for_validFootprint
@@ -209,7 +209,7 @@ abbrev HybridFinmapLike (γ) (FieldDomain : List Type) (FieldCodomain : Type) :=
 
 def HybridFinmapLike.get : HybridFinmapLike γ FieldDomain FieldCodomain → CanonicalField FieldDomain FieldCodomain
   | .canonical cf => cf.inner
-  | .concrete fc => delta% FieldRepresentation.FinmapLike.get equiv fc
+  | .concrete fc => veil_delta% FieldRepresentation.FinmapLike.get equiv fc
 
 def HybridFinmapLike.setSingle
   (fa : FieldUpdatePat FieldDomain)

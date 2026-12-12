@@ -282,6 +282,25 @@ theorem Transition.meetsSpecificationIfSuccessful_eq [Inhabited α] (act : VeilM
   apply wp_cons act; rotate_left; apply hwp _ _ hpre
   intro _ _ _; aesop
 
+/-- Ordinary actions expose their derived transition as a named relation. -/
+theorem VeilM.invariant_iff_transition [Inhabited α] {act : VeilM m ρ σ α} {tr : Transition ρ σ}
+    (derived : act.toTransitionDerived = tr) (assu : ρ → Prop) (pre post : SProp ρ σ) :
+    act.meetsSpecificationIfSuccessfulAssuming assu pre post ↔
+    tr.meetsSpecificationIfSuccessfulAssuming assu pre post := by
+  subst tr
+  rw [← VeilM.toTransitionDerived_sound]
+  exact Iff.of_eq (Transition.meetsSpecificationIfSuccessful_eq act _ _).symm
+
+/-- A successful step satisfies `post` if the pre-state satisfies the action's computed WP. -/
+theorem VeilM.post_of_step_wp [Inhabited α] {act : VeilM m ρ σ α} {tr : Transition ρ σ}
+    {post : SProp ρ σ} {r : ρ} {s t : σ} {W : Prop}
+    (derived : act.toTransitionDerived = tr)
+    (computed : [DemonSucc| wp act (fun _ => post) r s] = W)
+    (step : tr r s t) (hw : W) : post r t := by
+  let pre : SProp ρ σ := [DemonSucc| wp act (fun _ => post)]
+  have h : act.meetsSpecificationIfSuccessfulAssuming (fun _ => True) pre post := fun _ _ hp => hp.2
+  exact ((VeilM.invariant_iff_transition derived _ pre post).mp h) r s t ⟨True.intro, computed.mpr hw⟩ step
+
 theorem Transition.preservesInvariantsOnSuccesful_eq [Inhabited α] (act : VeilM m ρ σ α) (inv : SProp ρ σ) :
   act.toTransition.preservesInvariantsIfSuccesful inv = act.preservesInvariantsIfSuccesful inv := by
   apply Transition.meetsSpecificationIfSuccessful_eq

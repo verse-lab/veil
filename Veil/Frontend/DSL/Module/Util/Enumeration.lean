@@ -1,5 +1,6 @@
 module
 
+public import Veil.Frontend.DSL.Module.EnumLemmas
 public meta import Veil.Frontend.DSL.Module.Util.Basic
 
 public meta section
@@ -31,6 +32,33 @@ def mkEnumAxiomatisation {m} [Monad m] [MonadQuotation m]
       $ax_distinct
       $ax_complete)
   return (class_name, class_decl)
+
+/-- Register each enum value as a trigger for its class's `distinct` axiom and generate the
+two quantifier expansions for explicit use with `simp only`. -/
+def mkEnumProofCommands (id : Ident) (elems : Array Ident) :
+    CommandElabM (Array (TSyntax `command)) := do
+  let cls := Ident.toEnumClass id
+  let field := fun (n : Name) => Lean.mkIdent (cls.getId ++ n)
+  let vals := elems.map fun el => field el.getId
+  let distinctAx := field enumDistinctName
+  let completeAx := field enumCompleteName
+  let patterns ← vals.mapM fun v => `(command| grind_pattern $distinctAx => ($v : $id))
+  let pred := Lean.mkIdent `P
+  let props ← vals.mapM fun v => `($pred $v)
+  -- A user may have named an enum value `forall_T` or `exists_T`.
+  let lemmaName (pfx : String) := liftMacroM do
+    return Lean.mkIdent (← mkUnusedBaseName (cls.getId ++ id.getId.appendBefore pfx))
+  let forallName ← lemmaName "forall_"
+  let existsName ← lemmaName "exists_"
+  -- Each proof contains the list of values once. The complete axiom and the expanded
+  -- conclusion match the list-based theorem by definitional equality.
+  let forallLemma ← `(command| theorem $forallName {$id : Type} [$cls $id] {$pred : $id → Prop} :
+    (∀ x, $pred x) ↔ $(← repeatedAnd props) :=
+      Enum.forall_of_complete [$[$vals],*] $completeAx $pred)
+  let existsLemma ← `(command| theorem $existsName {$id : Type} [$cls $id] {$pred : $id → Prop} :
+    (∃ x, $pred x) ↔ $(← repeatedOr props) :=
+      Enum.exists_of_complete [$[$vals],*] $completeAx $pred)
+  return patterns ++ #[forallLemma, existsLemma]
 
 /-- Generate a concrete inductive type and instances for an enum-like type.
     Used for both user-defined enums and generated ActionTag types. -/

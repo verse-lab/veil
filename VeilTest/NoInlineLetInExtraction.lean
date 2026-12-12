@@ -248,7 +248,7 @@ end JoinPointSharingMultipleMutableLocals
 /-!
 Use a Veil procedure as a zero-arity local program, called before, inside, and
 after nested branches. Each call must read the state written by previous calls.
-Veil rejects deferred `let program := do ...` blocks, so `delta%` exposes the
+Veil rejects deferred `let program := do ...` blocks, so `veil_delta%` exposes the
 procedure body at the local let. This lets the marker check detect duplication
 of the body instead of merely checking a reference to its extraction certificate.
 -/
@@ -273,7 +273,7 @@ procedure advance {
 }
 
 action step {
-  let program := delta% advance
+  let program := veil_delta% advance
   program
   if flag then
     program
@@ -331,7 +331,7 @@ procedure advance (amount : Nat) (twice : Bool) {
 }
 
 action step {
-  let program := delta% advance
+  let program := veil_delta% advance
   program 1 false
   if flag then
     program 2 true
@@ -449,7 +449,7 @@ def zeroAritySource (flag : Bool) : VeilM .internal Unit Nat Nat :=
 
 def zeroArityExtracted (flag : Bool) : VeilMultiExecM Std.Format Int Unit Nat Nat :=
   veil_dsimp% -zeta -failIfUnchanged [multiExtractSimp, NonDetT.extractList]
-    (NonDetT.extractList Std.Format _ _ (delta% zeroAritySource flag)
+    (NonDetT.extractList Std.Format _ _ (veil_delta% zeroAritySource flag)
       (h := by veil_extract_list_tactic))
 
 #assert_occurs_once 90005 in LetSharingAdditionalCases.zeroArityExtracted
@@ -463,7 +463,7 @@ def dependentSource (flag : Bool) : VeilM .internal Unit Nat Nat :=
 
 def dependentExtracted (flag : Bool) : VeilMultiExecM Std.Format Int Unit Nat Nat :=
   veil_dsimp% -zeta -failIfUnchanged [multiExtractSimp, NonDetT.extractList]
-    (NonDetT.extractList Std.Format _ _ (delta% dependentSource flag)
+    (NonDetT.extractList Std.Format _ _ (veil_delta% dependentSource flag)
       (h := by veil_extract_list_tactic))
 
 #assert_occurs_once 90006 in LetSharingAdditionalCases.dependentExtracted

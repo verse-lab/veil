@@ -177,6 +177,9 @@ inductive DerivedDefinitionKind where
   /-- This is a ghost definition over background theory only.
   When `isRelation` is true, it is a ghost relation (a predicate returning `Prop`). -/
   | theoryGhost (isRelation : Bool)
+  /-- This is a temporal formula over the background theory, declared with `veil_temporal_def`.
+  It takes the same parameters as an action. -/
+  | temporal
 deriving Inhabited, BEq, Hashable, Repr
 
 inductive DeclarationKind where
@@ -406,6 +409,45 @@ deriving Inhabited
 
 def DerivedDefinition.declarationKind (dd : DerivedDefinition) : DeclarationKind := .derivedDefinition dd.kind dd.derivedFrom
 
+/-- One module parameter fixed by `prove_on_instantiation`. -/
+structure ProofInstantiationEntry where
+  /-- The parameter's name. -/
+  name : Name
+  /-- The syntax put in place of the parameter: the user's term for a type or
+  `param`, or the generated constant applied to the parameters it uses for an
+  instance. It mentions only parameters that stay. -/
+  replacement : Term
+  /-- The user-named parameters whose instantiation fixed this one. The entry
+  is shown to SMT exactly when all of them are. -/
+  roots : Array Name
+deriving Inhabited, BEq
+
+/-- What `prove_on_instantiation` set: the verification conditions are stated
+on the instantiated system, and the SMT path proves them on the module with
+only the parameters in `smtSees` instantiated. -/
+structure ProofInstantiation where
+  /-- Fixed parameters, in parameter order. -/
+  entries : Array ProofInstantiationEntry
+  /-- User-named parameters whose instantiation SMT sees, by default. -/
+  smtSees : Array Name := #[]
+  /-- Per-VC override of `smtSees`, keyed by (action, property). -/
+  smtSeesFor : Array ((Name × Name) × Array Name) := #[]
+deriving Inhabited, BEq
+
+def ProofInstantiation.find? (pi : ProofInstantiation) (n : Name) : Option ProofInstantiationEntry :=
+  pi.entries.find? (·.name == n)
+
+/-- The user-named parameters SMT sees for the VC of `act` and `property`. -/
+def ProofInstantiation.seesFor (pi : ProofInstantiation) (act property : Name) : Array Name :=
+  match pi.smtSeesFor.find? (·.1 == (act, property)) with
+  | some (_, sees) => sees
+  | none => pi.smtSees
+
+/-- The entries SMT sees when it sees the user-named parameters `sees`. -/
+def ProofInstantiation.seenEntries (pi : ProofInstantiation) (sees : Array Name) :
+    Array ProofInstantiationEntry :=
+  pi.entries.filter fun e => e.roots.all sees.contains
+
 structure Module where
   /-- The name of the module -/
   name : Name
@@ -466,6 +508,10 @@ structure Module where
   canonical name and type across declarations. See
   `Module.canonicalizeExtraParams`. -/
   protected _extraParamRegistry : ExtraParamRegistry := {}
+
+  /-- Set by `prove_on_instantiation`: the verification conditions are stated
+  on this instantiation of the module's parameters. -/
+  protected _proofInstantiation : Option ProofInstantiation := none
 deriving Inhabited
 
 def Module.defaultAssertionSet (mod : Module) : Name := mod.name

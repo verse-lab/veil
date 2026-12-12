@@ -18,9 +18,11 @@ public meta import Veil.Frontend.DSL.Module.Representation
 public meta import Veil.Frontend.DSL.Module.Elaborators.Verification
 public meta import Veil.Frontend.DSL.Module.ConfigTemplate
 public meta import Veil.Frontend.DSL.Module.Elaborators.Temporal
+public meta import Veil.Frontend.DSL.Module.Elaborators.TemporalLemma
 public import Veil.Liveness.LentilBridge
 public import Veil.Liveness.ProofModeExtensions
 public meta import Veil.Liveness.Tactics
+public meta import Veil.Liveness.TemporalLemmaTactic
 public meta import Veil.Frontend.DSL.Module.Util.VeilTerm
 public meta import Veil.Frontend.DSL.Infra.Assertions
 public meta import Veil.Frontend.DSL.Infra.EnvExtensions

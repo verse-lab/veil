@@ -24,8 +24,10 @@ inductive UnknownExplanation where
   | incomplete
 deriving BEq, Inhabited
 
+/-- A query stopped by its resource limit (`veil.smt.rlimit`, cvc5's `RESOURCEOUT`) counts
+as a `timeout`, like one stopped by its time limit; the message still names which limit it was. -/
 def unknownExplanation? (message : String) : Option UnknownExplanation :=
-  if message.contains "TIMEOUT" then
+  if message.contains "TIMEOUT" || message.contains "RESOURCEOUT" then
     some .timeout
   else if message.contains "Reason: INCOMPLETE" then
     some .incomplete

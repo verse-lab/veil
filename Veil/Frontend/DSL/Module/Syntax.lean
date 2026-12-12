@@ -359,6 +359,17 @@ taking `a 2` satisfies `𝒲ℱ a`, even if `a 1` can always fire and is never t
 instantiation of `a` fair, write `∀ x, 𝒲ℱ (a x)`. In between, `∀ y, 𝒲ℱ (a · y)` makes `∃ x, a x y` fair for
 every `y`.
 
+The argument of `Enabled`, `𝒲ℱ` and `𝒮ℱ` can also be an *action formula*. This is a formula that reads only
+the current and the next state, such as `up ∨ down`, `⌜ g ⌝ ∧ (send ∨ recv)`, `∃ n, hop n` or
+`⟨ up ⟩ ∧ ◯ ⌜ b ⌝`. It stands for a single action, and each action `a` of the module in it is read as `⟨ a ⟩`.
+For example, `𝒲ℱ (up ∨ down)` makes the group of `up` and `down` fair. This is weaker than
+`𝒲ℱ up ∧ 𝒲ℱ down`: a run that keeps taking `up` satisfies `𝒲ℱ (up ∨ down)`, even if `down` can always fire.
+In `p`, the action is `Lentil.action_of_pred` of the formula. `p.ast` reads an action formula built from
+actions, `∨`, `∃ x, …`, `∃ x : T, …`, and the guards `⌜ g ⌝ ∧ …` and `⌞ P ⌟ ∧ …` on the left. `Enabled` and
+`⟨ … ⟩` distribute over these, so `Enabled (⌜ g ⌝ ∧ (send ∨ recv))` is `⌜ g ⌝ ∧ (Enabled send ∨ Enabled recv)`.
+Only `p` reads the other action formulas, such as `⟨ up ⟩ ∧ ◯ ⌜ b ⌝`, so a property that uses one needs
+`(only := verify)`.
+
 `∀ x, φ` and `∃ x, φ` (or `∀ x : T, φ` and `∃ x : T, φ`) quantify over all values of the type of `x`.
 To model check them, the type needs an `Enumeration` instance: `#temporal_check` checks the conjunction
 (for `∀`) or the disjunction (for `∃`) of `φ` over the values that the instance lists. For a sort, this
@@ -371,10 +382,39 @@ temporal [sendIsFair] □ (Enabled send → ◇ ⟨ send ⟩)
 temporal [allSent] (∀ n, 𝒲ℱ (send n)) → ∀ n, ◇ ⌜ sent n ⌝
 temporal [allReceived] (∀ dst, 𝒲ℱ (deliver · dst)) → ∀ dst, □ ◇ ⌜ received dst ⌝
 temporal [eventuallyChosen] 𝒲ℱ choose → ◇ ⌜ ∃ v, chosen v ⌝
+temporal (only := verify) [eitherClears] 𝒲ℱ (leftClear ∨ rightClear) → ⌜ pending ⌝ ↝ ⌜ ¬ pending ⌝
 ```
 -/
 syntax (name := temporalDeclaration)
   kw_temporal (atomic("(" &"only") " := " ident ")")? (propertyName)? tlfml : command
+
+/-- Name a temporal formula of the module, possibly with parameters, so that other formulas can use it.
+A temporal lemma then states a long premise only once:
+```lean
+veil_temporal_def fair (n : node) := 𝒲ℱ (send n · ∨ recv n)
+
+veil_temporal_lemma progress (n : node) :
+    (□ ⟨ NextStep ⟩ ∧ fair n) |-tl- (⌜ pending n ⌝ ↝ ⌜ ¬ pending n ⌝)
+```
+Like `veil_temporal_lemma`, this command must be in the scope of a Veil module, after `#gen_spec`.
+The formula reads the module's fields, actions and ghosts as the formula of a `temporal` property does.
+It can also use the temporal definitions before it.
+
+Veil defines `fair` as a `Lentil.pred` over the module parameters and a theory `th`. In the formulas of the
+module, the name `fair` stands for this definition at the theory `th`, as the name of an action stands for
+its transition relation. These formulas are the statements of temporal lemmas, the temporal properties and
+temporal definitions declared after `fair`, and the formulas in a proof with `veil.temporal.moduleAtoms`.
+So `fair n` takes only the parameters of `fair`. A local variable named `fair` keeps its meaning.
+On the left of `|-tl-`, a formula that is `fair n` alone needs parentheses, as in `(fair n) |-tl- …`.
+
+Currently `Enabled`, `⟨ … ⟩`, `𝒲ℱ` and `𝒮ℱ` cannot take `fair n`.
+
+In a proof, `fair n` stays folded. Lentil's rules such as `Lentil.wf1_original'`, `tassumption` and the
+premises of `thave_veil_temporal_lemma` match it by definitional equality, so they see through it.
+`unveil_temporal` unfolds it. The tactics that take a formula apart, such as `tspecialize`, `trcases` and
+`tmonotone`, do not see through it: unfold it first with `tunfold fair at h`.
+`#temporal_check` reads `fair n` as its formula. -/
+syntax (name := temporalDefinition) "veil_temporal_def " ident explicitBinders ? " := " tlfml : command
 
 /-- Prove a previously declared temporal property `p` using tactics.
 Must come after `#gen_spec` since it needs the assembled transition system.
@@ -384,8 +424,26 @@ system behaviors.
 The tactics run after `tstart hInit hNext hInv` and `tdsimp only [p]`:
 the proof-mode hypotheses `hInit`, `hNext` and `hInv` are the conjuncts
 `⌜ Init ⌝`, `□ ⟨ NextStep ⟩` and `□ ⌜ Invariants ⌝` of the behavior, and `p` is
-unfolded in the goal. -/
-syntax (name := proveTemporalBy) kw_prove_temporal_by (propertyName)? tacticSeq : command
+unfolded in the goal.
+
+With `set_option veil.temporal.moduleAtoms true in`, a formula in the proof, as in `thave`,
+reads its atoms as the declaration of a temporal property does. `⌜ … ⌝` sees the module's
+fields. The name of an action `a` stands for its transition relation at the theory `th`,
+`a.ext.tr` applied to the module parameters, and `NextStep` for that of the module. For example,
+`thave h : □ (⌜ cnt > 0 ⌝ → Enabled (down ∨ up ·)) by …` states a fact about the actions
+`down` and `up`.
+
+`prove_temporal_by [p]` proves the theorem `p._proof`, for every representation `χ` of the
+fields and every environment state `σ` that contains the module's state.
+`prove_temporal_by (abstract) [p]` proves `p._abstract_proof` instead: the same statement
+for the module's abstract state `State (FieldAbstractType …)` alone, where fields are plain
+functions. There, actions, `NextStep`, `Init`, `Enabled` and ghosts can simply be unfolded,
+so `unveil_temporal` and `veil_solve_temporal` need none of the generated `tr_abstract`
+theorems, and a state predicate in the proof can read fields directly
+(`fun st => st.f x`). `Decidable` instances that the actions need and that do not exist
+for the abstract state are classical. -/
+syntax (name := proveTemporalBy)
+  kw_prove_temporal_by (atomic("(" &"abstract" ")"))? (propertyName)? tacticSeq : command
 
 /-- Assemble the specification. -/
 scoped syntax (name := genSpec) kw_gen_spec : command
@@ -417,6 +475,31 @@ trace queries that do not produce proofs.
 Repeated calls to this reuse existing declarations with definitionally equal types;
 a name collision with a different type is an error. -/
 scoped syntax (name := genTheorems) kw_gen_theorems : command
+
+syntax proofInstEntry := ident " := " term
+
+/-- State the verification conditions on an instantiation of some of the
+module's parameters, e.g. a sequence sort fixed to `List`:
+
+```lean
+prove_on_instantiation { msgq := List node, pos := Int } smt_sees { pos }
+```
+
+Write it after `#gen_state` and before `#gen_spec`. Each VC is then stated with
+the given parameters replaced, and instances about them (`DecidableEq`,
+`Inhabited`, `instantiate`d classes) found by instance search or given in the
+same braces, so a hand proof of a VC sees the instantiated types. SMT still
+proves each VC on the module with the parameters abstract, except for those
+named in `smt_sees` (default: none) and the instances about them: with
+`pos := Int` seen, SMT reasons about `Int` arithmetic; unseen, about an
+uninterpreted sort with the class's axioms. Parameters not named stay
+universally quantified. -/
+scoped syntax (name := proveOnInstantiation) "prove_on_instantiation " "{" sepBy(proofInstEntry, ", ") "}"
+  (" smt_sees " "{" ident,* "}")? : command
+
+/-- Set `smt_sees` of `prove_on_instantiation` for the VC of one action
+(or `initializer`) and one invariant (or `doesNotThrow`). -/
+scoped syntax (name := smtSeesFor) "smt_sees_for " ident ppSpace ident " {" ident,* "}" : command
 
 scoped syntax (name := checkInvariants) "#check_invariants" : command
 
@@ -548,7 +631,7 @@ Violations display the state projections of a counterexample stem and repeating 
 
 Properties named in brackets are checked alone, in declaration order.
 
-`route` selects the search (`Veil.LivenessMC.Route`); the default is `fair`. `ndfs` also needs
+`route` selects the search (`Veil.LivenessMC.Route`); the default is `interned`. `ndfs` also needs
 `finite_reach_by`. As with `#model_check`, write the theory term (`{}` if empty) before the option.
 
 ```

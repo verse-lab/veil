@@ -12,6 +12,8 @@ public meta import Veil.Frontend.DSL.Tactic
 public meta import Veil.Core.UI.Verifier.Model
 public meta import Veil.Core.UI.Verifier.InductionCounterexample
 public meta import Veil.Frontend.DSL.Module.VCGen.Common
+public meta import Veil.Frontend.DSL.Module.ProofInstantiation
+public meta import Veil.Frontend.DSL.Module.VCGen.Frame
 
 public meta section
 
@@ -237,12 +239,18 @@ def Module.mkInvariantGoalVC (mod : Module) (actionId propertyId : Ident)
   if propertyId.getId == `doesNotThrow then
     unless style == .wp do
       throwErrorAt propertyId "`doesNotThrow` only supports `using wp`"
-    return ← mkDoesNotThrowVC mod act.name act.declarationKind .primary
+    return ← mod.proofInstantiateVC (← mkDoesNotThrowVC mod act.name act.declarationKind .primary)
   unless mod.checkableInvariants.any (·.name == propertyId.getId) do
     throwErrorAt propertyId "unknown invariant `{propertyId.getId}`"
-  match style with
-  | .wp => mkMeetsSpecificationIfSuccessfulClauseVC mod act.name act.declarationKind propertyId.getId .primary
-  | .tr => mkMeetsSpecificationIfSuccessfulClauseTrVC mod act.name act.declarationKind propertyId.getId .primary
+  let vc ← match style with
+    | .wp => mkMeetsSpecificationIfSuccessfulClauseVC mod act.name act.declarationKind propertyId.getId .primary
+    | .tr => mkMeetsSpecificationIfSuccessfulClauseTrVC mod act.name act.declarationKind propertyId.getId .primary
+  mod.proofInstantiateVC vc
+
+private def addInvariantDischargers (mgr : VCManager VCMetadata SmtResult) (vcId : VCId)
+    (tacticTerm : Term) (actName : Name) (suffix : String) : CommandElabM (VCManager VCMetadata SmtResult) := do
+  let mgr ← mgr.mkAddDischarger vcId (VCDischarger.fromTerm tacticTerm actName (nameSuffix := suffix))
+  mgr.addGrindDischarger vcId (← `(by unveil <;> grind))
 
 /-- Generate doesNotThrow VCs for all actions.
     These VCs check that actions don't throw exceptions assuming the invariants hold. -/
@@ -250,25 +258,62 @@ def Module.generateDoesNotThrowVCs (mod : Module) : CommandElabM Unit := do
   let actsToCheck := mod.actsToCheck
   let wpTactic ← `(by veil_solve_wp_doesnotthrow)
   -- Prepare VC data outside the lock
-  let vcData ← actsToCheck.mapM fun act =>
-    return (act, ← mkDoesNotThrowVC mod act.name act.declarationKind InductionVCKind.primary)
+  let vcData ← actsToCheck.mapM fun act => do
+    let vc ← mkDoesNotThrowVC mod act.name act.declarationKind InductionVCKind.primary
+    return (act, ← mod.proofInstantiateVC vc, ← mod.proofInstantiateDischarger vc wpTactic)
   -- Add all VCs atomically
   Verifier.withVCManager fun ref => do
-    for (act, vc) in vcData do
+    for (act, vc, tac) in vcData do
       let mgr ← ref.get
       let (mgr, vcId) := mgr.addVC vc {} #[]
-      let mgr ← mgr.mkAddDischarger vcId (VCDischarger.fromTerm wpTactic act.name (nameSuffix := "_WP"))
+      let mgr ← mgr.mkAddDischarger vcId (VCDischarger.fromTerm tac act.name (nameSuffix := "_WP"))
       ref.set mgr
+
+open Meta in
+/-- The action and every binder are shared by all of its clause VCs with the
+same parameter telescope. Elaborate one such VC, then recover the other
+clause applications directly from the assembled conjunction. -/
+private def frameClauseTargets (sample : VCStatement) : TermElabM (NameMap Expr) := do
+  forallTelescope (← sample.type) fun params target => do
+    let_expr VeilM.meetsSpecificationIfSuccessfulAssuming _ _ _ _ _ _ pre _ := target
+      | return {}
+    let some preName := pre.getAppFn.constName? | return {}
+    let conjunction := (← getConstInfoDefn preName).value.beta pre.getAppArgs
+    lambdaBoundedTelescope conjunction 2 fun states body => do
+      let mut remaining := body
+      let mut targets := {}
+      repeat
+        let and? := remaining.and?
+        let clause := (and?.map Prod.fst).getD remaining
+        let post := clause.getBoundedAppFn 2
+        if let some name := post.getAppFn.constName? then
+          if clause == mkAppN post states then
+            targets := targets.insert name (← mkForallFVars params (mkApp target.appFn! post))
+        let some (_, tail) := and? | break
+        remaining := tail
+      return targets
 
 /-- Generate invariant preservation VCs for all actions × invariant clauses.
     These VCs check that each action preserves each invariant clause. -/
 def Module.generateInvariantVCs (mod : Module) : CommandElabM Unit := do
   let actsToCheck := mod.actsToCheck
-  let wpTactic ← if mod._useLocalRPropTC then `(by veil_solve_wp) else `(by veil_solve_wp)
+  let wpTactic ← `(by veil_solve_wp)
   let trTactic ← `(by veil_solve_tr)
+  let env ← getEnv
+  let ns ← getCurrNamespace
+  let nf := mod.mutableComponents.size
+  let frameEnabled := veil.frame.get (← getOptions) && env.contains (ns ++ frameTheoremName)
+  let reads := mod.checkableInvariants.map fun inv =>
+    if frameEnabled then frameReads? env (ns ++ inv.name) (mod.immutableComponents.size + nf) else none
   -- Prepare all VC data outside the lock
   let vcData ← actsToCheck.foldlM (init := #[]) fun acc act => do
-    let clauseVCs ← mod.checkableInvariants.foldlM (init := #[]) fun acc' invClause => do
+    let shape := if frameEnabled && !act.info.isTransition && !(act.info matches .initializer) then
+      frameAction? env (ns ++ toExtName act.name) (ns ++ stateName) nf else none
+    let mut result := acc
+    -- Share one elaboration of the VC telescope across this action's frame
+    -- workers. Extracted Decidable parameters can occur in different orders.
+    let mut templates := #[]
+    for (invClause, i) in mod.checkableInvariants.zipIdx do
       let trPrimary := act.info.isTransition
       let wpVC ← mkMeetsSpecificationIfSuccessfulClauseVC mod act.name
         act.declarationKind invClause.name
@@ -276,11 +321,33 @@ def Module.generateInvariantVCs (mod : Module) : CommandElabM Unit := do
       let trVC ← mkMeetsSpecificationIfSuccessfulClauseTrVC mod act.name
         act.declarationKind invClause.name
         (if trPrimary then InductionVCKind.primary else InductionVCKind.alternative)
-      return acc'.push (act, wpVC, trVC, trPrimary)
-    return acc ++ clauseVCs
+      let mut target? := none
+      if shape.any (fun plan => reads[i]!.any (fun used =>
+          plan.changed.all (fun j => !used.contains (nf - 1 - j)))) then
+        -- Frame the VC as registered: with `prove_on_instantiation` that is the
+        -- instantiated statement, not the generic one.
+        let instVC ← mod.proofInstantiateVC wpVC
+        let (targets, cache) ← match templates.find? (fun (params, _) => params == instVC.params) with
+          | some (_, targets) => pure (targets, templates)
+          | none => do
+            let targets ← try liftTermElabM <| frameClauseTargets instVC.toVCStatement
+              catch ex =>
+                if ex.isInterrupt then throw ex
+                pure {}
+            pure (targets, templates.push (instVC.params, targets))
+        templates := cache
+        target? := targets.find? (ns ++ invClause.name)
+      result := result.push (act, wpVC, trVC, trPrimary, target?)
+    return result
   -- Add all VCs atomically
+  -- With `prove_on_instantiation`, VCs are stated on the instantiation and each
+  -- discharger proves the generic (or partly instantiated) VC first.
+  let vcData ← vcData.mapM fun (act, wpVC, trVC, trPrimary, target?) => do
+    let wpTac ← mod.proofInstantiateDischarger wpVC wpTactic
+    let trTac ← mod.proofInstantiateDischarger trVC trTactic
+    return (act, ← mod.proofInstantiateVC wpVC, ← mod.proofInstantiateVC trVC, trPrimary, wpTac, trTac, target?)
   Verifier.withVCManager fun ref => do
-    for (act, wpVC, trVC, trPrimary) in vcData do
+    for (act, wpVC, trVC, trPrimary, wpTactic, trTactic, target?) in vcData do
       let mgr ← ref.get
       let mgr ←
         if trPrimary then do
@@ -288,16 +355,20 @@ def Module.generateInvariantVCs (mod : Module) : CommandElabM Unit := do
           -- native two-state form first.  The WP VC still exists as the
           -- fallback, but it no longer drives the normal path for these actions.
           let (mgr, trVCId) := mgr.addVC trVC {} #[]
-          let mgr ← mgr.mkAddDischarger trVCId (VCDischarger.fromTerm trTactic act.name (nameSuffix := "_TR"))
+          let mgr ← addInvariantDischargers mgr trVCId trTactic act.name "_TR"
           let (mgr, wpVCId) := mgr.addAlternativeVC wpVC trVCId #[]
-          mgr.mkAddDischarger wpVCId (VCDischarger.fromTerm wpTactic act.name (nameSuffix := "_WP"))
+          addInvariantDischargers mgr wpVCId wpTactic act.name "_WP"
         else do
           -- Ordinary actions keep the existing WP-first behavior.  TR remains a
           -- fallback counterexample/proof route if the WP VC fails.
           let (mgr, wpVCId) := mgr.addVC wpVC {} #[]
-          let mgr ← mgr.mkAddDischarger wpVCId (VCDischarger.fromTerm wpTactic act.name (nameSuffix := "_WP"))
+          let mgr ← match target? with
+            | some goalType =>
+              mgr.addProofDischarger wpVCId (← `(by veil_frame)) "FRAME" (some (mkFrameProof mod goalType))
+            | none => pure mgr
+          let mgr ← addInvariantDischargers mgr wpVCId wpTactic act.name "_WP"
           let (mgr, trVCId) := mgr.addAlternativeVC trVC wpVCId #[]
-          mgr.mkAddDischarger trVCId (VCDischarger.fromTerm trTactic act.name (nameSuffix := "_TR"))
+          addInvariantDischargers mgr trVCId trTactic act.name "_TR"
       ref.set mgr
 
 /-- Generate all VCs (both doesNotThrow and invariant preservation). -/

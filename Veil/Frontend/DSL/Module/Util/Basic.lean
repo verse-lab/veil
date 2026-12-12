@@ -238,7 +238,7 @@ extra params then only need `Parameter.deduplicateByName`, and by-name
 references from any source declaration resolve in any such context. -/
 
 /-- Recover a generated typeclass parameter's `ExtraParamKey` from its
-`delta% @<decl>._veil_dec_type_<i> <args>` type syntax: the minted abbrev's
+`veil_delta% @<decl>._veil_dec_type_<i> <args>` type syntax: the minted abbrev's
 environment value is the closed type, so no elaboration is needed. -/
 private def Parameter.extraParamKey? (p : Parameter) : MetaM (Option ExtraParamKey) := do
   let some (constName, args) := parse? p.type | return none
@@ -246,8 +246,8 @@ private def Parameter.extraParamKey? (p : Parameter) : MetaM (Option ExtraParamK
   return some { closedType := normalizeLevelParams closedType, args }
 where
   parse? : Term → Option (Name × Array Name)
-    | `(delta% @$c:ident $args:ident*) => some (c.getId, args.map (·.getId))
-    | `(delta% @$c:ident) => some (c.getId, #[])
+    | `(veil_delta% @$c:ident $args:ident*) => some (c.getId, args.map (·.getId))
+    | `(veil_delta% @$c:ident) => some (c.getId, #[])
     | _ => none
 
 /-- Canonicalize freshly extracted extra params against the module-wide
@@ -260,7 +260,7 @@ def-eq in any context, and keeps a declaration's own params (already def-eq
 distinct) from merging with each other. -/
 def Module.canonicalizeExtraParams (mod : Module) (params : Array Parameter) : MetaM (Module × Array Parameter) := do
   let (reg, canonicalParams) ← params.foldlM (init := (mod._extraParamRegistry, (#[] : Array Parameter))) fun (reg, acc) p => do
-    let some key ← p.extraParamKey? | throwError "[canonicalizeExtraParams] extra parameter {p.name} does not have the expected `delta% @<abbrev> <args>` type: {p.type}"
+    let some key ← p.extraParamKey? | throwError "[canonicalizeExtraParams] extra parameter {p.name} does not have the expected `veil_delta% @<abbrev> <args>` type: {p.type}"
     let (reg, canonical) ← reg.canonicalize p key fun k ck =>
       if k.args != ck.args then pure false
       else withBackwardsCompatibility (Meta.isDefEq k.closedType ck.closedType)
@@ -367,7 +367,7 @@ where
     match k with
     | .stateLike => mod.uninterpretedParamFilterMapFn (pure ·)
     | .assumptionLike | .theoryGhost _ => pure (theoryParameters mod)
-    | .invariantLike | .actionLike | .theoremLike | .ghost _ => pure mod.parameters
+    | .invariantLike | .actionLike | .theoremLike | .ghost _ | .temporal => pure mod.parameters
     | .actionDoLike => pure $ #[← Parameter.mode] ++ mod.parameters
 
 /-- For an **existing** declaration, return the parameters it needs, split into
@@ -467,6 +467,16 @@ def Module.assumptions (mod : Module) : Array StateAssertion :=
 
 def Module.actions (mod : Module) : Array ProcedureSpecification :=
   mod.procedures.filter (fun p => match p.info with | .action _ _ => true | _ => false)
+
+/-- The temporal definitions of the module (`veil_temporal_def`). -/
+def Module.temporalDefinitions (mod : Module) : Array DerivedDefinition :=
+  mod._derivedDefinitions.valuesArray.filter (·.kind matches .temporal)
+
+/-- The temporal definition (`veil_temporal_def`) named `name`, if the module has one. -/
+def Module.temporalDefinition? (mod : Module) (name : Name) : Option DerivedDefinition := do
+  let dd ← mod._derivedDefinitions[name]?
+  guard (dd.kind matches .temporal)
+  return dd
 
 /-- All `invariant`s, `safety`, and `trusted invariant`s.-/
 def Module.invariants (mod : Module) : Array StateAssertion :=

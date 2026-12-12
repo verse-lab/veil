@@ -198,7 +198,7 @@ run_cmd do
   expectStatus (some .proven)
   reset generation
   let result ← liftCoreM <| registerFinishedTheoremDischarger owner generation `bad
-    (.proven (some (mkConst ``True.intro)) none 0)
+    (.pure (.proven (some (mkConst ``True.intro)) none 0))
   ensure (match result with | .error _ => true | _ => false) "stale validated registration crossed reset"
   ensure ((← readVCManager).nodes.isEmpty) "stale registration mutated reset manager"
   liftIO <| IO.println "invalid witness rollback and generation validation: PASS"

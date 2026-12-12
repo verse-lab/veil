@@ -606,7 +606,7 @@ instance : FinEncodable Empty where
 @[always_inline]
 instance {n : Nat} : FinEncodable (Fin n) where
   card := n
-  equiv := delta% Equiv.refl _
+  equiv := veil_delta% Equiv.refl _
 
 /-- `BitVec n` is encoded by its value (`BitVec.toFin`), the same order as its `Enumeration`. -/
 @[always_inline]

@@ -40,7 +40,8 @@ def elabTemporalDeclaration : CommandElab := fun stx => do
   localEnv.modifyModule (fun _ => mod)
 
 private def Module.getStatementForTemporalTheorems [Monad m] [MonadQuotation m] [MonadExceptOf Exception m] [AddErrorMessageContext m]
-  (mod : Module) (propName : Name) : m (Name × Array (TSyntax `Lean.Parser.Term.bracketedBinder) × Term) := do
+  (mod : Module) (propName : Name) (abstract : Bool := false) :
+    m (Name × Array (TSyntax `Lean.Parser.Term.bracketedBinder) × Term) := do
   unless mod.verifiableTemporalProperties.any (·.name == propName) do
     if mod.temporalProperties.any (·.name == propName) then
       throwError s!"Temporal property '{propName}' is only model checked, so it has nothing to prove"
@@ -51,42 +52,63 @@ private def Module.getStatementForTemporalTheorems [Monad m] [MonadQuotation m] 
   --     pred_implies (systemBehavior rts th) (<propName> th)
   -- Use the same binders as the temporal definition.
   let (allModParams, _) ← mod.declarationAllParams propName .temporalProperty
-  let allBinders ← allModParams.mapM fun p => p.binder >>= mkImplicitBinder
+  -- For the abstract state (`abstract`), the parameters of the environment (`ρ`, `σ` and
+  -- their instances) and of the field representation (`χ` and its instances) are
+  -- instantiated, and so are the `Decidable` instances of the definitions.
+  let keptParams := if abstract
+    then allModParams.filter fun p =>
+      !isAbstractStateLocalParam p && !(p.kind matches .definitionParameter _ .typeclass)
+    else allModParams
+  let allBinders ← keptParams.mapM fun p => p.binder >>= mkImplicitBinder
+  let sorts ← mod.uninterpretedParamIdents
+  let abstractFields ← `($fieldAbstractDispatcher $sorts*)
+  let abstractTheory ← mod.theoryStx
+  let abstractState ← `($(mkIdent stateName) $abstractFields)
+  let hole ← `(_)
+  -- The arguments `args` for the module parameters `params` of a declaration. For the
+  -- abstract state, as in `Module.declareTransitionWeakeningLemma`: the instances are
+  -- left to instance synthesis, since their types change with the instantiation.
+  let specialize (params : Array Parameter) (args : Array Term) : Array Term :=
+    if !abstract then args else params.zipWith (bs := args) fun p arg =>
+      match p.kind with
+      | .backgroundTheory => abstractTheory
+      | .environmentState => abstractState
+      | .fieldConcreteType => abstractFields
+      | .moduleTypeclass _ | .definitionParameter _ .typeclass => hole
+      | _ => arg
+  let modArgsOf (decl : Name) : m (Array Term) := do
+    let (params, _) ← mod.declarationAllParams decl (mod._derivedDefinitions[decl]!.declarationKind)
+    return specialize params (← params.mapM fun p => return (← p.ident : Term))
   -- Build the syntax of the theorem
   let thId := mkIdent `th
-  let thBinder ← `(bracketedBinder| ($thId : $environmentTheory))
+  let thBinder ← `(bracketedBinder| ($thId : $(if abstract then abstractTheory else environmentTheory)))
+  -- `Decidable` instances that do not exist for the abstract state are classical
+  let withInstances (t : Term) : m Term :=
+    if abstract then `(open $(mkIdent `Classical):ident in $t) else pure t
   -- Construct the behavior predicate directly using Init and Next
   -- (avoiding relationalTransitionSystem which restricts ρ/σ to concrete types)
   -- behavior = ⌜ Init th ⌝ ∧ □ ⟨ NextStep th ⟩ ∧ □ ⌜ Invariants th ⌝
   -- Get the module-level args for Init and NextStep
-  let initRef ← do
-    let ((_, initModArgs), _) ← mod.declarationSplitBindersArgs assembledInitName
-      (mod._derivedDefinitions[assembledInitName]!.declarationKind)
-    `(@$assembledInit $initModArgs* $thId)
-  let nextStepRef ← do
-    let ((_, nextStepModArgs), _) ← mod.declarationSplitBindersArgs assembledNextStepName
-      (mod._derivedDefinitions[assembledNextStepName]!.declarationKind)
-    `(@$assembledNextStep $nextStepModArgs* $thId)
+  let initRef ← `(@$assembledInit $(← modArgsOf assembledInitName)* $thId)
+  let nextStepRef ← `(@$assembledNextStep $(← modArgsOf assembledNextStepName)* $thId)
   -- Also include □⌜Invariants⌝ so the user can use safety invariants in liveness proofs
-  let invRef ← do
-    let ((_, invModArgs), _) ← mod.declarationSplitBindersArgs assembledInvariantsName
-      (mod._derivedDefinitions[assembledInvariantsName]!.declarationKind)
-    `(@$assembledInvariants $invModArgs* $thId)
+  let invRef ← `(@$assembledInvariants $(← modArgsOf assembledInvariantsName)* $thId)
   let behavior ← `([tlfml| ⌜ $initRef ⌝ ∧ □ ⟨ $nextStepRef ⟩ ∧ □ ⌜ $invRef ⌝ ])
   let hassBinder ← do
     let hassId := mkIdent `hass
     -- Assumptions also has module params; pass them explicitly
-    let ((_, assumpModArgs), _) ← mod.declarationSplitBindersArgs assembledAssumptionsName
-      (mod._derivedDefinitions[assembledAssumptionsName]!.declarationKind)
-    `(bracketedBinder| ($hassId : @$assembledAssumptions $assumpModArgs* $thId))
+    let assumptions ← withInstances <|
+      ← `(@$assembledAssumptions $(← modArgsOf assembledAssumptionsName)* $thId)
+    `(bracketedBinder| ($hassId : $assumptions))
   let propRef ← do
-    let allArgs ← allModParams.mapM (·.arg)
+    let allArgs := specialize allModParams (← allModParams.mapM (·.arg))
     `(@$(mkIdent propName) $allArgs* $thId)
-  let thmName := propName ++ `_proof
-  let thmType ← `($(mkIdent `Lentil.pred_implies) $behavior $propRef)
+  let thmName := propName ++ if abstract then `_abstract_proof else `_proof
+  let thmType ← withInstances <| ← `($(mkIdent `Lentil.pred_implies) $behavior $propRef)
   pure (thmName, allBinders ++ #[thBinder, hassBinder], thmType)
 
-/-- Generate the theorem `<p>._proof`. Its proof starts with the prelude
+/-- Generate the theorem `<p>._proof`, or `<p>._abstract_proof` for the abstract state
+(`prove_temporal_by (abstract)`). Its proof starts with the prelude
 `tstart hInit hNext hInv` and `tdsimp only [p]`, followed by the user's tactics. As for
 `elabProveVeilInvariantGoal`, `@[incremental]` keeps the command's snapshot bundle
 available for Lean's theorem/tactic elaborators, and the generated syntax stays the
@@ -94,8 +116,10 @@ same across proof edits, so that they reuse the prelude and the unchanged prefix
 the proof. -/
 @[command_elab Veil.proveTemporalBy, incremental]
 def elabProveTemporalBy : CommandElab := fun stx => do
-  let (name, rbrack, tacs) ← match stx with
-    | `(command|prove_temporal_by [$name:ident]%$rbrack $tacs:tacticSeq) => pure (name, rbrack, tacs)
+  let (abstract, name, rbrack, tacs) ← match stx with
+    | `(command|prove_temporal_by (abstract) [$name:ident]%$rbrack $tacs:tacticSeq) =>
+      pure (true, name, rbrack, tacs)
+    | `(command|prove_temporal_by [$name:ident]%$rbrack $tacs:tacticSeq) => pure (false, name, rbrack, tacs)
     | _ => throwUnsupportedSyntax
   let mod ← getCurrentModule (errMsg := "prove_temporal_by must be inside a Veil module!")
   let propName := name.getId.eraseMacroScopes
@@ -109,7 +133,7 @@ def elabProveTemporalBy : CommandElab := fun stx => do
       -- preparation; see `elabProveVeilInvariantGoal`.
       let mod ← withReader (fun ctx => { ctx with snap? := none }) <|
         mod.ensureVerificationSpec name
-      let (thmName, allBinders, thmType) ← mod.getStatementForTemporalTheorems propName
+      let (thmName, allBinders, thmType) ← mod.getStatementForTemporalTheorems propName abstract
       -- The end of the header, `]`, should show the goal after the prelude.
       let entry : TSyntax `tactic := ⟨(← `(tactic| skip)).raw.setInfo rbrack.getHeadInfo⟩
       let steps := tacticSeqSteps tacs

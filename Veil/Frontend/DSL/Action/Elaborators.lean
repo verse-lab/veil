@@ -1051,11 +1051,14 @@ def Module.defineTransitionAbstractForNext (mod : Module) : TermElabM Unit := do
   let (actionTrPairs, actionTrAbstractProofs) := res.unzip
   let bigAndProof := actionTrAbstractProofs.foldr (β := Term) (init := mkIdent ``True.intro) fun pf acc =>
     Syntax.mkApp (mkIdent ``And.intro) #[pf, acc]
+  -- Long list literals can postpone elaboration of the pairs needed to type the proof.
   let body ←
     `(letI $r₀' := $absr₀
       letI $s₀' := $absst₀
       letI $s₁' := $absst₁
-      $(mkIdent ``IteratedPred.bigor_exists_implies) [$actionTrPairs,*] $bigAndProof $idxs)
+      let_mvar% ?pairs := [$actionTrPairs,*];
+      $(mkIdent ``IteratedPred.bigor_exists_implies) ?pairs
+        (wait_if_contains_mvar% ?pairs; $bigAndProof) $idxs)
   elabBinders allBinders fun vs => do
     let proof ← withoutErrToSorry <| elabTermAndSynthesize (← `(by classical exact $body)) none
     let proof ← Meta.mkLambdaFVars vs proof >>= instantiateMVars
@@ -1207,6 +1210,79 @@ private def Module.defineExternalVerificationDefinitions (mod : Module) (pi : Pr
   catch ex =>
     logWarning m!"unable to generate transition weakening theorem for {nmExt}: {ex.toMessageData}"
 
+register_option veil.experimental.parallelActionWP : Bool := {
+  defValue := false
+  descr := "Elaborate each action's external verification definitions on a Lean worker. \
+    Their global simp entries are published at #gen_spec."
+}
+
+register_option veil.experimental.parallelActionDo : Bool := {
+  defValue := false
+  descr := "Elaborate ordinary action bodies and their internal view on Lean workers. \
+    Register their inferred parameters in source order before assembling the specification."
+}
+
+register_option veil.experimental.skipInternalActionWP : Bool := {
+  defValue := false
+  descr := "Generate an action's internal WP only when another procedure directly calls its internal view. \
+    The external WP and the internal WPs of procedures and the initializer are generated normally."
+}
+
+private structure ActionWorker (α : Type) where
+  ref : Syntax
+  result : Task (Option (Except Unit α))
+
+private def ActionWorker.wait (worker : ActionWorker α) : CommandElabM α := do
+  match worker.result.get with
+  | some (.ok value) => return value
+  -- The worker's snapshot already reports the original exception at its source.
+  | some (.error ()) => throwAbortCommand
+  | none => throwErrorAt worker.ref "parallel action elaboration was interrupted"
+
+private def forkActionWorker (name : Name) (generate : CommandElabM α) :
+    CommandElabM (ActionWorker α) := do
+  let branch ← (← getEnv).addConstAsync name .defn
+  let cancel ← IO.CancelToken.new
+  let result ← IO.Promise.new
+  let work ← Command.wrapAsyncAsSnapshot (desc := s!"elaborating {name}")
+      (cancelTk? := some cancel) fun () => do
+    setEnv branch.asyncEnv
+    try
+      let value ← generate
+      -- commitCheckEnv also publishes nested constants in this declaration's prefix.
+      branch.commitCheckEnv (← getEnv)
+      result.resolve (.ok value)
+    catch ex =>
+      result.resolve (.error ())
+      throw ex
+  setEnv branch.mainEnv
+  let task ← BaseIO.asTask (work ())
+  Command.logSnapshotTask { stx? := none, task, cancelTk? := some cancel }
+  return { ref := ← getRef, result := result.result? }
+
+private initialize actionWorkers : EnvExtension (NameMap (Array (ActionWorker ActionWorkerDeclarations))) ←
+  registerEnvExtension (pure {})
+
+private def Module.startActionWorker (mod : Module) (pi : ProcedureInfo)
+    (extKind : DeclarationKind) (deriveTransition : Bool) : CommandElabM Unit := do
+  let name := (← getCurrNamespace) ++ pi.nameInMode Mode.external
+  let worker ← forkActionWorker name <| liftTermElabM <| Term.withDeclName name <|
+    collectActionWorkerDeclarations do
+      let (nmExt, eExt) ← elabProcedureInMode pi Mode.external
+      discard <| addVeilDefinition nmExt eExt (attr := #[{name := `actSimp}])
+      mod.defineExternalVerificationDefinitions pi extKind deriveTransition
+  modifyEnv (actionWorkers.modifyState · fun workers =>
+    workers.insert mod.name ((workers.find? mod.name).getD #[] |>.push worker))
+
+/-- Publish the simp attributes in source order before assembling the spec. -/
+def Module.finishActionWorkers (mod : Module) : CommandElabM Unit := do
+  let some workers := (actionWorkers.getState (← getEnv)).find? mod.name | return
+  modifyEnv (actionWorkers.modifyState · (·.erase mod.name))
+  for worker in workers do
+    withRef worker.ref do
+      let decls ← worker.wait
+      liftTermElabM <| publishActionWorkerDeclarations decls
+
 /-! ## Deferred WP generation (`veil.deferVCGeneration`)
 
 A procedure declared with the option set records what its WP generation needs
@@ -1259,50 +1335,176 @@ def Module.generateDeferredWPs (mod : Module) : CommandElabM Unit := do
         if ex.isInterrupt then throw ex
         logException ex
 
-/- The implementation of this method _could_ be split into two distinct
-parts (i.e. registering the action, then elaboration the definitions),
-but that would eliminate opportunities for async elaboration. -/
+private initialize internalActionWPs : EnvExtension (NameMap (Array DeferredWPGeneration)) ←
+  registerEnvExtension (pure {})
+
+/-- A callee's internal WP can be needed to simplify the caller's WP. Generate
+it before compiling the caller, using the callee's original options and scope. -/
+private def Module.generateCalledActionWPs (mod : Module) (body : Expr) : CommandElabM Unit := do
+  let some pending := (internalActionWPs.getState (← getEnv)).find? mod.name | return
+  let used := body.getUsedConstantsAsSet
+  let (called, rest) := pending.partition fun d =>
+    used.contains (mod.name ++ d.info.nameInMode Mode.internal) ||
+      used.contains (mod.name ++ d.info.nameInMode .none)
+  for d in called do
+    withRef d.ref <| withScope (fun scope => { scope with
+        opts := d.options, openDecls := d.openDecls, currNamespace := mod.name }) do
+      liftTermElabM <| withTheReader Core.Context
+        (fun ctx => { ctx with maxRecDepth := maxRecDepth.get d.options }) do
+        AuxiliaryDefinitions.defineWp d.mod (d.info.nameInMode Mode.internal) .internal
+          d.intKind d.deriveTransition
+  modifyEnv (internalActionWPs.modifyState · (·.insert mod.name rest))
+
+def Module.discardUnusedActionWPs (mod : Module) : CommandElabM Unit :=
+  modifyEnv (internalActionWPs.modifyState · (·.erase mod.name))
+
+private def defineInternalView (pi : ProcedureInfo) (body : Expr) : TermElabM Unit := do
+  let nmDo := pi.nameInMode .none
+  discard <| addVeilDefinition nmDo body (attr := #[{name := `reducible}])
+  let (nmInt, eInt) ← elabProcedureInMode pi Mode.internal
+  discard <| addVeilDefinition nmInt eInt (attr := #[{name := `actSimp}])
+
 def Module.defineProcedureCore (mod : Module) (pi : ProcedureInfo)
-  (eDo : Expr) (ps : ProcedureSpecification) (deriveTransition? : Bool) : CommandElabM Module := do
+    (eDo : Expr) (ps : ProcedureSpecification) (deriveTransition? : Bool)
+    (internalViewReady := false) : CommandElabM Module := do
   withTraceNode `veil.perf.extract (fun _ => return s!"defineProcedureCore {pi.name}") do
-    let deferWP := veil.deferVCGeneration.get (← getOptions)
-    -- If the option was set for earlier declarations of this module but is
-    -- off now, generate their deferred definitions first: this procedure may
-    -- call them, and its WP generation needs their `wp_eq` lemmas.
+    let opts ← getOptions
+    let deferWP := veil.deferVCGeneration.get opts
+    let isAction := pi matches .action _ _
+    let parallel := !deferWP && isAction && veil.experimental.parallelActionWP.get opts
+    let skipInternal := !deferWP && isAction && veil.experimental.skipInternalActionWP.get opts
+    -- Earlier declarations may have deferred their definitions before the option changed.
     unless deferWP do mod.generateDeferredWPs
-    -- We register the `internal` view of the action as the "real" one
+    mod.generateCalledActionWPs eDo
     let mod ← mod.registerProcedureSpecification ps
-    -- The `.do` and `.ext` views are marked as derived definitions
     let (mod, _doKind) ← mod.registerDerivedActionDefinition ps .none
     let intKind := ps.declarationKind
     let (mod, extKind) ← mod.registerDerivedActionDefinition ps Mode.external
-    -- Elaborate the definitions in the Lean environment
-    liftTermElabM $ do
-      let nmDo := pi.nameInMode .none
-      let _nmDo_fullyQualified ← addVeilDefinition nmDo eDo (attr := #[{name := `reducible}])
-      let (nmInt, eInt) ← elabProcedureInMode pi Mode.internal
-      let _nmInt_fullyQualified ← addVeilDefinition nmInt eInt (attr := #[{name := `actSimp}])
-      unless deferWP do
-        AuxiliaryDefinitions.defineWp mod nmInt .internal intKind deriveTransition?
-
-      -- Procedures are never considered in their external view, so save some
-      -- time by not elaborating those definitions.
-      if pi matches .initializer | .action _ _ then do
+    liftTermElabM do
+      unless internalViewReady do defineInternalView pi eDo
+      unless deferWP || skipInternal do
+        AuxiliaryDefinitions.defineWp mod (pi.nameInMode Mode.internal) .internal intKind deriveTransition?
+      if !parallel && (pi matches .initializer | .action _ _) then do
         let (nmExt, eExt) ← elabProcedureInMode pi Mode.external
-        let _nmExt_fullyQualified ← addVeilDefinition nmExt eExt (attr := #[{name := `actSimp}])
+        discard <| addVeilDefinition nmExt eExt (attr := #[{name := `actSimp}])
         unless deferWP do
           mod.defineExternalVerificationDefinitions pi extKind deriveTransition?
-    if deferWP then
-      -- Pack the information needed for deferred WP generation
+    if parallel then
+      mod.startActionWorker pi extKind deriveTransition?
+    if deferWP || skipInternal then
       let d : DeferredWPGeneration := {
         mod, info := pi, intKind, extKind, deriveTransition := deriveTransition?
-        options := ← getOptions, openDecls := ← getOpenDecls, ref := ps.userSyntax }
-      modifyEnv (deferredWPGenerationExt.modifyState · fun m =>
+        options := opts, openDecls := ← getOpenDecls, ref := ps.userSyntax }
+      let ext := if deferWP then deferredWPGenerationExt else internalActionWPs
+      modifyEnv (ext.modifyState · fun m =>
         m.insert mod.name (((m.find? mod.name).getD #[]).push d))
     return mod
 
+private structure ActionBody where
+  specification : ProcedureSpecification
+  term : Expr
+  assertions : Array Assertion
+  declarations : ActionWorkerDeclarations
+
+private structure PendingActionBody where
+  name : Name
+  scope : Command.Scope
+  worker : ActionWorker ActionBody
+  predictedAssertionEnd : AssertionId
+  assertionEnd : Task (Option (Except Unit AssertionId))
+
+private initialize actionBodyWorkers : EnvExtension (NameMap (Array PendingActionBody)) ←
+  registerEnvExtension (pure {})
+
+/-- Install action metadata in source order. Body elaboration can infer extra
+parameters, but choosing their canonical names must use the live module. -/
+def Module.finishActionBodies (mod : Module) : CommandElabM Module := do
+  let some workers := (actionBodyWorkers.getState (← getEnv)).find? mod.name | return mod
+  modifyEnv (actionBodyWorkers.modifyState · (·.erase mod.name))
+  let mut mod := mod
+  for task in workers do
+    mod ← withRef task.worker.ref <| withScope (fun _ => task.scope) do
+      let body ← task.worker.wait
+      publishWorkerAssertions body.assertions
+      liftTermElabM <| publishActionWorkerDeclarations body.declarations
+      let (mod, extraParams) ← liftTermElabM <| mod.canonicalizeExtraParams body.specification.extraParams
+      let spec := { body.specification with extraParams }
+      mod.defineProcedureCore spec.info body.term spec true (internalViewReady := true)
+    localEnv.modifyModule (fun _ => mod)
+  return mod
+
+private partial def countAssertionSyntax (stx : Syntax) : Nat :=
+  let here := if stx.isOfKind ``requireDo || stx.isOfKind ``assertDo then 1 else 0
+  stx.getArgs.foldl (fun count child => count + countAssertionSyntax child) here
+
+private def Module.startActionBody (mod : Module) (pi : ProcedureInfo)
+    (br : Option (TSyntax ``Lean.explicitBinders)) (spec : Option ActionSyntax)
+    (body : ActionSyntax) (stx : Syntax) : CommandElabM Unit := do
+  let name := (← getCurrNamespace) ++ pi.name
+  let actionBinders ← (← mod.declarationBaseParams (.procedure pi)).mapM (·.binder)
+  let params ← explicitBindersToParameters br pi.name
+  let previous := ((actionBodyWorkers.getState (← getEnv)).find? mod.name).bind (·.back?)
+  let predictedStart ← match previous with
+    | some task => pure task.predictedAssertionEnd
+    | none => pure (← globalEnv.get).assertions.maxId
+  let predictedEnd := predictedStart + Int.ofNat (countAssertionSyntax body.raw)
+  let assertionEnd ← IO.Promise.new
+  let worker ← forkActionWorker name do
+    try
+      let elaborate (start : AssertionId) := do
+        startAssertionWorker start
+        liftTermElabMWithBinders actionBinders fun vs => elabProcedureBody vs pi br body
+      -- The command thread's syntax count lets the bodies start independently.
+      -- A macro or the do elaborator can change how many assertions are allocated.
+      -- Check the exact starting ID before publishing any declarations.
+      let saved ← get
+      let attempt ← try
+        pure (.ok (← elaborate predictedStart) : Except Exception _)
+      catch ex =>
+        pure (.error ex)
+      let start ← match previous with
+        | none => pure predictedStart
+        | some task =>
+          match task.assertionEnd.get with
+          | some (.ok start) => pure start
+          | _ => throwAbortCommand
+      let (extraParams, term) ← if start == predictedStart then
+        match attempt with
+        | .ok result => pure result
+        | .error ex => throw ex
+      else
+        set saved
+        elaborate start
+      let assertions ← getWorkerAssertions
+      assertionEnd.resolve (.ok (start + Int.ofNat assertions.size))
+      let declarations ← liftTermElabM <| collectActionWorkerDeclarations <| defineInternalView pi term
+      return { specification := ⟨pi, params, extraParams, spec, body, stx⟩, term, assertions, declarations }
+    catch ex =>
+      assertionEnd.resolve (.error ())
+      throw ex
+  let pending : PendingActionBody := {
+    name := pi.name, scope := ← getScope, worker, predictedAssertionEnd := predictedEnd
+    assertionEnd := assertionEnd.result? }
+  modifyEnv (actionBodyWorkers.modifyState · fun m =>
+    m.insert mod.name ((m.find? mod.name).getD #[] |>.push pending))
+
 def Module.defineProcedure (mod : Module) (pi : ProcedureInfo) (br : Option (TSyntax ``Lean.explicitBinders)) (spec : Option ActionSyntax) (l : ActionSyntax) (stx : Syntax) : CommandElabM Module := do
-  -- Obtain `extraParams` so we can register the action
+  let opts ← getOptions
+  if (pi matches .action _ _) && veil.experimental.parallelActionDo.get opts &&
+      !veil.deferVCGeneration.get opts then
+    let pending := ((actionBodyWorkers.getState (← getEnv)).find? mod.name).getD #[]
+    let refersTo (task : PendingActionBody) (part : Syntax) : Bool :=
+      if part.isIdent then
+        let id := part.getId.eraseMacroScopes
+        task.name.isPrefixOf id || (mod.name ++ task.name).isPrefixOf id
+      else false
+    let mod ← if pending.any (fun task => task.name == pi.name || (stx.find? (refersTo task)).isSome) then
+        mod.finishActionBodies
+      else pure mod
+    mod.throwIfAlreadyDeclared pi.name
+    mod.startActionBody pi br spec l stx
+    return mod
+  let mod ← mod.finishActionBodies
   let actionBinders ← (← mod.declarationBaseParams (.procedure pi)).mapM (·.binder)
   let (extraParams, eDo) ← liftTermElabMWithBinders actionBinders $ fun vs => elabProcedureBody vs pi br l
   let (mod, extraParams) ← liftTermElabM $ mod.canonicalizeExtraParams extraParams
@@ -1313,6 +1515,7 @@ def Module.defineProcedure (mod : Module) (pi : ProcedureInfo) (br : Option (TSy
 based on its syntax, and `act.do`, `act` and `act.ext` will be defined
 using `Transition.toVeilM`. -/
 def Module.defineTransition (mod : Module) (pi : ProcedureInfo) (br : Option (TSyntax `Lean.explicitBinders)) (t : Term) (stx : Syntax) : CommandElabM Module := do
+  let mod ← mod.finishActionBodies
   -- Obtain `extraParams` so we can register the action
   let actionBinders ← (← mod.declarationBaseParams (.procedure pi)).mapM (·.binder)
   let (extraParams, eTr) ← liftTermElabMWithBinders actionBinders $ fun vs => elabTransitionTerm vs pi br t

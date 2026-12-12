@@ -101,12 +101,36 @@ or in an imported one. -/
 def getExecutableModule? [Monad m] [MonadEnv m] (name : Name) : m (Option ExecutableModule) :=
   return (executableModuleExt.getState (← getEnv))[name]?
 
+private structure AssertionWorker where
+  nextId : AssertionId
+  entries : Array Assertion := #[]
+
+private initialize assertionWorker : EnvExtension (Option AssertionWorker) ←
+  registerEnvExtension (pure none) (asyncMode := .local)
+
+def startAssertionWorker [Monad m] [MonadEnv m] (start : AssertionId) : m Unit :=
+  modifyEnv (assertionWorker.setState · (some ⟨start, #[]⟩))
+
+def getWorkerAssertions [Monad m] [MonadEnv m] : m (Array Assertion) := do
+  return ((assertionWorker.getState (← getEnv)).map (·.entries)).getD #[]
+
+/-- Publish the actual assertions of each completed action in declaration order. -/
+def publishWorkerAssertions [Monad m] [MonadEnv m] (entries : Array Assertion) : m Unit :=
+  globalEnv.modify fun g => { g with assertions := {
+    maxId := g.assertions.maxId + Int.ofNat entries.size
+    find := entries.foldl (fun map entry => map.insert entry.id entry) g.assertions.find } }
+
 def mkNewAssertion [Monad m] [MonadEnv m] [MonadError m] (proc : Name) (stx : Syntax) : m AssertionId := do
   let mod ← getCurrentModule (errMsg := "Cannot have a Veil assertion outside of a module")
-  let gctx ← globalEnv.get
-  let actx := gctx.assertions
-  let assert := { id := actx.maxId, ctx := { module := mod.name, procedure := proc, stx := stx } }
-  let actx' := { actx with maxId := actx.maxId + 1, find := actx.find.insert actx.maxId assert }
+  let ctx : AssertionContext := { module := mod.name, procedure := proc, stx := stx }
+  if let some worker := assertionWorker.getState (← getEnv) then
+    let entry := { id := worker.nextId, ctx }
+    modifyEnv (assertionWorker.setState · (some {
+      worker with nextId := worker.nextId + 1, entries := worker.entries.push entry }))
+    return worker.nextId
+  let actx := (← globalEnv.get).assertions
+  let entry := { id := actx.maxId, ctx }
+  let actx' := { actx with maxId := actx.maxId + 1, find := actx.find.insert actx.maxId entry }
   globalEnv.modify (fun gctx => { gctx with assertions := actx' })
   return actx.maxId
 

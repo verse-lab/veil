@@ -418,7 +418,66 @@ The complete statement is generated from the current specification, and
 snapshots, including the initial simplification and unchanged proof prefix.
 Existing explicit `@[veil] theorem` declarations remain supported.
 
+On a raw weakest-precondition preservation statement, `by veil_frame` can prove
+that an action preserves a clause by carrying it over from the pre-state.
+It recognizes extracted WPs consisting of choices or guards followed by one
+post-state whose fields are copied or updated. It checks that the action copies
+every field the clause uses. Run it before `unveil`. The tactic needs no SMT or
+`grind` and fails immediately on an unsupported WP shape.
+
+For invariant clauses, `#check_invariants` tries framing first on eligible
+action WPs, then the configured solver (SMT by default), then `grind` if the
+solver is inconclusive. A counterexample ends the check for that VC.
+Initialization and transition-relation VCs start with the configured solver.
+Use `set_option veil.frame false` before VC generation to disable automatic
+framing. Assertion-freedom VCs and symbolic traces use their primary discharger.
+
 To check a single action, use `#check_action <name>`.
+
+#### Proving on an Instantiation
+
+A sort can be abstract for the SMT solver and concrete for hand proofs. Declare
+it as a `type` with a typeclass of first-order operations and axioms, and fix
+it with `prove_on_instantiation`, after `#gen_state` and before `#gen_spec`:
+
+```lean
+type msgq
+instantiate sq : Sequence msgq node   -- slen, snth, ssnoc, ... and their laws
+#gen_state
+prove_on_instantiation { msgq := List node }
+```
+
+Every VC is then stated with `msgq` replaced by `List node`, and the instances
+about it (`DecidableEq`, `Inhabited`, `sq`) by instance search, or by values
+given in the same braces. Parameters not named stay universally quantified. The
+SMT dischargers still prove each VC on the module with `msgq` abstract and the
+class laws as hypotheses, then apply that proof to `List node`, so SMT never
+sees `List`. A hand proof (`prove_veil_invariant_goal`, `@[veil]`) sees the
+instantiated VC: `unveil` unfolds the instance's operations, e.g. `slen` to
+`List.length`, so Lean's `List` library applies. Together the VCs show that the
+invariant is inductive for the instantiated system.
+
+For each fixed instance, `prove_on_instantiation` adds one `rfl` lemma per data
+field, named after the instance parameter and the field
+(`proof_inst.sq.slen : slen (sq := …) s = List.length s`, cast to `Int`), for
+use in hand proofs.
+
+`smt_sees` lets SMT see an instantiation: with `pos := Int` seen, SMT proves the
+VCs with `Int` and its arithmetic in place of `pos` and its class; unseen, with
+an uninterpreted sort and the class's axioms (e.g. only an order, which keeps
+the query in EPR). `smt_sees_for` sets it for one VC, after the action and the
+invariant are declared and before `#gen_spec`:
+
+```lean
+prove_on_instantiation { pos := Int } smt_sees { pos }
+smt_sees_for tick cur_le_hi { }      -- this VC: pos abstract
+smt_sees_for grow cur_le_hi { pos }  -- (the default here, shown for the syntax)
+```
+
+The instantiation's instances are elaborated once, when the command runs, into
+reducible constants (`proof_inst.<parameter>`) that the VCs refer to. A VC whose
+SMT goal sees no instantiation makes the same SMT query as without
+`prove_on_instantiation`.
 
 #### Synthesizing Invariants
 

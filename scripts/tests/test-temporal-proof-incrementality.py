@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LSP regression for prove_temporal_by.
+"""LSP regressions for prove_temporal_by and inline and detached temporal lemmas.
 
 Run after `lake build VeilTest.Regression.TemporalBasic`:
   python3 scripts/tests/test-temporal-proof-incrementality.py [--deferred]
@@ -18,7 +18,7 @@ from proof_reuse import (ProofDocument, check_edit_while_running, check_multi_mo
 # `countedStart` logs each run of the prelude's `tstart`, then leaves it to Lentil.
 # The properties are declared before `#gen_spec`, so that under deferred VC
 # generation `prove_temporal_by` is the command that prepares verification.
-SOURCE = '''module
+MODEL = '''module
 public import Veil
 
 open Lean Elab Tactic in
@@ -37,7 +37,9 @@ invariant [bounded] x ≤ 10
 temporal (only := verify) [selfImplied] (⌜ x ≤ 10 ⌝ → ⌜ x ≤ 10 ⌝) ∧ (⌜ x < 11 ⌝ → ⌜ x < 11 ⌝)
 temporal (only := verify) [otherSelfImplied] (⌜ x ≤ 11 ⌝ → ⌜ x ≤ 11 ⌝) ∧ (⌜ x < 12 ⌝ → ⌜ x < 12 ⌝)
 #gen_spec
+'''
 
+SOURCE = MODEL + '''
 prove_temporal_by [selfImplied]
   run_tac IO.FS.withFile LOG .append fun h => h.putStrLn "prefix"
   tclear hInit hNext hInv
@@ -47,6 +49,28 @@ prove_temporal_by [selfImplied]
 
 end IncrementalTemporal
 '''
+
+
+def check_lemma_reuse(server, deferred):
+    doc = ProofDocument(server, 'VeilTest/Regression/TemporalLemmaModel.lean')
+    model = doc.logged(defer(MODEL, 'IncrementalTemporal') if deferred else MODEL)
+    rhs = '|-tl- ⌜ x = 0 ⌝'
+    wrong_rhs = '|-tl- ⌜ x = 1 ⌝'
+    statement = f'veil_temporal_lemma keep : ⌜ x = 0 ⌝ {rhs}'
+
+    def expect_wrong_goal(diagnostics):
+        assert any(d.get('severity') == 1 and 'tassumption' in d['message'] and 'x = 1' in d['message']
+                   for d in diagnostics), diagnostics
+
+    for kind, header in [('inline', statement), ('detached', statement + '\nprove_veil_temporal_lemma keep')]:
+        proof = ' := by\n  tstart h\n' + doc.counted(kind) + '  tassumption\n'
+        expected = ['prelude', kind]
+        assert doc.change(model + header + proof + 'end IncrementalTemporal\n', kind) == expected
+        assert doc.edit(f'{kind}: edit last tactic', ('  tassumption\n', '  first | tassumption\n')) == []
+        # Keep the proof text and its positions identical while changing the conclusion.
+        wrong = replace_once(doc.source, rhs, wrong_rhs)
+        assert doc.change(wrong, f'{kind}: incompatible statement', expect_wrong_goal) == expected
+        assert doc.edit(f'{kind}: restore statement', (wrong_rhs, rhs)) == expected
 
 
 def run_single_module(server, deferred):
@@ -84,6 +108,7 @@ def run_single_module(server, deferred):
     executions = check_edit_while_running(doc, source, 'prefix', ('  all_goals', '  skip\n  all_goals'))
     # The prelude and the tactics between the gate and the edit are reused as well.
     assert executions.count('prelude') == 1 and executions.count('split') == 1, executions
+    check_lemma_reuse(server, deferred)
 
 
 def run_multi_module(server, deferred):

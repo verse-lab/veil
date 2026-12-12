@@ -22,15 +22,15 @@ namespace Veil.TermReduce
 open Lean Elab Term Meta
 
 /-!
-The `beta% f x1 ... xn` term elaborator elaborates the expression
+The `veil_beta% f x1 ... xn` term elaborator elaborates the expression
 `f x1 ... xn` and then does one level of beta reduction.
 That is, if `f` is a lambda then it will substitute its arguments.
 
 The purpose of this is to support substitutions in notations such as
-`∀ i, beta% p i` so that `p i` gets beta reduced when `p` is a lambda.
+`∀ i, veil_beta% p i` so that `p i` gets beta reduced when `p` is a lambda.
 -/
 
-/-- `beta% t` elaborates `t` and then if the result is in the form
+/-- `veil_beta% t` elaborates `t` and then if the result is in the form
 `f x1 ... xn` where `f` is a (nested) lambda expression,
 it will substitute all of its arguments by beta reduction.
 This does not recursively do beta reduction, nor will it do
@@ -38,23 +38,23 @@ beta reduction of subexpressions.
 
 In particular, `t` is elaborated, its metavariables are instantiated,
 and then `Lean.Expr.headBeta` is applied. -/
-syntax (name := betaStx) "beta% " term : term
+syntax (name := betaStx) "veil_beta% " term : term
 
 @[term_elab betaStx, inherit_doc betaStx]
 def elabBeta : TermElab := fun stx expectedType? =>
   match stx with
-  | `(beta% $t) => do
+  | `(veil_beta% $t) => do
     let e ← elabTerm t expectedType?
     return (← instantiateMVars e).headBeta
   | _ => throwUnsupportedSyntax
 
-/-- `delta% t` elaborates to a head-delta reduced version of `t`. -/
-syntax (name := deltaStx) "delta% " term : term
+/-- `veil_delta% t` elaborates to a head-delta reduced version of `t`. -/
+syntax (name := deltaStx) "veil_delta% " term : term
 
 @[term_elab deltaStx, inherit_doc deltaStx]
 def elabDelta : TermElab := fun stx expectedType? =>
   match stx with
-  | `(delta% $t) => do
+  | `(veil_delta% $t) => do
     let t ← withSynthesize (postpone := .partial) do
       elabTerm t expectedType?
     synthesizeSyntheticMVars

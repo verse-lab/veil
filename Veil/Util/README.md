@@ -86,11 +86,16 @@ replace the Finset cardinality arguments in the quorum proofs.
 
 ## Known overlap with mathlib: tactic syntax
 
-`set`, `split_ifs`, `introv`, `whnf`, `beta%` and `delta%` are
-declared here with the same tokens mathlib uses. The declarations live in
-Veil's namespaces, so importing both libraries is not an error, but each token
-then parses into a choice node that Lean resolves by trying both elaborators.
+`set`, `split_ifs`, `introv` and `whnf` are declared here with the same tokens
+mathlib uses. The declarations live in Veil's namespaces, so importing both
+libraries is not an error, but each token then parses into a choice node that
+Lean resolves by trying both elaborators.
 
 Keeping mathlib's spelling is deliberate: these are the names users already
 know, and the repository uses them in several dozen places. If the ambiguity
 ever becomes a problem, rename the tokens here rather than the declarations.
+
+The term elaborators of `TermReduce.lean` are spelled `veil_beta%` and
+`veil_delta%`, not mathlib's `beta%` and `delta%`: both libraries' versions
+elaborate the same term, so with mathlib imported the choice node is an
+"ambiguous term" error, in Veil's generated code too.

@@ -4,8 +4,8 @@ open Lake DSL System
 require smt from git "https://github.com/verse-lab/lean-smt.git" @ "v4.35.0-veil-no-mathlib"
 require Loom from git "https://github.com/verse-lab/loom.git" @ "f0ea9100bec2e48afad7193053d6a89db3d57335"
 require VerifiedHAMT from git "https://github.com/verse-lab/VerifiedHAMT.git" @ "244601f8deb02c0d6d8f855bebc4bbe368ad0c98"
-require Lasso from git "https://github.com/verse-lab/Lasso.git" @ "342cf40c1934ada5a6eec3a0163a8a16fe0ac7d6"
-require lentil from git "https://github.com/verse-lab/Lentil.git" @ "1ddf1fc16138371cae6687db2698770533c4058a"
+require Lasso from git "https://github.com/verse-lab/Lasso.git" @ "74515461312c16e466a0fbd1f0debc1acae564ad"
+require lentil from git "https://github.com/verse-lab/Lentil.git" @ "41520ae1408dc443734e3e7e171e8fa331270ee2"
 
 require batteries from git "https://github.com/leanprover-community/batteries" @ "v4.35.0"
 require aesop from git "https://github.com/leanprover-community/aesop" @ "v4.35.0"

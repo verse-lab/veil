@@ -265,6 +265,47 @@ def addVeilDefinitionAsync (n : Name) (e : Expr) (compile := true)
   trace[veil.desugar] "{← stxForVeilDefinition red attr n type e}"
   return fullName
 
+/-- Declaration metadata that must also be installed on the command thread. -/
+structure ActionWorkerDeclarations where
+  realizations : Array (Name × Options) := #[]
+  attributes : Array (Name × Attribute) := #[]
+
+private initialize actionWorkerDeclarations : EnvExtension (Option ActionWorkerDeclarations) ←
+  registerEnvExtension (pure none) (asyncMode := .local)
+
+def collectActionWorkerDeclarations (generate : TermElabM Unit) :
+    TermElabM ActionWorkerDeclarations := do
+  modifyEnv (actionWorkerDeclarations.setState · (some {}))
+  generate
+  return (actionWorkerDeclarations.getState (← getEnv)).getD {}
+
+def publishActionWorkerDeclarations (decls : ActionWorkerDeclarations) : TermElabM Unit := do
+  -- Lean's local realization context is branch-local, even after commitCheckEnv.
+  for (name, opts) in decls.realizations do
+    withOptions (fun _ => opts) <| enableRealizationsForConst name
+  for (decl, attr) in decls.attributes do
+    Term.applyAttributes decl #[attr]
+
+private def enableVeilRealizations (name : Name) : TermElabM Unit := do
+  enableRealizationsForConst name
+  if let some decls := actionWorkerDeclarations.getState (← getEnv) then
+    let opts ← getOptions
+    modifyEnv (actionWorkerDeclarations.setState ·
+      (some { decls with realizations := decls.realizations.push (name, opts) }))
+
+private def applyVeilAttributes (name : Name) (attrs : Array Attribute) : TermElabM Unit := do
+  let some decls := actionWorkerDeclarations.getState (← getEnv)
+    | Term.applyAttributes name attrs
+  let mut deferred := decls.attributes
+  for attr in attrs do
+    if attr.kind matches .global then
+      if (← Meta.getSimpExtension? attr.name).isSome then
+        Term.applyAttributes name #[{ attr with kind := .local }]
+        deferred := deferred.push (name, attr)
+        continue
+    Term.applyAttributes name #[attr]
+  modifyEnv (actionWorkerDeclarations.setState · (some { decls with attributes := deferred }))
+
 def addVeilDefinition (n : Name) (e : Expr) (compile := true)
   (red := Lean.ReducibilityHints.regular 0)
   (attr : Array Attribute := #[])
@@ -275,8 +316,8 @@ def addVeilDefinition (n : Name) (e : Expr) (compile := true)
   -- Use dynamic trace class name so each definition appears separately in the profiler
   withTraceNode (`veil.perf.definition ++ n) (fun _ => return s!"def {n}") do
     let n ← addVeilDefinitionAsync n e compile red attr type addNamespace levels
-    enableRealizationsForConst n
-    Term.applyAttributes n attr
+    enableVeilRealizations n
+    applyVeilAttributes n attr
     return n
 
 def addVeilTheorem (n : Name) (statement : Expr) (proof : Expr) (attr : Array Attribute := #[]) (addNamespace : Bool := true) : TermElabM Name := do
@@ -285,8 +326,8 @@ def addVeilTheorem (n : Name) (statement : Expr) (proof : Expr) (attr : Array At
     let fullName ← if addNamespace then pure $ (← getCurrNamespace).append n else pure n
     let decl := Declaration.thmDecl (mkTheoremValEx fullName [] statement proof [])
     addDecl decl
-    enableRealizationsForConst fullName
-    Term.applyAttributes fullName attr
+    enableVeilRealizations fullName
+    applyVeilAttributes fullName attr
     return fullName
 
 /-- Try to extract the declaration name from a command syntax.
@@ -459,7 +500,7 @@ where
         let appStx := Syntax.mkApp fn <| ← usedFvars.mapM fun v => Lean.mkIdent <$> v.fvarId!.getUserName
         -- NOTE: Lean can still recognize this application as a typeclass, but
         -- it can cause problems in verification if we do not unfold it like this
-        `(delta% $appStx)
+        `(veil_delta% $appStx)
       -- trace[veil.debug] "simplifyMVarType {mv}:\n{ty}\n~~> {simplified_type}"
       return (tyStx, mv')
 
@@ -725,10 +766,10 @@ def repeatedOp [Monad m] [MonadQuotation m] (op : Name) (operands : Array (TSynt
     acc.foldrM (init := initT) fun operand acc => `(term|$(mkIdent op) $operand $acc)
 
 def repeatedAnd [Monad m] [MonadQuotation m] (operands : Array (TSyntax `term)) : m (TSyntax `term) := do
-  repeatedOp `And operands (default := ← `(term|$(mkIdent `True)))
+  repeatedOp `_root_.And operands (default := ← `(term|True))
 
 def repeatedOr  [Monad m] [MonadQuotation m] (operands : Array (TSyntax `term)) : m (TSyntax `term) := do
-  repeatedOp `Or operands (default := ← `(term|$(mkIdent `False)))
+  repeatedOp `_root_.Or operands (default := ← `(term|False))
 
 /--
 Similar to the `distinct` keyword in SMT-LIB, this generates inequality

@@ -24,8 +24,23 @@ initialize vcManagerExt : EnvExtension (HashMap Name VCManagerEnvironment) ←
   registerEnvExtension (pure {}) (asyncMode := .local)
 
 /-- Completed interactive results belong to an immutable Lean checkpoint, keyed
-by globally unique runtime generation. They never enter the shared runtime. -/
-abbrev InteractiveRegistrations := Array (Discharger SmtResult × DischargerResult SmtResult)
+by globally unique runtime generation. They never enter the shared runtime.
+A result is a task: under `Elab.async` a theorem's proof may still be
+elaborating when `@[veil]` registers it, and whether it has `sorry` is known
+only once it is done (`TheoremDischarger`). -/
+abbrev InteractiveRegistrations := Array (Discharger SmtResult × Task (DischargerResult SmtResult))
+
+/-- The registrations with their results, waiting for the proofs still elaborating.
+Callers wait before taking any lock, so a proof never holds up a solver result. -/
+def awaitRegistrations (registrations : InteractiveRegistrations) :
+    BaseIO (Array (Discharger SmtResult × DischargerResult SmtResult)) :=
+  registrations.mapM fun (discharger, result) => do
+    let result ← IO.wait result
+    -- The discharger's result promise resolves when its task does, on another thread
+    -- (`mkFinishedTheoremDischarger`): resolve it here as well (only the first resolution
+    -- counts), so that a view projected after this wait never sees the proof in flight.
+    discharger.resultPromise.resolve result
+    return (discharger, result)
 initialize interactiveRegistrationsExt : EnvExtension (HashMap ManagerId InteractiveRegistrations) ←
   registerEnvExtension (pure {}) (asyncMode := .local)
 
@@ -61,6 +76,7 @@ def captureVCManager [Monad m] [MonadEnv m] [MonadError m] [MonadLiftT BaseIO m]
   let id ← liftM <| owner.manager.atomically (m := BaseIO) fun ref => return (← ref.get)._managerId
   let registrations := (interactiveRegistrationsExt.getState (← getEnv))[id]?.getD #[]
   return do
+    let registrations ← awaitRegistrations registrations
     let mgr ← owner.manager.atomically (m := BaseIO) fun ref => ref.get
     mgr.withInteractiveResults registrations
 
@@ -119,7 +135,7 @@ private def fillOwnerLocked (pool : IO.Ref DispatcherState) (owner : VCManagerEn
 
 private def handleNotificationLocked (pool : IO.Ref DispatcherState)
   (notification : ManagerNotification VCMetadata SmtResult)
-    (registrations : InteractiveRegistrations := #[]) : BaseIO Unit := do
+    (registrations : Array (Discharger SmtResult × DischargerResult SmtResult) := #[]) : BaseIO Unit := do
   let st ← pool.get
   let physicalTasks ← st.physicalTasks.filterM fun task => return !(← IO.hasFinished task)
   pool.set { st with physicalTasks }
@@ -165,6 +181,7 @@ start. Worker publications still use the shared asynchronous channel. -/
 def applyFrontendRequest (owner : VCManagerEnvironment)
     (notification : ManagerNotification VCMetadata SmtResult)
     (registrations : InteractiveRegistrations := #[]) : BaseIO Unit := do
+  let registrations ← awaitRegistrations registrations
   dispatcher.atomically fun pool => do
     let id ← owner.manager.atomically fun ref => return (← ref.get)._managerId
     let requestedId := match notification with
