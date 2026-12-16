@@ -45,10 +45,13 @@ private meta def equalActionBodies (actual previous : Expr) : TermElabM Bool := 
     if !used.contains declName then continue
     let info ← getConstInfo declName
     let name ← mkFreshUserName `_veil_scope_check_head
-    Lean.addDecl <| .axiomDecl {
+    -- Keep the head opaque during comparison, with the original operation
+    -- as its kernel-checked body even in this temporary environment.
+    Lean.addDecl <| .opaqueDecl {
       name := name
       levelParams := info.levelParams
       «type» := info.type
+      value := mkConst declName (info.levelParams.map Level.param)
       isUnsafe := false }
     opaqueHeads := opaqueHeads.insert declName name
   let protect (body : Expr) := body.replace fun expr => match expr with
