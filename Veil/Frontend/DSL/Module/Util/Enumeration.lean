@@ -32,6 +32,12 @@ def mkEnumAxiomatisation {m} [Monad m] [MonadQuotation m]
       $ax_complete)
   return (class_name, class_decl)
 
+/-- Resolve the enum after its declaration has been elaborated. Its actual
+name includes a private prefix in non-public Lean module sections. -/
+elab "veil_enum_nodup% " enumId:Lean.Parser.ident : term => do
+  let owner ← resolveGlobalConstNoOverload enumId
+  return mkConst (generatedName `Enumeration owner `enumList_nodup)
+
 /-- Generate a concrete inductive type and instances for an enum-like type.
     Used for both user-defined enums and generated ActionTag types. -/
 def mkEnumConcreteType {m} [Monad m] [MonadQuotation m] [MonadResolveName m] (id : Ident) (elems : Array Ident) : m (Array (TSyntax `command)) := do
@@ -54,9 +60,7 @@ def mkEnumConcreteType {m} [Monad m] [MonadQuotation m] [MonadResolveName m] (id
   let instFields ← (elems.zip concElems).mapM fun (el, concEl) => `(Lean.Parser.Term.structInstField| $el:ident := $concEl:ident)
   -- Enumeration already proved that the constructor list is complete and has no duplicates.
   let distinctProof ← if elems.isEmpty then `(term| by decide) else do
-    let owner := (← getCurrNamespace) ++ name.getId
-    let nodup := mkIdent (generatedName `Enumeration owner `enumList_nodup)
-    `(term| by exact ($(mkCIdent `distinctN_pairwise_neq) _).2 $nodup)
+    `(term| by exact ($(mkCIdent `distinctN_pairwise_neq) _).2 (veil_enum_nodup% $name))
   let distinctField ← `(Lean.Parser.Term.structInstField| $enumDistinct:ident := $distinctProof)
   let completeField ← do
     let x := mkVeilImplementationDetailIdent `x
