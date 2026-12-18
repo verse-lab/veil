@@ -264,13 +264,15 @@ private def captureInvariantResults (managerId : ManagerId) (filter : VCMetadata
     : CommandElabM (CoreM (VerificationResults VCMetadata SmtResult × Verifier.StreamingStatus)) := do
   let owner ← Verifier.getVCManagerOwner
   let getManager ← Verifier.captureVCManager
+  let cache ← IO.mkRef ({} : VCFilterCache)
   return do
     -- CAREFUL: do not hold the lock to print
     let mgr ← getManager
     if (← owner.cancelTk.isSet) || mgr._managerId != managerId then
       throwError "verification interrupted: specification owner was canceled or reset"
-    let done := mgr.isDoneFiltered filter
-    let results ← mgr.toResults filter (includeTheoremText := done)
+    let ids ← mgr.matchingVCsCached filter cache
+    let done := mgr.allDone ids
+    let results ← mgr.toResultsOf ids (includeTheoremText := done)
     pure (results, if done then .done else .running)
 
 private def runFilteredInvariantCheck
