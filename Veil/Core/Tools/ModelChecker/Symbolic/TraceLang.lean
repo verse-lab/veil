@@ -386,7 +386,7 @@ def elabTraceSpec (r : TSyntax `expected_smt_result) (name : Option (TSyntax `id
 
     let vcName ← match name with | some n => pure n.getId | none => mkFreshUserName `trace
     let conjunction ← repeatedAnd finalState.assertions
-    let actionTagBinders ← if mod.actions.isEmpty || usesIndexedActionTags mod.actions.size then pure #[] else mkActionTagBinders
+    let actionTagBinders ← if mod.actions.isEmpty || usesGroupedLabels mod.actions.size then pure #[] else mkActionTagBinders
     let allBinders := (← collectModuleBinders mod) ++ actionTagBinders ++ finalState.binders.all
     let bracketedBinders := allBinders.map (·.1)
     let stateNames := stateIds.toArray

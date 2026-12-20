@@ -171,7 +171,7 @@ def classifyTraceModelValues (model : Model) (mod : Module) (numStates : Nat)
   let mut specificActionParams : Std.HashMap (Nat × Nat) Expr := {}
   let mut anyActionParams : Std.HashMap (Nat × Name × Nat) Expr := {}
   let actions := mod.actions
-  let mut tagToAction : Std.HashMap Nat Name := if usesIndexedActionTags actions.size then
+  let mut tagToAction : Std.HashMap Nat Name := if usesGroupedLabels actions.size then
     .ofList (actions.toList.mapIdx fun i act => (i, act.name))
   else {}
   let mut extraVals : Array (Expr × Expr) := #[]

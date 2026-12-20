@@ -228,7 +228,7 @@ termination_by stop - start
 decreasing_by all_goals (simp_wf; omega)
 
 private def labelLayout (size : Nat) : LabelLayout :=
-  if usesIndexedActionTags size then groupLabels 0 size else .leaf labelTypeName 0 size
+  if usesGroupedLabels size then groupLabels 0 size else .leaf labelTypeName 0 size
 
 /-- Build dispatch from the same tree as the constructors, for both verification
 and executable extraction. Only the selected branch is applied. -/
@@ -390,7 +390,7 @@ private def Module.labelWitnessInstance (mod : Module) (cls : Name) : CommandEla
 def Module.assembleLabel (mod : Module) : CommandElabM (Array Command × Module) := do
   let actions := mod.actions
   let (leafDecls, labelDef, aliases, casesLemma) ←
-    if usesIndexedActionTags actions.size then do
+    if usesGroupedLabels actions.size then do
       let group ← mod.labelGroupDecls actions (groupLabels 0 actions.size)
       let labelDef ← `(command| abbrev $labelType $(← mod.uninterpretedParamBinders)* := $(group.labelT))
       let P := mkIdent `P

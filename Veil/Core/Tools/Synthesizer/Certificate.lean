@@ -236,7 +236,7 @@ def consecutionProof (mod : Veil.Module) (ctx : QueryCtx) (consNames : Array Nam
       for k' in [:mod.actions.size] do
         if k' == k then allArgs := allArgs ++ args.map (·)
         else for _ in [:arities[k']!] do allArgs := allArgs.push (← `(default))
-      let tagArgs : Array Term ← if usesIndexedActionTags arities.size then
+      let tagArgs : Array Term ← if usesGroupedLabels arities.size then
           pure #[symbolicActionTag arities.size k act.name]
         else pure #[tagType, ← `(inferInstance), mkIdent (tagType.getId ++ act.name)]
       let proofs ← (Array.range n).mapM fun i ↦ do

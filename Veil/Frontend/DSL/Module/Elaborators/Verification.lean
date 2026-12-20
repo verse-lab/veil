@@ -38,8 +38,12 @@ private def Module.prepareVerification (mod : Module) (stx : Syntax) : CommandEl
   -- NOTE: ActionTag is query-local (not a module sort), but we generate the
   -- axiomatisation class and concrete type here for convenience
   let actionNames := mod.actions.map (fun (a : ProcedureSpecification) => Lean.mkIdent a.name)
-  if usesIndexedActionTags actionNames.size then
-    for cmd in ← mkIndexedActionTags actionNames do elabVeilCommand cmd
+  if usesGroupedLabels actionNames.size then
+    -- Nullary constructors fit even above maxCtorTag. Keep the concrete
+    -- enum, but avoid the deep distinctness and completeness assumptions
+    -- in solver queries by constraining a numeric tag in each disjunct.
+    for cmd in ← mkEnumConcreteType actionTagType actionNames (axiomatize := false) do
+      elabVeilCommand cmd
   else if !actionNames.isEmpty then
     let (className, classDecl) ← mkEnumAxiomatisation actionTagType actionNames
     elabVeilCommand classDecl

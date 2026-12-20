@@ -30,22 +30,19 @@ private def hasName [Repr α] [Lean.ToJson α] (tag : α) (name : String) : Bool
 #guard hasName GroupedDefault.ActionTag_IndT.act127 "act127"
 #guard hasName GroupedDefault.ActionTag_IndT.finish "finish"
 #guard hasName GroupedNonempty.ActionTag_IndT.act244 "act244"
-#guard reprStr (244 : Fin 245) == "244"
 
--- The same ordinal still supports Fin operations. Only an action tag has a name.
-#guard hasName (244 : GroupedDefault.ActionTag_IndT) "finish"
-open Veil in
-#guard Lean.toJson (244 : Fin 245) == Lean.toJson (244 : Nat)
-open Veil in
-#guard hasName GroupedDefault.ActionTag_IndT.finish "finish"
-
--- Exercise the name table past Lean's default elaborator recursion depth.
+-- The wide tag is an ordinary enum, including beyond the runtime limit
+-- for payload constructors. Check both the ordinal and the rendered name.
+@[expose] public section
 namespace At512Actions
 open Lean Elab Command in
+set_option maxRecDepth 2048 in
+set_option maxHeartbeats 500000 in
 run_cmd do
-  let actions := (Array.range 512).map fun i => mkIdent (.mkSimple s!"act{i}")
-  for decl in ← Veil.mkIndexedActionTags actions do
+  let acts := (Array.range 512).map fun i => mkIdent (.mkSimple s!"act{i}")
+  for decl in ← Veil.mkEnumConcreteType Veil.actionTagType acts (axiomatize := false) do
     elabCommand decl
-end At512Actions
 
-#guard hasName At512Actions.ActionTag_IndT.act511 "act511"
+#guard hasName ActionTag_IndT.act511 "act511"
+#guard ActionTag_IndT.act511.ctorIdx == 511
+end At512Actions

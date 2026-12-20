@@ -360,7 +360,7 @@ private def narrowAction : DesugarTacticM (Option Name) := veilWithMainContext d
     let simps := toClear ++ (#[``_root_.false_or, ``_root_.or_false].map Lean.mkCIdent)
     veilWithMainContext do
       veilEvalTactic (← `(tactic| (simp only [$[$simps:ident],*] at $(mkIdent nextHyp.userName):ident) ; clear $[$toClear:ident]* ))
-  if usesIndexedActionTags actions.size then
+  if usesGroupedLabels actions.size then
     let h := mkIdent nextHyp.userName
     veilWithMainContext do
       veilEvalTactic (← `(tactic| replace $h:ident := veil_abstract_action_branches% $h))

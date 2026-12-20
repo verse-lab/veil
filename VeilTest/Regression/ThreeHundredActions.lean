@@ -27,7 +27,7 @@ run_cmd do
 
 #gen_spec
 
-example : ActionTag_IndT.finish.val = 299 := rfl
+example : ActionTag_IndT.finish.ctorIdx = 299 := rfl
 
 example : (match Label.finish true with | .finish v => v | _ => false) = true := rfl
 
@@ -72,5 +72,13 @@ sat trace {
 /-- info: Certified: theorem ThreeHundredActions.ic3_unsafe -/
 #guard_msgs(info, substring := true) in
 #updr (expect := unsafe) certify
+#gen_theorems
+
+-- A successful command alone would not detect a certificate using sorryAx.
+open Lean in
+run_cmd do
+  for ax in ← collectAxioms ``ic3_unsafe do
+    unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
+      throwError "unexpected axiom in the counterexample certificate: {ax}"
 
 end ThreeHundredActions

@@ -38,34 +38,10 @@ elab "veil_enum_nodup% " enumId:Lean.Parser.ident : term => do
   let owner ← resolveGlobalConstNoOverload enumId
   return mkConst (generatedName `Enumeration owner `enumList_nodup)
 
-/-- The concrete tag of a wide module is its declaration-order index. The finite
-type rules out unused indices and keeps every named tag available to Lean clients.
-SMT queries use its natural-number value, constrained by the action disjunct. -/
-def mkIndexedActionTags (elems : Array Ident) : CommandElabM (Array Command) := do
-  let name := Ident.toEnumConcreteType actionTagType
-  -- Keep the bound as a module-specific definition. Instance search can then
-  -- distinguish its tags from ordinary Fin values and from other modules of
-  -- the same size, while all Fin operations still use the original index.
-  let count := mkVeilImplementationDetailIdent `actionTagCount
-  let names := mkVeilImplementationDetailIdent `actionTagNames
-  let countDecl ← `(command| def $count : Nat := $(Syntax.mkNatLit elems.size))
-  let nonzero ← `(command| instance : NeZero $count := ⟨by decide⟩)
-  let typeDecl ← `(command| abbrev $name := Fin $count)
-  let strings := elems.map fun el => Syntax.mkStrLit el.getId.eraseMacroScopes.getString!
-  -- The kernel can check a long array's size past the elaborator's recursion limit.
-  let table ← `(command| def $names : Vector String $count := ⟨#[$[$strings],*], by decide +kernel⟩)
-  let reprInst ← `(command| instance : Repr $name where
-    reprPrec tag _ := Std.Format.text (Vector.get $names tag))
-  let jsonInst ← `(command| instance : Lean.ToJson $name where
-    toJson tag := Lean.Json.str (Vector.get $names tag))
-  let tags ← elems.mapIdxM fun i el => do
-    let tag := Lean.mkIdent (name.getId ++ el.getId)
-    `(command| @[match_pattern] abbrev $tag : $name := ⟨$(Syntax.mkNatLit i), by decide⟩)
-  return #[countDecl, nonzero, typeDecl, table, reprInst, jsonInst] ++ tags
-
 /-- Generate a concrete inductive type and instances for an enum-like type.
     Used for both user-defined enums and generated ActionTag types. -/
-def mkEnumConcreteType {m} [Monad m] [MonadQuotation m] [MonadResolveName m] (id : Ident) (elems : Array Ident) : m (Array (TSyntax `command)) := do
+def mkEnumConcreteType {m} [Monad m] [MonadQuotation m] [MonadResolveName m]
+    (id : Ident) (elems : Array Ident) (axiomatize := true) : m (Array Command) := do
   let name := Ident.toEnumConcreteType id
   let ctors ← elems.mapM fun el => `(Lean.Parser.Command.ctor| | $el:ident )
   let baseClasses := #[``DecidableEq].map Lean.mkIdent
@@ -80,6 +56,7 @@ def mkEnumConcreteType {m} [Monad m] [MonadQuotation m] [MonadResolveName m] (id
   let derivedInsts ← do
     let insts := #[``Hashable, ``Enumeration, ``FinEncodable].map Lean.mkIdent
     `(command| deriving instance $[$insts:ident],* for $name)
+  if !axiomatize then return #[indType, reprInst, toJsonInst, derivedInsts]
   -- show that the concrete type satisfies the axiomatisation
   let concElems : Array Ident := elems.map fun el => Lean.mkIdent (name.getId ++ el.getId)
   let instFields ← (elems.zip concElems).mapM fun (el, concEl) => `(Lean.Parser.Term.structInstField| $el:ident := $concEl:ident)

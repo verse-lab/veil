@@ -171,7 +171,7 @@ def statement (trNorm? : Option Name) (q : Query) : TermElabM Term := do
     conj := conj ++ (← ctx.applyPreds lits last)
     binders := binders ++
       (← vars.mapIdxM fun i s ↦ `(bracketedBinder| ($(varIdent i) : $(mkIdent s))))
-  let tagBinders ← if q.steps > 0 && !ctx.mod.actions.isEmpty && !usesIndexedActionTags ctx.mod.actions.size then
+  let tagBinders ← if q.steps > 0 && !ctx.mod.actions.isEmpty && !usesGroupedLabels ctx.mod.actions.size then
       pure #[← `(bracketedBinder| ($actionTagType : Type)),
         ← `(bracketedBinder|
           ($actionTagEnumInst : $(Ident.toEnumClass actionTagType) $actionTagType))]
