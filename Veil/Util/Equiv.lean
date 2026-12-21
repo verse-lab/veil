@@ -35,7 +35,7 @@ end Function
   left_inv : Function.LeftInverse invFun toFun
   right_inv : Function.RightInverse invFun toFun
 
-scoped infix:25 " ≃ " => Equiv
+scoped infix:25 (priority := high) " ≃ " => Equiv
 
 namespace Equiv
 instance : CoeFun (Equiv α β) (fun _ => α → β) := ⟨Equiv.toFun⟩
