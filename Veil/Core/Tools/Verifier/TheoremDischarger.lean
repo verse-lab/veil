@@ -30,12 +30,17 @@ private def validateTheoremWitness (declName : Name) (vcStatement : VCStatement)
     let witness ← MetaM.run' do
       let expectedType ← TermElabM.run' do
         vcStatement.type
-      let witness ← instantiateMVars <| ← TermElabM.run' do
-        withSynthesize (postpone := .no) $
-          withoutErrToSorry $ elabTermEnsuringType (mkIdent declName) expectedType
-      if witness.hasMVar || witness.hasFVar || witness.hasSyntheticSorry then
-        throwError "unsolved goals"
-      pure witness
+      let elaborate (stx : Term) : TermElabM Expr := do
+        let e ← instantiateMVars <| ← withSynthesize (postpone := .no) $
+          withoutErrToSorry $ elabTermEnsuringType stx expectedType
+        if e.hasMVar || e.hasFVar || e.hasSyntheticSorry then
+          throwError "unsolved goals"
+        pure e
+      TermElabM.run' do
+        let id := mkIdent declName
+        let some e ← observing? (elaborate (← `(@$id)))
+          | elaborate id
+        pure e
     pure (.ok witness)
   catch ex =>
     pure (.error ex)
