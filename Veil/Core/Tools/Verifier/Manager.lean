@@ -529,9 +529,8 @@ def VCManager.enableMatching (mgr : VCManager VCMetaT ResultT)
 /-- An alternative is hidden when its primary has a checkpoint-local proof. -/
 private def VCManager.hasInteractivePrimary (mgr : VCManager VCMetaT ResultT)
     (vcId : VCId) : Bool :=
-  mgr.alternativeVCs.toArray.any fun (primaryId, alternatives) =>
-    alternatives.contains vcId &&
-      mgr.nodes[primaryId]?.any (·.hasInteractiveDischarger)
+  mgr.primaryOf[vcId]?.any fun primaryId =>
+    mgr.nodes[primaryId]?.any (·.hasInteractiveDischarger)
 
 /-- Enable automatic work requested through a checkpoint view. Interactive
 proofs suppress new attempts only for that request, never previously enabled
