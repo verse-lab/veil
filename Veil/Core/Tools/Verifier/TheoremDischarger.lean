@@ -41,6 +41,11 @@ private def validateTheoremWitness (declName : Name) (vcStatement : VCStatement)
         let some e ← observing? (elaborate (← `(@$id)))
           | elaborate id
         pure e
+    -- Check the elaborated application, including any arguments Lean inferred.
+    -- The proof can use `sorry` through a helper or an instance.
+    for name in witness.getUsedConstants do
+      if (← collectAxioms name).contains ``sorryAx then
+        throwError "interactive proof `{declName}` depends on `sorry` (see `#print axioms {name}`)"
     pure (.ok witness)
   catch ex =>
     pure (.error ex)

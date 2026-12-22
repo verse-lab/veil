@@ -488,6 +488,9 @@ its name in the widget (or the "Insert" button) inserts the corresponding
 proof stub into the editor, where you can prove it interactively using Lean
 tactics. The resulting theorem is registered with `@[veil]`, which makes
 `#check_invariants` use it to discharge that verification condition.
+If the interactive proof depends on `sorry`, Veil reports an error for that
+condition. This includes `sorry` in helper declarations and in instances
+Lean supplies when applying the theorem.
 
 For induction VCs, inserted stubs use a compact proof command:
 
