@@ -291,6 +291,9 @@ structure VCManager (VCMetaT ResultT: Type) where
   Alternative VCs are triggered when the primary VC's dischargers all fail. -/
   alternativeVCs : HashMap VCId (Array VCId) := HashMap.emptyWithCapacity
 
+  /-- The inverse of `alternativeVCs`: maps each alternative VC to its primary. -/
+  primaryOf : HashMap VCId VCId := HashMap.emptyWithCapacity
+
   /-- VCs that should NOT be started automatically (waiting for trigger).
   Used for alternative VCs that only run when their primary VC fails. -/
   dormantVCs : HashSet VCId := HashSet.emptyWithCapacity
@@ -371,6 +374,7 @@ def VCManager.addAlternativeVC (mgr : VCManager VCMetaT ResultT)
   let alts := mgr'.alternativeVCs[primaryVCId]?.getD #[]
   let mgr'' := { mgr' with
     alternativeVCs := mgr'.alternativeVCs.insert primaryVCId (alts.push altId)
+    primaryOf := mgr'.primaryOf.insert altId primaryVCId
   }
   if mgr._doneWith[primaryVCId]?.any (· != .proven) &&
       mgr.nodes[primaryVCId]?.any (fun primary => !primary.dischargers.any (·.isInteractive)) then
@@ -525,9 +529,8 @@ def VCManager.enableMatching (mgr : VCManager VCMetaT ResultT)
 /-- An alternative is hidden when its primary has a checkpoint-local proof. -/
 private def VCManager.hasInteractivePrimary (mgr : VCManager VCMetaT ResultT)
     (vcId : VCId) : Bool :=
-  mgr.alternativeVCs.toArray.any fun (primaryId, alternatives) =>
-    alternatives.contains vcId &&
-      mgr.nodes[primaryId]?.any (·.hasInteractiveDischarger)
+  mgr.primaryOf[vcId]?.any fun primaryId =>
+    mgr.nodes[primaryId]?.any (·.hasInteractiveDischarger)
 
 /-- Enable automatic work requested through a checkpoint view. Interactive
 proofs suppress new attempts only for that request, never previously enabled
@@ -716,6 +719,37 @@ def VCManager.isDone (mgr : VCManager VCMetaT ResultT) : Bool :=
 def VCManager.isDoneFiltered (mgr : VCManager VCMetaT ResultT) (filter : VCMetaT → Bool) : Bool :=
   mgr.nodes.toArray.all fun (vcId, vc) =>
     !filter vc.metadata || mgr._doneWith.contains vcId || mgr.dormantVCs.contains vcId
+
+/-- The VCs matching `filter`, in `nodes` order. This visits every VC: a loop
+that polls the manager should use `matchingVCsCached` instead. -/
+def VCManager.matchingVCs (mgr : VCManager VCMetaT ResultT) (filter : VCMetaT → Bool) : Array VCId :=
+  mgr.nodes.fold (init := #[]) fun acc vcId vc => if filter vc.metadata then acc.push vcId else acc
+
+/-- Whether every VC in `ids` is done, in the sense of `isDone`. -/
+def VCManager.allDone (mgr : VCManager VCMetaT ResultT) (ids : Array VCId) : Bool :=
+  ids.all fun vcId => mgr._doneWith.contains vcId || mgr.dormantVCs.contains vcId
+
+/-- The VCs matching one fixed filter, remembered across the polls of a loop
+that waits on them. A module registers every action's VCs while a command
+checks only its own, so recomputing the match on each poll costs a pass over
+all of them; with a poller per command, that is quadratic in the module's
+size. -/
+structure VCFilterCache where
+  /-- The manager and its VC count the IDs were computed for. VCs are only
+  ever added, except by a reset, which installs a manager with a new ID. -/
+  key : Option (ManagerId × Nat) := none
+  ids : Array VCId := #[]
+
+/-- `matchingVCs`, recomputed only when VCs have been added or the manager has
+been reset since the last call with this cache. -/
+def VCManager.matchingVCsCached (mgr : VCManager VCMetaT ResultT) (filter : VCMetaT → Bool)
+    (cache : IO.Ref VCFilterCache) : BaseIO (Array VCId) := do
+  let key := (mgr._managerId, mgr.nodes.size)
+  let c ← cache.get
+  if c.key == some key then return c.ids
+  let ids := mgr.matchingVCs filter
+  cache.set { key := some key, ids }
+  return ids
 
 instance (priority := low) printDependencies [ToMessageData VCMetaT] : ToMessageData (VCManager VCMetaT ResultT) where
   toMessageData mgr :=

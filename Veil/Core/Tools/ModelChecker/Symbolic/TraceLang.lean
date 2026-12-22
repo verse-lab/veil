@@ -276,22 +276,23 @@ private def formatTraceStatus (isExpectedSat : Bool) (status : Option VCStatus) 
 
 private def traceLoadingMessage : String := "⏳ Verifying trace query..."
 
-private partial def runTraceRefreshStep (owner : VCManagerEnvironment) (getManager : BaseIO (VCManager VCMetadata SmtResult)) (managerId : ManagerId) (isExpectedSat : Bool) (_vcName : Name)
+private partial def runTraceRefreshStepWith (cache : IO.Ref VCFilterCache) (owner : VCManagerEnvironment) (getManager : BaseIO (VCManager VCMetadata SmtResult)) (managerId : ManagerId) (isExpectedSat : Bool) (_vcName : Name)
     (vcFilter : VCMetadata → Bool) (token : RefreshToken) : CoreM Unit := do
   -- CAREFUL: do not sleep while holding the lock
   IO.sleep 100
   let mgr ← getManager
   if (← owner.cancelTk.isSet) || mgr._managerId != managerId then
     throwError "verification interrupted: specification owner was canceled or reset"
+  let ids ← mgr.matchingVCsCached vcFilter cache
   let result? ←
-    if mgr.isDoneFiltered vcFilter then
-      pure ((← mgr.toResults vcFilter).vcs.find? (vcFilter ·.metadata))
+    if mgr.allDone ids then
+      pure ((← mgr.toResultsOf ids).vcs.find? (vcFilter ·.metadata))
     else
       pure none
   match result? with
   | none =>
     token.update (.text traceLoadingMessage)
-    runTraceRefreshStep owner getManager managerId isExpectedSat _vcName vcFilter token
+    runTraceRefreshStepWith cache owner getManager managerId isExpectedSat _vcName vcFilter token
   | some vcResult =>
     -- Show trace widget if we have JSON, otherwise show status message
     if let some (traceJson, rawHtml?) := extractTraceDataFromVC vcResult then
@@ -302,13 +303,20 @@ private partial def runTraceRefreshStep (owner : VCManagerEnvironment) (getManag
     else
       token.update (.text s!"{formatTraceStatus isExpectedSat vcResult.status}")
 
+/-- `runTraceRefreshStepWith` with a cache of its own. -/
+private def runTraceRefreshStep (owner : VCManagerEnvironment) (getManager : BaseIO (VCManager VCMetadata SmtResult)) (managerId : ManagerId) (isExpectedSat : Bool) (vcName : Name)
+    (vcFilter : VCMetadata → Bool) (token : RefreshToken) : CoreM Unit := do
+  runTraceRefreshStepWith (← IO.mkRef {}) owner getManager managerId isExpectedSat vcName vcFilter token
+
 /-- Display a streaming widget for trace verification that shows the TraceDisplayViewer when done. -/
 private def displayTraceStreamingResults (stx : Syntax) (managerId : ManagerId) (isExpectedSat : Bool)
     (vcName : Name) (vcFilter : VCMetadata → Bool) : CommandElabM Unit := do
+  unless ← liftCoreM Verifier.liveWidgetsVisible do return
   let owner ← Verifier.getVCManagerOwner
   let getManager ← Verifier.captureVCManager
+  let cache ← IO.mkRef ({} : VCFilterCache)
   let html ← Veil.keyedPerElaboration (← liftCoreM <| mkRefreshComponentM (.text traceLoadingMessage)
-    (runTraceRefreshStep owner getManager managerId isExpectedSat vcName vcFilter))
+    (runTraceRefreshStepWith cache owner getManager managerId isExpectedSat vcName vcFilter))
   liftCoreM <| Widget.savePanelWidgetInfo
     (hash HtmlDisplayPanel.javascript)
     (return json% { html: $(← Server.rpcEncode html) })

@@ -222,11 +222,8 @@ def mkTimingData [Monad m] [MonadError m] [MonadLiftT BaseIO m] (mgr : VCManager
   }
 
 /-- Find the primary VC ID for an alternative VC, if this VC is an alternative. -/
-def VCManager.findPrimaryVC (mgr : VCManager VCMetaT ResultT) (vcId : VCId) : Option VCId := Id.run do
-  for (primaryId, alts) in mgr.alternativeVCs.toArray do
-    if alts.contains vcId then
-      return some primaryId
-  return none
+def VCManager.findPrimaryVC (mgr : VCManager VCMetaT ResultT) (vcId : VCId) : Option VCId :=
+  mgr.primaryOf[vcId]?
 
 /-- Generate an interactive proof stub, or the successful discharger's theorem. -/
 def mkTheoremText (vc : VerificationCondition VCMetadata ResultT) : CoreM String := do
@@ -259,16 +256,15 @@ def mkVCResult [Monad m] [MonadError m] [MonadLiftT BaseIO m] [MonadLiftT CoreM 
     theoremText := theoremText
   }
 
-/-- Convert a `VCManager` to `VerificationResults`, filtering VCs by the given
-predicate. -/
-def VCManager.toResults [Monad m] [MonadError m] [MonadLiftT BaseIO m] [MonadLiftT CoreM m]
-    (mgr : VCManager VCMetadata ResultT) (filter : VCMetadata → Bool)
+/-- Convert a `VCManager` to `VerificationResults` for the VCs `ids` (see
+`VCManager.matchingVCs`). -/
+def VCManager.toResultsOf [Monad m] [MonadError m] [MonadLiftT BaseIO m] [MonadLiftT CoreM m]
+    (mgr : VCManager VCMetadata ResultT) (ids : Array VCId)
     (includeTheoremText : Bool := true)
     : m (VerificationResults VCMetadata ResultT) := do
-  let filteredNodes := mgr.nodes.toArray.filter fun (_, vc) => filter vc.metadata
-  let vcResults ← filteredNodes.mapM fun (vcId, _) => mkVCResult mgr vcId includeTheoremText
+  let vcResults ← ids.mapM fun vcId => mkVCResult mgr vcId includeTheoremText
 
-  let totalTime := filteredNodes.foldl (init := 0) fun acc (uid, _) =>
+  let totalTime := ids.foldl (init := 0) fun acc uid =>
     acc + ((mgr.vcTotalTime uid).getD 0)
 
   let totalSolved := vcResults.filter (fun r => r.status == some .proven) |>.size
@@ -281,12 +277,20 @@ def VCManager.toResults [Monad m] [MonadError m] [MonadLiftT BaseIO m] [MonadLif
 
   return {
     vcs := vcResults
-    totalVCs := filteredNodes.size
+    totalVCs := ids.size
     totalDischarged := totalDischarged
     totalSolved := totalSolved
     totalTime := totalTime
     serverTime := serverTime
   }
+
+/-- Convert a `VCManager` to `VerificationResults`, filtering VCs by the given
+predicate. -/
+def VCManager.toResults [Monad m] [MonadError m] [MonadLiftT BaseIO m] [MonadLiftT CoreM m]
+    (mgr : VCManager VCMetadata ResultT) (filter : VCMetadata → Bool)
+    (includeTheoremText : Bool := true)
+    : m (VerificationResults VCMetadata ResultT) :=
+  mgr.toResultsOf (mgr.matchingVCs filter) includeTheoremText
 
 /-- Convert a `VCManager` to `VerificationResults`, filtering to only include induction VCs.
     This is used by the `#check_invariants` widget which doesn't support trace VCs. -/

@@ -266,12 +266,13 @@ private partial def observerSnapshotTree (tree : Language.SnapshotTree) : Langua
 /-- Register newly started tasks matching this observer, using its own seen set.
 Reading manager state instead of consuming a channel lets overlapping observers
 see the same tasks, including work started before they began waiting. -/
-def logPendingDischargerTasks (mgr : VCManager VCMetadata SmtResult)
-    (filter : VCMetadata → Bool) (registered : HashSet DischargerIdentifier)
+def logPendingDischargerTasksOf (mgr : VCManager VCMetadata SmtResult)
+    (ids : Array VCId) (registered : HashSet DischargerIdentifier)
     : CommandElabM (HashSet DischargerIdentifier) := do
   let mut registered := registered
-  for (vcId, vc) in mgr.nodes do
-    if mgr.dormantVCs.contains vcId || !filter vc.metadata then continue
+  for vcId in ids do
+    let some vc := mgr.nodes[vcId]? | continue
+    if mgr.dormantVCs.contains vcId then continue
     for discharger in vc.effectiveDischargers do
       if registered.contains discharger.id then continue
       if let some task := discharger.task then
@@ -282,6 +283,12 @@ def logPendingDischargerTasks (mgr : VCManager VCMetadata SmtResult)
         registered := registered.insert discharger.id
   return registered
 
+/-- `logPendingDischargerTasksOf` for the VCs matching `filter`. -/
+def logPendingDischargerTasks (mgr : VCManager VCMetadata SmtResult)
+    (filter : VCMetadata → Bool) (registered : HashSet DischargerIdentifier)
+    : CommandElabM (HashSet DischargerIdentifier) :=
+  logPendingDischargerTasksOf mgr (mgr.matchingVCs filter) registered
+
 /-- Poll for discharger tasks from the manager and register them with `logSnapshotTask`.
     Waits until all VCs matching the filter are done, then returns the results.
     Fails if the captured manager generation has been replaced.
@@ -290,6 +297,7 @@ private def awaitFilteredWithLogging (managerId : ManagerId) (filter : VCMetadat
     : CommandElabM (VerificationResults VCMetadata SmtResult) := do
   let owner ← getVCManagerOwner
   let mut registered := HashSet.emptyWithCapacity
+  let cache ← IO.mkRef ({} : VCFilterCache)
   while true do
     liftCoreM Core.checkInterrupted
     if ← owner.cancelTk.isSet then
@@ -307,13 +315,21 @@ private def awaitFilteredWithLogging (managerId : ManagerId) (filter : VCMetadat
       if ← owner.cancelTk.isSet then
         throwError ownerCanceledMessage
       throwError "verification interrupted: VC manager generation {managerId} was replaced by {mgr._managerId}"
-    registered ← logPendingDischargerTasks mgr filter registered
-    if mgr.isDoneFiltered filter then
-      let results ← liftCoreM (mgr.toResults filter)
+    let ids ← mgr.matchingVCsCached filter cache
+    registered ← logPendingDischargerTasksOf mgr ids registered
+    if mgr.allDone ids then
+      let results ← liftCoreM (mgr.toResultsOf ids)
       liftCoreM Core.checkInterrupted
       return results
     IO.sleep 10
   panic! "unreachable"
+
+/-- Whether a live (refreshing) widget can be seen. The command-line driver
+(`lean`, `lake build`) sets `internal.cmdlineSnapshots`, which discards the
+info trees that widgets are attached to; there, a refresh loop would only take
+CPU from the dischargers. -/
+def liveWidgetsVisible : CoreM Bool :=
+  return !internal.cmdlineSnapshots.get (← getOptions)
 
 /-- Start VCs matching the filter and run the callback asynchronously when done.
 Uses `wrapAsyncAsSnapshot` so that errors from the callback are reported to the user.
