@@ -281,6 +281,7 @@ private def runFilteredInvariantCheck
     (filter : VCMetadata → Bool)
     : CommandElabM Unit := do
   let managerId ← Verifier.runFilteredAsyncWithManagerId filter (logVerificationResults stx)
+  unless ← liftCoreM Verifier.liveWidgetsVisible do return
   Verifier.displayStreamingResults stx (← captureInvariantResults managerId filter)
     mod.specFinalizedAtStx
 

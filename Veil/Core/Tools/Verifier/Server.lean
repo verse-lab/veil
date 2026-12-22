@@ -324,6 +324,13 @@ private def awaitFilteredWithLogging (managerId : ManagerId) (filter : VCMetadat
     IO.sleep 10
   panic! "unreachable"
 
+/-- Whether a live (refreshing) widget can be seen. The command-line driver
+(`lean`, `lake build`) sets `internal.cmdlineSnapshots`, which discards the
+info trees that widgets are attached to; there, a refresh loop would only take
+CPU from the dischargers. -/
+def liveWidgetsVisible : CoreM Bool :=
+  return !internal.cmdlineSnapshots.get (← getOptions)
+
 /-- Start VCs matching the filter and run the callback asynchronously when done.
 Uses `wrapAsyncAsSnapshot` so that errors from the callback are reported to the user.
 This task also polls for discharger tasks from the manager and registers them with

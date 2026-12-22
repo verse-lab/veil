@@ -311,6 +311,7 @@ private def runTraceRefreshStep (owner : VCManagerEnvironment) (getManager : Bas
 /-- Display a streaming widget for trace verification that shows the TraceDisplayViewer when done. -/
 private def displayTraceStreamingResults (stx : Syntax) (managerId : ManagerId) (isExpectedSat : Bool)
     (vcName : Name) (vcFilter : VCMetadata → Bool) : CommandElabM Unit := do
+  unless ← liftCoreM Verifier.liveWidgetsVisible do return
   let owner ← Verifier.getVCManagerOwner
   let getManager ← Verifier.captureVCManager
   let cache ← IO.mkRef ({} : VCFilterCache)
