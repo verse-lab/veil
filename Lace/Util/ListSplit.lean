@@ -1,6 +1,6 @@
 module
 
-meta import Veil.Util.Tactics
+meta import Lace.Util.Tactics
 
 @[expose] public section
 
