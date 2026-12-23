@@ -1,8 +1,8 @@
 module
 
-public import Veil.Util.TreeSetMisc
-public import Veil.Util.List
-meta import Veil.Util.Tactics
+public import Lace.Util.TreeSetMisc
+public import Lace.Util.List
+meta import Lace.Util.Tactics
 
 @[expose] public section
 

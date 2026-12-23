@@ -2,7 +2,7 @@ module
 
 public import VerifiedHAMT.Set
 public import VerifiedHAMT.SetWithoutValArray
-public import Veil.Util.ShardedSetUInt
+public import Lace.Util.ShardedSetUInt
 
 @[expose] public section
 

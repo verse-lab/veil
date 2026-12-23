@@ -1,9 +1,9 @@
 module
 
-public import Veil.Util.ShardedSetUInt
-public import Veil.Util.HAMTShard
+public import Lace.Util.ShardedSetUInt
+public import Lace.Util.HAMTShard
 public import VerifiedHAMT.Map
-meta import Veil.Util.Tactics
+meta import Lace.Util.Tactics
 
 @[expose] public section
 
