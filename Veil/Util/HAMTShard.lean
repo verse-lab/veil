@@ -2,24 +2,21 @@ module
 
 public import VerifiedHAMT.Set
 public import VerifiedHAMT.SetWithoutValArray
-public import Lace.Util.ShardedSetUInt
+public import Veil.Util.ShardedSetUInt
 
 @[expose] public section
 
 /-! # HAMT shards
 
-Verified HAMTs as the set type of the shards of a `ShardedSetUSize`, the alternatives to
-`TreeSetShard` for the parallel search's seen set (`#model_check` option `seenSet`):
-`HAMTShard` (`VerifiedHAMT.Set`) and `HAMTKeysShard` (`VerifiedHAMT.SetWithoutValArray`, which stores
-no values and so takes less memory).
--/
+`HAMTShard` and `HAMTKeysShard` are verified set shards. They share a hash adaptation with
+`HAMTMapShard`, the map backend available through `#model_check`'s `seenSet` option. -/
 
 open Std
 
 namespace HAMTShard
 
 /-- The hash with its two halves swapped, so that the choice of the shard and the HAMT inside it use
-different bits of the hash. A `ShardedSetUSize` picks the shard of a key by `hash k % numShards`,
+different bits of the hash. `ShardedUSize` picks the shard of a key by `hash k % numShards`,
 and a HAMT picks the slot at its root by the lowest 5 bits. With an even number of shards, all keys
 of a shard agree on the lowest bits (the lowest 3 for 8 shards), so with the plain hash they would
 collide in a few of the root's 32 slots (4 for 8 shards), and the tree would get deeper. Nothing
@@ -36,10 +33,9 @@ end HAMTShard
 
 /-- A verified HAMT (`VerifiedHAMT.Set`, which keeps its size) as the set type of shards.
 
-As the global seen set of the parallel search, it is shared with tasks, so an insertion cannot
-update its nodes in place but copies them. A HAMT copies only the nodes on the path to the key, and
-a lookup visits a few nodes where a `TreeSet` visits a few dozen, mostly cache misses. It takes more
-memory per key than a `TreeSet`: its nodes have 32 slots, and each key is in an entry of its own. -/
+Inserting into a shared HAMT copies only the nodes on the path to the key. A lookup visits a few
+nodes where a `TreeSet` visits a few dozen, mostly cache misses. A HAMT takes more memory per key:
+its nodes have 32 slots, and each key is in an entry of its own. -/
 abbrev HAMTShard (α : Type u) [BEq α] [Hashable α] : Type u :=
   @VerifiedHAMT.Set α _ (HAMTShard.hashable α)
 

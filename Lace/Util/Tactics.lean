@@ -4,8 +4,7 @@ module
 The introv elaborator is adapted from Mathlib.Tactic.Basic (Apache 2.0).
 Copyright (c) 2018 Gabriel Ebner.
 -/
-public meta import Lace.Util.Equiv
-public meta import Lace.Util.SetTactic
+public meta import Batteries
 public meta import Lace.Util.SplitIfs
 
 public meta section
