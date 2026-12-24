@@ -12,7 +12,7 @@ meta import Aesop
 
 @[expose] public section
 
-namespace Veil.List
+namespace Lace.List
 
 open _root_.List
 
@@ -41,4 +41,4 @@ theorem foldlIdxWithLengthReturned_eq_foldlIdx
   | nil => rfl
   | cons b l ih => simp only [foldlIdxWithLengthReturned] ; grind
 
-end Veil.List
+end Lace.List

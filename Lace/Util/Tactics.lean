@@ -8,7 +8,7 @@ public meta import Batteries
 public meta import Lace.Util.SplitIfs
 
 public meta section
-namespace Veil.Tactic
+namespace Lace.Tactic
 open Lean Elab Tactic Meta
 syntax (name := introv) "introv" (ppSpace colGt binderIdent)* : tactic
 @[tactic introv] partial def evalIntrov : Tactic := fun stx ↦ do
@@ -34,9 +34,9 @@ where
       pure [goal]
 
 
-end Veil.Tactic
+end Lace.Tactic
 
-namespace Veil.Tactic
+namespace Lace.Tactic
 open Lean Elab Tactic Meta
 elab "whnf" : tactic => liftMetaTactic fun g => do
   pure [← g.replaceTargetDefEq (← Meta.whnf (← g.getType))]
@@ -46,4 +46,4 @@ elab "whnf" " at " hs:ident+ : tactic => do
       let f ← getFVarId h
       let t ← Meta.whnf (← f.getType)
       liftMetaTactic fun g => return [← g.changeLocalDecl f t]
-end Veil.Tactic
+end Lace.Tactic

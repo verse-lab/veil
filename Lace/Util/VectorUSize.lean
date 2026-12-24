@@ -141,7 +141,7 @@ theorem nodup_flatMap_of_shards [Hashable β] {v : VectorUSize α n} (keys : α 
       (shardIdxOfUSize n k).toNat = i := by
     have hi_ns : i < n.toNat := by simpa [v.property] using hi
     exact congrArg USize.toNat (hsh (USize.ofNatLT i (Nat.lt_trans hi_ns n.toNat_lt_size)) hi_ns k hk)
-  rw [Veil.List.nodup_flatMap] ; constructor
+  rw [Lace.List.nodup_flatMap] ; constructor
   · intro l hl ; obtain ⟨i, h, rfl⟩ := mem_toList_iff.mp hl ; exact hnd i h
   · rw [List.pairwise_iff_getElem] ; intros i j hi hj hne
     intro k hx hy

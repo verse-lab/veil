@@ -17,7 +17,7 @@ Tactic to split if-then-else expressions.
 
 
 
-namespace Veil.Tactic
+namespace Lace.Tactic
 
 open Lean Elab.Tactic Parser.Tactic Lean.Meta
 
@@ -188,4 +188,4 @@ elab_rules : tactic
     for name in ← names.get do
       logWarningAt name m!"unused name: {name}"
 
-end Veil.Tactic
+end Lace.Tactic
