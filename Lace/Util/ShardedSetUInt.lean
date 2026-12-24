@@ -322,7 +322,7 @@ def insert [LawfulBEq α] (st : ShardedSetUSize α S numShards) (x : α) :
     · grind
     · exact .inl hk
 
-@[simp]
+@[scoped simp]
 theorem mem_insert [LawfulBEq α] {st : ShardedSetUSize α S numShards} {x y : α} :
     x ∈ st.insert y ↔ (y == x) = true ∨ x ∈ st := by
   unfold insert ShardedUSize.modifyShard
