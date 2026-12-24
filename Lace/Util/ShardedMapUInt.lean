@@ -193,7 +193,7 @@ def insert [LawfulBEq α] (st : ShardedMapUSize α β S numShards) (x : α) (v :
     ShardedMapUSize α β S numShards :=
   st.modifyShard x (MapShard.insert · x v) fun _ k hk => by grind [MapShard.mem_insert]
 
-@[simp]
+@[scoped simp]
 theorem mem_insert [LawfulBEq α] {st : ShardedMapUSize α β S numShards} {x y : α} {v : β} :
     x ∈ st.insert y v ↔ (y == x) = true ∨ x ∈ st := by
   unfold insert ShardedUSize.modifyShard
