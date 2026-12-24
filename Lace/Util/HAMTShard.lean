@@ -1,8 +1,8 @@
 module
 
+public import Lace.Util.ShardedSetUInt
 public import VerifiedHAMT.Set
 public import VerifiedHAMT.SetWithoutValArray
-public import Veil.Util.ShardedSetUInt
 
 @[expose] public section
 
@@ -43,16 +43,9 @@ namespace HAMTShard
 
 variable {α : Type u} [BEq α] [Hashable α]
 
-/-- Membership test, kept out of line.
-
-Once inlined into the parallel search's loop, it reads the root
-out of the shard there, and the compiler then holds on to the shard to reuse its memory for a pair
-built later. That needs the shard owned, so the loop takes a reference to it from the seen set, and
-releases it again, on every lookup: atomic reference count updates, since the shard is shared by
-the tasks, and in vain, since a shared shard is never reused.
-
-Out of line, the loop only passes the
-shard, without taking a reference: the compiler infers that `contains` borrows its arguments. -/
+/-- Test membership out of line so a search loop can pass a borrowed shard. Inlining the lookup
+can make the compiler take a reference to the shared shard on every lookup so it can reuse the
+shard's memory for a later allocation. An out-of-line lookup avoids those reference count updates. -/
 @[noinline] def contains (s : HAMTShard α) (k : α) : Bool :=
   @VerifiedHAMT.Set.contains α _ (hashable α) s k
 

@@ -1,28 +1,20 @@
 module
 
-public import Lace.Util.ShardedSetUInt
 public import Lace.Util.HAMTShard
+public import Lace.Util.ShardedSetUInt
 public import VerifiedHAMT.Map
-meta import Lace.Util.Tactics
 
 @[expose] public section
 
 /-! # Sharded maps
 
-The map counterpart of `ShardedSetUInt`. A `ShardedMapUSize` is a `ShardedUSize` whose shards are
-maps, their type abstracted by `MapShard`: with `TreeMapShard` or `HAMTMapShard` shards, the
-parallel search's seen set, which also records how the search first reached each state it has
-seen; with `HashMap` shards (`ShardedHashMapUSize`), the map in which a merge of the parallel search
-collects a BFS layer before adding it to the seen set, shard by shard.
--/
+The parallel search keeps a sharded map from state fingerprints to log entries. `MapShard` specifies
+the operations and laws of the map used for each shard. -/
 
 open Std
 
-/-! ## Shards -/
-
 /-- The operations, and their specifications, that a `ShardedMapUSize` needs from the map type `S`
-of its shards, whose values have type `β`, beyond those of `KeyShard`. Only single insertions are
-required: `MapShard.insertMany` inserts the bindings of a whole `HashMap` by folding them. -/
+of its shards, whose values have type `β`, beyond those of `KeyShard`. -/
 class MapShard (α : Type u) (β : outParam (Type v)) (S : Type w) [BEq α] [Hashable α] [Membership α S]
     extends KeyShard α S where
   insert : S → α → β → S
@@ -75,6 +67,23 @@ theorem mem_insert {s : S} {x k : α} {v : β} : k ∈ insert s x v ↔ (x == k)
 
 end MapShard
 
+/-- `Std.HashMap` as the map type of shards. -/
+instance [BEq α] [Hashable α] [LawfulBEq α] [LawfulHashable α] : MapShard α β (HashMap α β) where
+  empty := HashMap.emptyWithCapacity 8
+  insert s k v := s.insert k v
+  get? s k := s[k]?
+  contains := HashMap.contains
+  size := HashMap.size
+  toList := HashMap.keys
+  not_mem_empty := HashMap.not_mem_emptyWithCapacity
+  contains_iff_mem := HashMap.mem_iff_contains.symm
+  mem_toList := HashMap.mem_keys
+  nodup_toList := HashMap.nodup_keys
+  length_toList := HashMap.length_keys
+  mem_iff_isSome_get? := HashMap.mem_iff_isSome_getElem?
+  get?_empty := HashMap.getElem?_emptyWithCapacity
+  get?_insert := HashMap.getElem?_insert
+
 /-- `Std.TreeMap` ordered by `compare`, as the map type of shards. The value type comes last, so
 that `TreeMapShard σₕ` is the map type as a function of the value type. -/
 abbrev TreeMapShard (α : Type u) [Ord α] (β : Type v) := TreeMap α β compare
@@ -97,8 +106,7 @@ instance [Ord α] [TransOrd α] [BEq α] [LawfulBEqOrd α] [LawfulBEq α] [Hasha
   get?_insert := by intros ; rw [TreeMap.getElem?_insert] ; simp only [LawfulBEqCmp.compare_eq_iff_beq]
 
 /-- A verified HAMT map (`VerifiedHAMT.Map`) as the map type of shards. It hashes with
-`HAMTShard.hashable`, for the reason given there. The value type comes last, as for
-`TreeMapShard`. -/
+`HAMTShard.hashable` so the shard and the HAMT use different bits of the hash. -/
 abbrev HAMTMapShard (α : Type u) [BEq α] [Hashable α] (β : Type v) : Type (max u v) :=
   @VerifiedHAMT.Map α β _ (HAMTShard.hashable α)
 
@@ -112,7 +120,7 @@ variable {α : Type u} {β : Type v} [BEq α] [Hashable α]
 
 variable [LawfulBEq α]
 
--- As for `HAMTShard`, the operations get the HAMT's `Hashable` instance explicitly.
+-- Pass the HAMT's `Hashable` instance explicitly to each operation.
 instance : MapShard α β (HAMTMapShard α β) where
   empty := @VerifiedHAMT.Map.empty α β _ (HAMTShard.hashable α)
   insert s k v := @VerifiedHAMT.Map.insert α β _ (HAMTShard.hashable α) _ s k v
@@ -136,37 +144,16 @@ instance : MapShard α β (HAMTMapShard α β) where
 
 end HAMTMapShard
 
-/-- `HashMap` as the map type of shards, for `ShardedHashMapUSize`. -/
-instance [BEq α] [Hashable α] [LawfulBEq α] [LawfulHashable α] : MapShard α β (HashMap α β) where
-  empty := HashMap.emptyWithCapacity 8
-  insert s k v := s.insert k v
-  get? s k := s[k]?
-  contains := HashMap.contains
-  size := HashMap.size
-  toList := HashMap.keys
-  not_mem_empty := HashMap.not_mem_emptyWithCapacity
-  contains_iff_mem := HashMap.mem_iff_contains.symm
-  mem_toList := HashMap.mem_keys
-  nodup_toList := HashMap.nodup_keys
-  length_toList := HashMap.length_keys
-  mem_iff_isSome_get? := HashMap.mem_iff_isSome_getElem?
-  get?_empty := HashMap.getElem?_emptyWithCapacity
-  get?_insert := HashMap.getElem?_insert
-
 /-! ## Sharded maps -/
 
 -- `β`, the type of the values, only documents the type: the `MapShard` instance determines it.
 set_option linter.unusedVariables false in
-/-- A map split into shards of type `S` by the hash of each key, with `USize`-based sharding: with
-`TreeMapShard` or `HAMTMapShard` shards, the parallel search's seen set, whose values are the log
-entries of the states it has seen. -/
+/-- A map split into shards of type `S` by the hash of each key, with `USize`-based sharding. -/
 abbrev ShardedMapUSize (α : Type u) (β : Type v) (S : Type w) [Hashable α] [Membership α S]
     (numShards : PosUSize) :=
   ShardedUSize α S numShards
 
-/-- A sharded map with `HashMap` shards. A merge of the parallel search collects the new states of a
-BFS layer in one, as fingerprint to log entry: it deduplicates the layer with it, then adds its
-bindings to the seen set shard by shard (`ShardedMapUSize.insertMany`). -/
+/-- A sharded map with `Std.HashMap` shards, usable as input to `ShardedMapUSize.insertMany`. -/
 abbrev ShardedHashMapUSize (α : Type u) [BEq α] [Hashable α] (β : Type v) (numShards : PosUSize) :=
   ShardedMapUSize α β (HashMap α β) numShards
 
