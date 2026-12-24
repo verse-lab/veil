@@ -12,9 +12,9 @@ Minchao Wu, Yury Kudryashov, Floris van Doorn
 
 @[expose] public section
 
-namespace Veil.Function
+namespace Lace.Function
 
 abbrev InjectiveOn (f : α → β) (p : α → Prop) :=
   ∀ ⦃x₁ : α⦄, p x₁ → ∀ ⦃x₂ : α⦄, p x₂ → f x₁ = f x₂ → x₁ = x₂
 
-end Veil.Function
+end Lace.Function
