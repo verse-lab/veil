@@ -16,12 +16,10 @@ deriving Repr, Inhabited
 
 namespace Trace
 
-@[scoped grind =]
 def lastState : Trace σ κ → σ
   | .init _ s | .step _ _ _ s => s
 
 /-- The trace is an execution of `sys`: at each recorded position, `sys` gives that state, with that label. -/
-@[scoped grind =]
 def isValid (t : Trace σ κ) (sys : System σ κ ν) : Prop :=
   match t with
   | .init idx s => sys.initStates[idx]? = some s
@@ -33,6 +31,8 @@ theorem isValid.reachable {sys : System σ κ ν} :
   | .step .., ⟨hpre, h⟩ => .step _ _ hpre.reachable (List.mem_of_getElem? h)
 
 end Trace
+
+attribute [scoped grind =] Trace.lastState Trace.isValid
 
 /-- The converse of `Trace.isValid.reachable`. -/
 theorem System.reachable.exists_trace {sys : System σ κ ν} {s : σ} :
