@@ -41,12 +41,6 @@ instance StateFingerprint.ofHashNat (σ : Type) [Hashable σ] : StateFingerprint
   hash_eq := LawfulHashable.hash_eq
   view s := (hash s &&& 0x7fffffffffffffff).toNat
 
-structure QueueItem (σₕ σ : Type) where
-  fingerprint : σₕ
-  state : σ
-  depth : Nat
-deriving BEq, DecidableEq, Repr
-
 /-- How the search first reached a state, recorded against the state's fingerprint. Trace
 recovery re-executes the system along these entries, so they hold positions in `sys.initStates`
 and in `Expansion.succs` rather than fingerprints of post-states: the position does not depend on
@@ -59,17 +53,6 @@ inductive LogEntry (σₕ κ : Type) where
   `label`. -/
   | step (parent : σₕ) (label : κ) (idx : Nat)
 deriving Repr, Inhabited
-
-/-- A queue item for the MapReduce checker, without the depth field.
-    In MapReduce BFS, all items in the frontier share the same depth,
-    tracked externally via `currentFrontierDepth`. The item carries the log entry of its state, so
-    that the merge of a BFS round keeps, for each fingerprint, the entry of the very state it
-    keeps in the frontier. -/
-structure MapReduceQueueItem (σₕ σ κ : Type) where
-  fingerprint : σₕ
-  state : σ
-  entry : LogEntry σₕ κ
-deriving Repr
 
 /-- What the search has found with one action label. -/
 structure ActionStat where
@@ -203,28 +186,9 @@ def processState (fpSt : σₕ) (ex : Expansion κ σ ν) (ctx : BaseSearchConte
   | v :: _ => ({ ctx with finished := some (.foundViolation fpSt v) }, none)
   | [] => (ctx, some ex.succs)
 
-/-- Merge the outcome and the found states of `ctx2` into `ctx1`, keeping the depth of `ctx1`. -/
-def merge (ctx1 ctx2 : BaseSearchContext σₕ ν) : BaseSearchContext σₕ ν :=
-  { finished := ctx1.finished.or ctx2.finished,
-    currentFrontierDepth := ctx1.currentFrontierDepth,
-    statesFound := ctx1.statesFound + ctx2.statesFound }
-
-theorem merge_foldl_description
-  (acc : BaseSearchContext σₕ ν) (ctxs : List (BaseSearchContext σₕ ν)) :
-  let res := ctxs.foldl (init := acc) merge
-  res.finished = acc.finished.or ((ctxs.find? (·.hasFinished)).bind (fun x => x.finished)) := by
-  dsimp only
-  induction ctxs generalizing acc with
-  | nil => simp [List.foldl]
-  | cons ctx ctxs ih =>
-    dsimp [List.foldl, List.find?, hasFinished]
-    rw [ih] ; clear ih
-    unfold merge ; dsimp
-    rcases acc.finished with _ | _
-    on_goal 2=> rfl
-    dsimp ; rcases h : ctx.finished with _ | _
-    on_goal 2=> grind
-    dsimp ; rfl
+theorem processState_snd (fpSt : σₕ) (ex : Expansion κ σ ν) (ctx : BaseSearchContext σₕ ν) :
+    ∀ succs, (ctx.processState fpSt ex).2 = some succs → succs = ex.succs := by
+  unfold processState ; grind
 
 end BaseSearchContext
 
