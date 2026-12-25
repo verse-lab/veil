@@ -41,8 +41,8 @@ private def validateTheoremWitness (declName : Name) (vcStatement : VCStatement)
         let some e ← observing? (elaborate (← `(@$id)))
           | elaborate id
         pure e
-    if let some name ← Witness.sorryDependency? witness then
-      throwError "interactive proof `{declName}` depends on `sorry` (see `#print axioms {name}`)"
+    if ← Witness.proofHasSorry witness then
+      throwError "interactive proof `{declName}` depends on `sorry`"
     pure (.ok witness)
   catch ex =>
     pure (.error ex)

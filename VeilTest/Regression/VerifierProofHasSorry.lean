@@ -28,7 +28,7 @@ The following set of actions must preserve the invariant and successfully termin
     doesNotThrow ... ✅
     zero ... ✅
 ---
-warning: Proof of `initializer_zero` depends on `sorry` through `helper`.
+warning: Proof of `initializer_zero` depends on `sorry`.
 -/
 #guard_msgs in
 #check_invariants

@@ -253,9 +253,7 @@ def logVerificationResults (stx : Syntax) (results : VerificationResults VCMetad
   let mut trustedCount := 0
   for vc in results.vcs do
     unless vc.proofHasSorry do continue
-    if let some name := vc.sorryDependency then
-      logWarningAt stx m!"Proof of `{vc.name}` depends on `sorry` through `{name}`."
-    else if vc.timing.dischargers.any fun d =>
+    if vc.timing.dischargers.any fun d =>
         some d.id == vc.timing.successfulDischargerId &&
           d.result matches some (.proven _ (some (.unsat _)) _) then
       trustedCount := trustedCount + 1

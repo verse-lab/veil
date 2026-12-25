@@ -244,8 +244,8 @@ const warnings = (...vcs) => visibleText(React.createElement(ProofWarningBanner,
 const trusted = { ...flagged, id: 2, timing: { ...flagged.timing, successfulDischargerId: 1 } };
 assert.equal(warnings({ ...flagged, proofHasSorry: false }), '');
 assert.equal(warnings(flagged), '⚠️Proof of zero depends on sorry.');
-const mixed = warnings({ ...flagged, sorryDependency: 'helper' }, trusted);
-assert.ok(mixed.includes('Proof of zero depends on sorry through helper.'));
+const mixed = warnings(flagged, trusted);
+assert.ok(mixed.includes('Proof of zero depends on sorry.'));
 assert.ok(mixed.includes('Trusting SMT solver for 1 goal.'));
 
 console.log('veilUtils rendering regression tests passed');

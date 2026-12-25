@@ -105,7 +105,6 @@ interface VerificationCondition {
   theoremText?: string | null;
   /** True when the selected witness depends on `sorryAx`, directly or transitively. */
   proofHasSorry?: boolean;
-  sorryDependency?: string | null;
 }
 
 interface VerificationResults {
@@ -627,9 +626,7 @@ const ProofWarningBanner: React.FC<{
   const [inserting, setInserting] = React.useState(false);
   const flagged = vcs.filter(vc => isInductionVC(vc) && !vc.isDormant && vc.proofHasSorry);
   if (flagged.length === 0) return null;
-  const unfinished = flagged.filter(vc =>
-    vc.sorryDependency || getSuccessfulDischarger(vc)?.result?.data?.kind !== 'unsat'
-  );
+  const unfinished = flagged.filter(vc => getSuccessfulDischarger(vc)?.result?.data?.kind !== 'unsat');
   const count = flagged.length - unfinished.length;
 
   const handleInsertTrustOption = async () => {
@@ -643,10 +640,7 @@ const ProofWarningBanner: React.FC<{
       {unfinished.map(vc => (
         <div key={vc.id} className="vr-trusted-smt-banner">
           <span className="vr-trusted-smt-banner-icon">⚠️</span>
-          <span>
-            Proof of <code>{vc.name}</code> depends on <code>sorry</code>
-            {vc.sorryDependency && <> through <code>{vc.sorryDependency}</code></>}.
-          </span>
+          <span>Proof of <code>{vc.name}</code> depends on <code>sorry</code>.</span>
         </div>
       ))}
       {count > 0 && (
