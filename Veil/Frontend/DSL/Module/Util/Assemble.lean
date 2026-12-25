@@ -168,26 +168,83 @@ private def Module.assembleLabelDef [Monad m] [MonadQuotation m] [MonadExceptOf 
   let mod ← mod.registerDerivedDefinition derivedDef
   return (labelDef, mod)
 
+/-- The two proofs contributed by one action. For an action with fields `xs`,
+the forward branch has type `∀ xs, P (.act xs) → rhs`. The reverse branch
+turns that action's disjunct into a witness for `∃ l, P l`. -/
+private partial def labelActionProofs (lhs disjunct : Expr)
+    (inject : Expr → Expr) : MetaM (Expr × Expr) := do
+  match_expr disjunct with
+  | Exists fieldTy fieldPred =>
+    let us := disjunct.getAppFn.constLevels!
+    withLocalDeclD fieldPred.bindingName! fieldTy fun field => do
+      let intro := mkApp3 (mkConst ``Exists.intro us) fieldTy fieldPred field
+      let (forward, reverse) ← labelActionProofs lhs (fieldPred.beta #[field])
+        (fun proof => inject (mkApp intro proof))
+      let forward ← mkLambdaFVars #[field] forward
+      let minor ← mkLambdaFVars #[field] reverse
+      let reverse ← withLocalDeclD `h disjunct fun h =>
+        mkLambdaFVars #[h] (mkApp5 (mkConst ``Exists.elim us) fieldTy fieldPred lhs h minor)
+      return (forward, reverse)
+  | _ =>
+    -- The innermost proposition is P applied to the constructor and all its fields.
+    let label := disjunct.appArg!
+    withLocalDeclD `h disjunct fun h => do
+      let forward ← mkLambdaFVars #[h] (inject h)
+      let intro := mkAppN (mkConst ``Exists.intro lhs.getAppFn.constLevels!) lhs.getAppArgs
+      let reverse ← mkLambdaFVars #[h] (mkApp2 intro label h)
+      return (forward, reverse)
+
+/-- Walk the right-associated disjunction once. Each injection reuses the types
+of the two disjuncts already elaborated in the theorem statement. -/
+private partial def labelDisjunctionProofs (lhs rhs : Expr) (inject : Expr → Expr) :
+    MetaM (List Expr × Expr) := do
+  match_expr rhs with
+  | False => return ([], mkApp (mkConst ``False.elim [.zero]) lhs)
+  | Or left right =>
+    let inl := mkApp2 (mkConst ``Or.inl) left right
+    let inr := mkApp2 (mkConst ``Or.inr) left right
+    let (branch, fromLeft) ← labelActionProofs lhs left (fun p => inject (mkApp inl p))
+    let (rest, fromRight) ← labelDisjunctionProofs lhs right (fun p => inject (mkApp inr p))
+    let reverse ← withLocalDeclD `h rhs fun h =>
+      mkLambdaFVars #[h] (mkApp6 (mkConst ``Or.elim) left right lhs h fromLeft fromRight)
+    return (branch :: rest, reverse)
+  | _ =>
+    let (branch, reverse) ← labelActionProofs lhs rhs inject
+    return ([branch], reverse)
+
+scoped elab "veil_label_cases_proof%" : term <= expectedType => do
+  let_expr Iff lhs rhs := expectedType | throwError "expected an equivalence in Label.cases"
+  let_expr Exists labelTy pred := lhs | throwError "expected a label witness in Label.cases"
+  let (branches, reverse) ← labelDisjunctionProofs lhs rhs id
+  let minor ← withLocalDeclD `l labelTy fun label => do
+    let motive ← mkLambdaFVars #[label] (← mkArrow (pred.beta #[label]) rhs)
+    let ind := labelTy.getAppFn
+    let recursor := Lean.mkConst (ind.constName! ++ `casesOn) (.zero :: ind.constLevels!)
+    let casesOn := mkApp2 (mkAppN recursor labelTy.getAppArgs) motive label
+    mkLambdaFVars #[label] (mkAppN casesOn branches.toArray)
+  let forward ← withLocalDeclD `hex lhs fun hex =>
+    mkLambdaFVars #[hex] (mkApp5 (mkConst ``Exists.elim lhs.getAppFn.constLevels!)
+      labelTy pred rhs hex minor)
+  return mkApp4 (mkConst ``Iff.intro) lhs rhs forward reverse
+
 private def Module.assembleLabelCasesLemma [Monad m] [MonadQuotation m] [MonadExceptOf Exception m] [AddErrorMessageContext m] (mod : Module) : m (Command × Module) := do
   mod.throwIfAlreadyDeclared labelCasesName
   let P := mkIdent `P
   let labelT ← mod.labelTypeStx
-  let exs ← mod.actions.mapM (fun a => do
-    let constructor := Lean.mkIdent $ labelTypeName ++ a.name
-    match a.params with
+  let actions := mod.actions
+  let disjuncts ← actions.mapM fun act => do
+    let constructor := Lean.mkIdent $ labelTypeName ++ act.name
+    match act.params with
     | #[] => `(term| $P ($constructor))
     | params =>
-      let br ← parametersToExplicitBinders params
-      `(term| (∃ $br, $P ($constructor $(← explicitBindersToTerms br)*))))
+      let binders ← parametersToExplicitBinders params
+      `(term| (∃ $binders, $P ($constructor $(← explicitBindersToTerms binders)*)))
   let label := mkIdent `label
+  let disjunction ← repeatedOr disjuncts
   let casesLemma ← `(command|set_option linter.unusedSectionVars false in
     theorem $labelCases ($P : $labelT -> Prop) :
       (∃ $label:ident : $labelT, $P $label) ↔
-      $(← repeatedOr exs) :=
-    by
-      constructor
-      { rintro ⟨$(mkIdent `l), $(mkIdent `r)⟩; rcases $(mkIdent `l):ident <;> (try solve | grind | aesop) }
-      { (try solve | grind | aesop) })
+      $disjunction := veil_label_cases_proof%)
   let derivedDef : DerivedDefinition := { name := labelCasesName, kind := .stateLike, params := #[], extraParams := #[], derivedFrom := {labelTypeName}, stx := casesLemma }
   let mod ← mod.registerDerivedDefinition derivedDef
   return (casesLemma, mod)
