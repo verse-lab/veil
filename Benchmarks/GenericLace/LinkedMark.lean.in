@@ -1,0 +1,26 @@
+import Mark
+import Mark@ISA@
+import Lace@ISA@
+
+namespace GenericLace.Mark@ISA@
+
+-- The assembly comes directly from the quotation in Mark@ISA@.lean.
+-- The fixed encodings and ELF extraction are trusted. Check the actual
+-- bytes and instantiate the Kraken layout at the extracted address.
+def linkedBytes : List UInt8 := @BYTES@
+
+theorem linked_mark :
+    linkedBytes = Bitmap.encoding@ISA@ ∧
+    @Bitmap.MarksKey LaceSpec.@ISA@ prog (placement @ADDRESS@) (by decide) := by
+  refine ⟨rfl, ?_⟩
+  exact @Bitmap.marksKey LaceSpec.@ISA@ prog (placement @ADDRESS@) (by decide)
+    (@correct (placement @ADDRESS@))
+
+open Lean in
+run_meta do
+  let used ← collectAxioms ``linked_mark
+  IO.println s!"linked_mark (@ISA@) uses {used}"
+  unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+    throwError "unexpected axiom in linked_mark"
+
+end GenericLace.Mark@ISA@

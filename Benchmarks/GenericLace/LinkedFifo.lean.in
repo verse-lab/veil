@@ -1,0 +1,56 @@
+import Encoding@ISA@
+import Legal@ISA@
+
+namespace GenericLace.Native.@ISA@
+
+set_option maxHeartbeats 4000000
+set_option maxRecDepth 8192
+
+-- Literal bytes and virtual addresses from the executable load segments.
+-- The two small ISA encoders and ELF reader are trusted.
+def safeBytes : List UInt8 := @SAFE_BYTES@
+def faultBytes : List UInt8 := @FAULT_BYTES@
+
+-- A witness rules out an impossible input predicate. All other legal
+-- placements of the same input are covered by the call specification.
+private theorem legalEntry (roots : List W) (small : roots.length < 2^40) (fuel : W) (ra : Int64) :
+    ∃ head base ptr R t, Inputs Example.keys roots fuel head base ptr R ra t := by
+  obtain ⟨t, ready⟩ :=
+    exists_call Example.valid.nodup Example.size Example.bounds roots small fuel ra
+  exact ⟨_, _, _, _, t, ready⟩
+
+theorem linked_safe :
+    letI := safeLayout @SAFE_PC@
+    encoding (prog exampleCode) = some safeBytes ∧
+    MatchesLace Example.model
+      (Returns (prog exampleCode) Example.keys (Example.roots.map Example.pack)) := by
+  letI := safeLayout @SAFE_PC@
+  exact ⟨by decide +kernel,
+    exampleCorrect.matchesLace Example.implements (legalEntry _ Example.small)⟩
+
+theorem linked_empty :
+    letI := safeLayout @SAFE_PC@
+    encoding (prog exampleCode) = some safeBytes ∧
+    MatchesLace Example.emptyModel (Returns (prog exampleCode) Example.keys []) := by
+  letI := safeLayout @SAFE_PC@
+  exact ⟨by decide +kernel, LaceCall.matchesLace emptyCorrect
+    Example.emptyImplements (legalEntry [] (by decide))⟩
+
+theorem linked_fault :
+    letI := faultLayout @FAULT_PC@
+    encoding (prog faultCode) = some faultBytes ∧
+    MatchesLace Example.faultModel
+      (Returns (prog faultCode) Example.keys (Example.roots.map Example.pack)) := by
+  letI := faultLayout @FAULT_PC@
+  exact ⟨by decide +kernel,
+    faultCorrect.matchesLace Example.faultImplements (legalEntry _ Example.small)⟩
+
+open Lean in
+run_meta do
+  for decl in [``linked_safe, ``linked_empty, ``linked_fault] do
+    let used ← collectAxioms decl
+    IO.println s!"{decl} uses {used}"
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "unexpected axiom in {decl}"
+
+end GenericLace.Native.@ISA@

@@ -8,6 +8,18 @@ described in [DSL-Reference.md](DSL-Reference.md), and the model checking of
 temporal properties with `#temporal_check` in
 [TemporalChecker-Guide.md](TemporalChecker-Guide.md).
 
+Two native experiments run separately from `#model_check`. The
+[generic Lace experiment](../Benchmarks/GenericLace/README.md) proves a
+sequential FIFO checker with interchangeable model code under Kraken's
+x86-64 and ARM64 semantics. It accepts Veil's ordered list of initial
+states, including duplicates or an empty list. For every 64-bit fuel
+budget, the [linked theorems](../Benchmarks/GenericLace/LinkedFifo.lean.in)
+relate the return register to [sequential Lace's result](../Benchmarks/GenericLace/Specification.lean)
+for the example models. The parallel C benchmark has separate proof coverage.
+The [Paxos experiment](../Benchmarks/Paxos/README.md) also specializes the
+search itself, compares every transition with Veil and checks a safety
+certificate in Lean.
+
 ## Running the Checker
 
 ```lean
@@ -73,6 +85,26 @@ Options follow the theory, e.g.
 
 The `#model_check` docstring describes `fingerprintType` and `seenSet` in
 detail.
+
+For two experimental visited maps, add both imports
+alongside `public import Veil` in a `module` file.
+
+```lean
+public import Veil.Util.CachedMapShard
+public meta import Veil.Util.CachedMapShard
+```
+
+Pass `(seenSet := HashMapShard)` to use `Std.HashMap` for the parallel
+search log. It can speed up lookups at the cost of copying buckets when
+merging a layer with a shared map.
+
+With `(seenSet := CachedMapShard)`, each shard keeps
+its HAMT log and adds 65,536 fingerprint slots after 1,024 entries. This costs
+about 512 KiB per active cache on a 64-bit machine, plus any copies during
+merges. A slot hit requires equality of the whole fingerprint. Misses use
+the HAMT. The cache preserves the fingerprint collision assumptions of
+`HAMTMapShard`. [The comparison script](../Benchmarks/CachedMapShard/run.py)
+measures the tradeoff on two models.
 
 ### Theory Assumptions
 

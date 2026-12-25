@@ -1,0 +1,51 @@
+module
+
+public import Driver
+public import Seeds
+
+/-!
+A finite key space describes the storage available to the checker. A model
+routine computes one output of an ordered row on demand. Zero ends a row,
+one reports a violation and every other output is a byte offset for a key.
+-/
+
+@[expose] public section
+
+namespace GenericLace.Native
+open Std.ExtHashMap
+
+structure Valid (keys : List W) (rows : Rows) : Prop where
+  nodup : keys.Nodup
+  size : keys.length < 2^60
+  codes : ∀ k ∈ keys, k ≠ 0 ∧ k ≠ 1
+  closed : ∀ k ∈ keys, ∀ xs, rows k = some xs → xs ⊆ keys ∧ xs.length < 2^64
+
+def answer (rows : Rows) (k i : W) : W :=
+  match rows k with
+  | none => 1
+  | some xs => xs[i.toNat]?.getD 0
+
+variable {S : Type} (d : Driver S) (keys : List W) (rows : Rows)
+
+/-- The only loop-specific model obligation. No constraint on instructions
+or generation method. The routine preserves live registers and memory.
+Only calls at keys in the supplied domain are required. -/
+def Provider : Prop :=
+  ∀ (k : W), k ∈ keys → ∀ (v : V) (i : W) (m : Mem 64) (s : S), d.ask v k i m s →
+    Eventually d.step (d.accept v k i (answer rows k i) m) s
+
+def Returned (base : W) (frame : Mem 64 → Prop) (result : W) (s : S) : Prop :=
+  ∃ (m : Mem 64) (head : W) (n : Nat) (seen q : List W),
+    d.exit result m s ∧ arena base head n keys seen q frame m
+
+/-- All fuel words, all ordered initial lists in the domain, all disjoint frames.
+The whole procedure, up to its final return instruction. -/
+def Runs : Prop :=
+  ∀ (roots : List W), roots ⊆ keys → roots.length < 2^64 →
+    ∀ (fuel head base ptr : W) (frame : Mem 64 → Prop) (m : Mem 64) (s : S),
+    d.entry fuel head base ptr (.ofNat 64 roots.length) m s →
+    InputsMem base head ptr keys roots frame m →
+    Eventually d.step (Returned d keys base (wordsAt ptr roots ⋆ frame)
+      (BitVec.ofNat 64 (search rows fuel.toNat (start roots)))) s
+
+end GenericLace.Native

@@ -1,0 +1,41 @@
+import CheckedVotes
+import DecodeConsistency@ISA@
+import Binary.Load@ISA@
+
+namespace PaxosVotes.@ISA@
+open LaceSpec
+
+set_option maxHeartbeats 4000000
+set_option maxRecDepth 8192
+
+-- The build script extracts the entire function from the executable PT_LOAD.
+def linkedBytes : List UInt8 := @BYTES@
+
+/-- The linked function returns exactly the computed mask for every input. -/
+theorem linked_result (x y : Word) :
+    returns LaceSpec.@ISA@ decode linkedBytes x y ↔ y = check x := by
+  have linked : decode linkedBytes = some prog := by rfl
+  refine @returns_iff_check LaceSpec.@ISA@ Binary.semantics decode linkedBytes prog
+    (placement @ADDRESS@) linked ?_ ?_ x y
+  · refine @outside_zero _ _ prog (placement @ADDRESS@) @ADDRESS@ (by decide) rfl ?_
+    decide +kernel
+  · intro y
+    refine ⟨layout, .head _, ?_⟩
+    intro wf R ra
+    exact @correct wf y R ra
+
+/-- For every vote bitmap representing a four-ballot Veil state, the
+    linked assembly returns zero exactly when Veil's Consistency holds. -/
+theorem linked_consistency (s : S) (x : Word) (h : Represents x s) :
+    returns LaceSpec.@ISA@ decode linkedBytes x 0 ↔ consistent s := by
+  rw [linked_result, eq_comm, check_iff h]
+
+open Lean in
+run_meta do
+  for decl in [``linked_result, ``linked_consistency, ``linkedBytes] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "unexpected axiom in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"
+#check linked_consistency
+end PaxosVotes.@ISA@
