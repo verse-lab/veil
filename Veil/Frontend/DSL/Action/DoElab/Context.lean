@@ -37,16 +37,37 @@ initialize contextExt : SimpleScopedEnvExtension (Option Context) (Option Contex
     addEntry := fun _ new => new
   }
 
+/-- The getter from the first opening, with its state replaced by bound variable 0. -/
+private structure FieldView where
+  declaredTy : Expr
+  body : Expr
+
+private structure FieldViewCache where
+  stateTy : Expr
+  representation : Expr
+  views : NameMap FieldView
+
+/-- Getter templates can capture action-local parameters. Scope them to the
+same elaboration as the action context, with Lean's environment rollback
+restoring the cache during speculative elaboration. -/
+private initialize fieldViewCacheExt :
+    SimpleScopedEnvExtension (Option FieldViewCache) (Option FieldViewCache) ←
+  registerSimpleScopedEnvExtension { initial := none, addEntry := fun _ new => new }
+
 private def actionBodyMarkerPrefix : Name := `__veil_action_body
 
 private def actionBodyMarker (proc : Name) : Name :=
   Name.append actionBodyMarkerPrefix proc
 
 private def withContextEntry (ctx : Context) (x : TermElabM α) : TermElabM α := do
+  let oldCache ← fieldViewCacheExt.get
   let old ← contextExt.get
+  fieldViewCacheExt.modify fun _ => none
   contextExt.modify fun _ => some ctx
   try x
-  finally contextExt.modify fun _ => old
+  finally
+    contextExt.modify fun _ => old
+    fieldViewCacheExt.modify fun _ => oldCache
 
 /-- Install a Veil action context while preserving environment changes made by
 the elaboration itself (notably assertion allocation). -/
@@ -173,14 +194,102 @@ def currentStateField (field : Name) : Ident :=
   mkIdent (currentStateBindingName ++ field)
 
 /-- Elaborate the logical value of mutable `field` in the current state, by
-applying its `FieldRepresentation.get` operation to the concrete value.
-Returns the field's declared type and the value. -/
-private def elabStateFieldView (field : StateComponent) : DoElabM (Expr × Expr) := do
-  let declaredTy ← Term.elabType (← field.typeStx)
+applying its `FieldRepresentation.get` operation to the concrete value. -/
+private def elabStateFieldView (field : StateComponent) (declaredTy : Expr) : TermElabM Expr := do
   let viewStx ←
     `(($fieldRepresentation _).$(mkIdent `get) $(currentStateField field.name))
-  let view ← Term.elabTermEnsuringType viewStx declaredTy
-  return (declaredTy, view)
+  Term.elabTermEnsuringType viewStx declaredTy
+
+register_option veil.action.debug.cacheFieldViews : Bool := {
+  defValue := true
+  descr := "Reuse elaborated field getters within an action. Disable to compare with ordinary getter elaboration."
+}
+
+initialize registerTraceClass `veil.action.cacheFieldViews
+
+private structure StateOpening where
+  state : Expr
+  stateTy : Expr
+  representation : Expr
+  parameters : FVarIdSet
+
+/-- A cache entry belongs to a live action. Postponed continuations may run
+after the action has returned. Qualified locals (e.g. `__veil_state.x`) and
+recursive auxiliaries can change how Lean resolves the projection. -/
+private def cacheableOpening? : DoElabM (Option StateOpening) := do
+  unless veil.action.debug.cacheFieldViews.get (← getOptions) do return none
+  unless (← currentVeilDoContext).isSome do return none
+  let ctx ← getLCtx
+  unless ctx.auxDeclToFullName.isEmpty do return none
+  if ctx.any fun decl => currentStateBindingName.isPrefixOf decl.userName.getPrefix then return none
+  let some state := ctx.findFromUserName? currentStateBindingName | return none
+  let some rep := ctx.findFromUserName? fieldRepresentationName | return none
+  let stateTy ← instantiateMVars state.type
+  let repTy ← instantiateMVars rep.type
+  if stateTy.hasMVar || repTy.hasMVar then return none
+  let parameters := Lean.collectFVars (Lean.collectFVars {} stateTy) repTy
+  return some { state := state.toExpr, stateTy, representation := rep.toExpr,
+                parameters := parameters.fvarSet.insert rep.fvarId }
+
+/-- Cache only the ordinary getter `(χ_rep label).get (State.field … state)`.
+Field notation can also resolve to a method, and the expected type can insert
+coercions or lambdas. In each of those cases elaborate afresh on every use. -/
+private def StateOpening.toFieldView? (opening : StateOpening) (field : Name)
+    (declaredTy value : Expr) : DoElabM (Option FieldView) := do
+  let value := (← instantiateMVars value).consumeMData
+  if declaredTy.hasMVar || value.hasMVar then return none
+  let_expr FieldRepresentation.get _ _ _ instanceArg projection := value | return none
+  let .app inst label := instanceArg | return none
+  unless inst == opening.representation && label.isConst do return none
+  let .const structName us := opening.stateTy.getAppFn | return none
+  let some proj := getProjFnForField? (← getEnv) structName field | return none
+  let expected := mkApp (mkAppN (mkConst proj us) opening.stateTy.getAppArgs) opening.state
+  unless projection == expected do return none
+  -- A later opening supplies a fresh state. All other locals must belong to
+  -- the state type or representation shared by both openings.
+  let body := value.abstract #[opening.state]
+  unless (Lean.collectFVars {} body).fvarIds.all opening.parameters.contains do return none
+  return some { declaredTy, body }
+
+private def StateOpening.cachedViews (opening : StateOpening) : DoElabM (NameMap FieldView) := do
+  let some cache ← fieldViewCacheExt.get | return {}
+  unless cache.stateTy.equal opening.stateTy && cache.representation == opening.representation do
+    return {}
+  return cache.views
+
+private def reuseFieldView? (views : NameMap FieldView) (field : Name)
+    (declaredTy state : Expr) : Option Expr := do
+  let view ← views.find? field
+  -- Strict equality includes binder annotations, which affect implicit lambda insertion.
+  guard (view.declaredTy.equal declaredTy)
+  return view.body.instantiate1 state
+
+private def elabStateFieldViews (shadowed : NameSet) (fields : Array StateComponent) :
+    DoElabM (Array (Name × Expr × Expr)) := do
+  let visible := fields.filter (!shadowed.contains ·.name)
+  let some opening ← cacheableOpening? | return ← visible.mapM fun field => do
+    let ty ← Term.elabType (← field.typeStx)
+    return (field.name, ty, ← elabStateFieldView field ty)
+
+  let mut cache ← opening.cachedViews
+  let mut added := false
+  let mut views := #[]
+  for field in visible do
+    let ty ← Term.elabType (← field.typeStx)
+    let declaredTy ← instantiateMVars ty
+    if let some getter := reuseFieldView? cache field.name declaredTy opening.state then
+      trace[veil.action.cacheFieldViews] "reused {field.name}"
+      views := views.push (field.name, ty, getter)
+    else
+      let getter ← elabStateFieldView field ty
+      views := views.push (field.name, ty, getter)
+      if let some view ← opening.toFieldView? field.name declaredTy getter then
+        cache := cache.insert field.name view
+        added := true
+  if added then
+    fieldViewCacheExt.modify fun _ => some {
+      stateTy := opening.stateTy, representation := opening.representation, views := cache }
+  return views
 
 /- Opening the state binds the state itself, from a fresh monadic `get`, and
 then the logical value of each mutable field under the plain field name,
@@ -226,9 +335,7 @@ abstract all views of this opening at once. The views only read
 is bound. -/
 private def bindStateFields (shadowed : NameSet) (fields : Array StateComponent)
     (k : DoElabM Expr) : DoElabM Expr := do
-  let views ← (fields.filter (!shadowed.contains ·.name)).mapM fun field => do
-    let (ty, value) ← elabStateFieldView field
-    return (field.name, ty, value)
+  let views ← elabStateFieldViews shadowed fields
   bindAll views 0 #[]
 where
   /-- Bind `views[i:]` as `let`s, then elaborate `k` and abstract all of
