@@ -23,9 +23,4 @@ inductive System.reachable (sys : System σ κ ν) : σ → Prop where
   | init : ∀ (s : σ), s ∈ sys.initStates → sys.reachable s
   | step : ∀ (s s' : σ) {l : κ}, sys.reachable s → (l, s') ∈ (sys.expand s).succs → sys.reachable s'
 
-structure SearchOptions where
-  /-- The initial states are at depth `0`. `none` means no bound. -/
-  maxDepth : Option Nat := none
-deriving Repr, Inhabited
-
 end Lace
