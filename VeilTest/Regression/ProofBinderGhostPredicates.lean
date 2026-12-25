@@ -22,6 +22,16 @@ relation marker : node → Bool
 
 ghost relation same_as (n m : node) := n = m
 
+-- Omitted theory and state arguments evaluate tactic syntax. Referring to
+-- imported constants keeps this lookup independent of the model's checked
+-- environment. The actions below exercise the defaults in their own context.
+open Lean Elab Command in
+run_cmd do
+  let sig := (← getConstInfo `ProofBinderGhostPredicates.same_as).type
+  for tacticName in [``Veil.exactTheoryAutoTactic, ``Veil.exactStateAutoTactic] do
+    unless (sig.find? fun e => e.isAppOfArity ``autoParam 2 && e.appArg!.isConstOf tacticName).isSome do
+      throwError "expected imported tactic syntax {tacticName} in {sig}"
+
 -- Controls: the same predicate without a proof, and the proof forms that
 -- bind their result directly rather than generating a pattern match.
 procedure plain_pick (n : node) {

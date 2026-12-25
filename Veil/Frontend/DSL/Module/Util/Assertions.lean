@@ -69,6 +69,14 @@ section AssertionElab
 syntax (name := veil_exact_theory) "veil_exact_theory" : tactic
 syntax (name := veil_exact_state) "veil_exact_state" : tactic
 
+/-- Keep the default tactic syntax in Veil's imported IR. A tactic default
+compiled in the model's file would wait for the checked environment, including
+unrelated pending declarations, when Lean evaluates it. -/
+def exactTheoryAutoTactic : Syntax := (Unhygienic.run `(tacticSeq| veil_exact_theory)).raw
+
+/-- State counterpart to `exactTheoryAutoTactic`. -/
+def exactStateAutoTactic : Syntax := (Unhygienic.run `(tacticSeq| veil_exact_state)).raw
+
 /-- Find the newest implementation-detail binding with `userName`. Generated
 bindings, such as theory field views and the state binding of each action
 statement, reuse their names at successive openings, so reverse lookup selects
@@ -236,7 +244,7 @@ def withTheory (t : Term) (motiveType : Option Term) : MetaM (Array (TSyntax `Le
     let tmp ← mod.withTheoryAndStateTermTemplate [(.theory, th, true)] motiveType (fun _ _ => pure t)
     `(term| (fun ($th : $environmentTheory) => $tmp))
   -- See NOTE(SUBTLE) to see why this is not actually ill-typed.
-  let binders := #[← `(bracketedBinder| ($th : $environmentTheory := by veil_exact_theory))]
+  let binders := #[← `(bracketedBinder| ($th : autoParam $environmentTheory $(mkIdent ``exactTheoryAutoTactic)))]
   return (binders, ← `(term|$fn $th))
 
 /-- This is used wherever we want to define a predicate over the
@@ -261,7 +269,9 @@ def withTheoryAndState (t : Term) (motiveType : Option Term) (fieldRepInstance :
   -- _concrete_ `Theory` and `State`. Basically, whenever these default arguments
   -- are evaluated (i.e. not provided explicitly), the assertion is forced to be
   -- evaluated with `ρ := Theory` and `σ := State`.
-  let binders := #[← `(bracketedBinder| ($th : $environmentTheory := by veil_exact_theory)), ← `(bracketedBinder| ($st : $environmentState := by veil_exact_state))]
+  let binders := #[
+    ← `(bracketedBinder| ($th : autoParam $environmentTheory $(mkIdent ``exactTheoryAutoTactic))),
+    ← `(bracketedBinder| ($st : autoParam $environmentState $(mkIdent ``exactStateAutoTactic)))]
   return (binders, ← `(term|$fn $th $st))
 
 /-- Variant of `withTheoryAndState` that uses specific types for theory and
