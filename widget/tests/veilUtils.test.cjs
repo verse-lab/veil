@@ -226,4 +226,26 @@ assert.equal((bigDiff.match(/<li>/g) || []).length, 13);
 assert.ok(bigDiff.includes('<code class="removed-element">3 ↦ {3, 4}</code>'));
 assert.ok(bigDiff.includes('<code class="changed-element">3 ↦ {3, 5}</code>'));
 
+// Only the selected proof can account for a trusted SMT result.
+const { ProofWarningBanner } = loadTsx('verificationResults.tsx', '\nexport { ProofWarningBanner };',
+  (name) => {
+    if (name === '@leanprover/infoview') return { EditorContext: React.createContext(null) };
+    if (name === './veilUtils') return utils;
+    if (name === './htmlDisplay') return { __esModule: true, default: () => null };
+    return require(name);
+  });
+const flagged = {
+  id: 1, name: 'zero', status: 'proven', metadata: { type: 'induction' }, proofHasSorry: true,
+  timing: { successfulDischargerId: 0, dischargers: [
+    { id: 0, result: { data: null } }, { id: 1, result: { data: { kind: 'unsat' } } }
+  ] }
+};
+const warnings = (...vcs) => visibleText(React.createElement(ProofWarningBanner, { vcs }));
+const trusted = { ...flagged, id: 2, timing: { ...flagged.timing, successfulDischargerId: 1 } };
+assert.equal(warnings({ ...flagged, proofHasSorry: false }), '');
+assert.equal(warnings(flagged), '⚠️Proof of zero depends on sorry.');
+const mixed = warnings({ ...flagged, sorryDependency: 'helper' }, trusted);
+assert.ok(mixed.includes('Proof of zero depends on sorry through helper.'));
+assert.ok(mixed.includes('Trusting SMT solver for 1 goal.'));
+
 console.log('veilUtils rendering regression tests passed');

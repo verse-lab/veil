@@ -105,8 +105,10 @@ structure VCResult (VCMetaT ResultT : Type) where
   alternativeFor : Option VCId := none
   /-- Whether this VC is currently dormant (waiting for its primary to fail). -/
   isDormant : Bool := false
-  /-- True iff this VC's selected successful proof witness contains `sorry`. -/
+  /-- True iff the selected successful witness depends on `sorryAx`, directly or transitively. -/
   proofHasSorry : Bool := false
+  /-- A referenced declaration that brings in `sorryAx` indirectly, if any. -/
+  sorryDependency : Option Name := none
   /-- The theorem statement text for inserting into the editor.
       Format: `theorem <name> <params> : <statement> := by sorry` -/
   theoremText : Option String := none
@@ -123,6 +125,7 @@ instance [ToJson VCMetaT] [ToJson ResultT] : ToJson (VCResult VCMetaT ResultT) w
       ("alternativeFor", match vcResult.alternativeFor with | some id => toJson id | none => Json.null),
       ("isDormant", toJson vcResult.isDormant),
       ("proofHasSorry", toJson vcResult.proofHasSorry),
+      ("sorryDependency", toJson vcResult.sorryDependency),
       ("theoremText", match vcResult.theoremText with | some t => toJson t | none => Json.null)
     ]
 
@@ -196,19 +199,25 @@ def VCManager.vcSuccessfulTime (mgr : VCManager VCMetaT ResultT) (vcId : VCId) :
     | some res => return some res.time
     | none => return none
 
-private def DischargerResult.proofHasSorry : DischargerResult ResultT → Bool
-  | .proven (some witness) _ _ => witness.hasSorry
-  | _ => false
+/-- Cache axiom checks only within one observation of a fixed Lean environment.
+Different proof checkpoints can give the same declaration name different bodies. -/
+abbrev ProofDependencyCache := IO.Ref (Std.HashMap Name Bool)
 
-private def TimingData.proofHasSorry (timing : TimingData ResultT) : Bool :=
-  match timing.successfulDischargerId with
-  | none => false
-  | some successfulId =>
-    timing.dischargers.any fun discharger =>
-      discharger.id == successfulId &&
-        match discharger.result with
-        | some result => result.proofHasSorry
-        | none => false
+/-- Find a constant through which the witness depends on `sorryAx`. A witness
+can be an application, so include inferred arguments as well as its head. -/
+def Witness.sorryDependency? (witness : Witness) (cache? : Option ProofDependencyCache := none) :
+    CoreM (Option Name) := do
+  let names := witness.getUsedConstants
+  if names.contains ``sorryAx then return some ``sorryAx
+  for name in names do
+    if let some cache := cache? then
+      if let some found := (← cache.get)[name]? then
+        if found then return some name
+        continue
+    let found := (← collectAxioms name).contains ``sorryAx
+    if let some cache := cache? then cache.modify (·.insert name found)
+    if found then return some name
+  return none
 
 /-- Build `TimingData` for a specific VC. -/
 def mkTimingData [Monad m] [MonadError m] [MonadLiftT BaseIO m] (mgr : VCManager VCMetaT ResultT) (vc : VerificationCondition VCMetaT ResultT) : m (TimingData ResultT) := do
@@ -240,9 +249,13 @@ def mkTheoremText (vc : VerificationCondition VCMetadata ResultT) : CoreM String
 the theorem statement is pretty-printed (needed for click-to-insert stubs);
 callers that render repeatedly while verification is running should pass
 `false`, since pretty-printing every VC is expensive. -/
-def mkVCResult [Monad m] [MonadError m] [MonadLiftT BaseIO m] [MonadLiftT CoreM m] (mgr : VCManager VCMetadata ResultT) (vcId : VCId) (includeTheoremText : Bool := true) : m (VCResult VCMetadata ResultT) := do
+def mkVCResult [Monad m] [MonadError m] [MonadLiftT BaseIO m] [MonadLiftT CoreM m] (mgr : VCManager VCMetadata ResultT) (vcId : VCId) (includeTheoremText : Bool := true)
+    (cache? : Option ProofDependencyCache := none) : m (VCResult VCMetadata ResultT) := do
   let .some vc := mgr.nodes[vcId]? | throwError s!"mkVCResult: VC {vcId} not found in manager"
   let timing ← mkTimingData mgr vc
+  let dependency ← match mgr.provenWitness? vcId with
+    | some (_, witness) => liftM (Witness.sorryDependency? witness cache?)
+    | none => pure none
   let theoremText ← if includeTheoremText then some <$> liftM (mkTheoremText vc) else pure none
   return {
     id := vcId
@@ -252,7 +265,8 @@ def mkVCResult [Monad m] [MonadError m] [MonadLiftT BaseIO m] [MonadLiftT CoreM 
     timing := timing
     alternativeFor := mgr.findPrimaryVC vcId
     isDormant := mgr.dormantVCs.contains vcId
-    proofHasSorry := timing.proofHasSorry
+    proofHasSorry := dependency.isSome
+    sorryDependency := dependency.filter (· != ``sorryAx)
     theoremText := theoremText
   }
 
@@ -260,9 +274,12 @@ def mkVCResult [Monad m] [MonadError m] [MonadLiftT BaseIO m] [MonadLiftT CoreM 
 `VCManager.matchingVCs`). -/
 def VCManager.toResultsOf [Monad m] [MonadError m] [MonadLiftT BaseIO m] [MonadLiftT CoreM m]
     (mgr : VCManager VCMetadata ResultT) (ids : Array VCId)
-    (includeTheoremText : Bool := true)
+    (includeTheoremText : Bool := true) (cache? : Option ProofDependencyCache := none)
     : m (VerificationResults VCMetadata ResultT) := do
-  let vcResults ← ids.mapM fun vcId => mkVCResult mgr vcId includeTheoremText
+  let cache ← match cache? with
+    | some cache => pure cache
+    | none => IO.mkRef {}
+  let vcResults ← ids.mapM fun vcId => mkVCResult mgr vcId includeTheoremText (some cache)
 
   let totalTime := ids.foldl (init := 0) fun acc uid =>
     acc + ((mgr.vcTotalTime uid).getD 0)

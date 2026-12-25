@@ -492,6 +492,12 @@ If the interactive proof depends on `sorry`, Veil reports an error for that
 condition. This includes `sorry` in helper declarations and in instances
 Lean supplies when applying the theorem.
 
+For a successful automatic proof, the result field `proofHasSorry` records
+whether the selected witness depends on Lean's `sorryAx`, directly or through
+other declarations. For example, if a custom solver uses an unfinished helper,
+Veil warns about that dependency. A completed proof of another condition in
+the same module is unaffected.
+
 For induction VCs, inserted stubs use a compact proof command:
 
 ```lean

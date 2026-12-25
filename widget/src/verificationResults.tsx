@@ -103,8 +103,9 @@ interface VerificationCondition {
   isDormant?: boolean;
   /** Theorem text for inserting into the editor (only for non-proven VCs) */
   theoremText?: string | null;
-  /** True when this VC's selected successful proof witness contains `sorry`. */
+  /** True when the selected witness depends on `sorryAx`, directly or transitively. */
   proofHasSorry?: boolean;
+  sorryDependency?: string | null;
 }
 
 interface VerificationResults {
@@ -609,21 +610,27 @@ const ManualProofBanner: React.FC<{
   );
 };
 
-/** Banner shown when one or more VCs were proven by trusting the SMT solver. */
-const TrustedSmtBanner: React.FC<{
+const getSuccessfulDischarger = (targetVC?: VerificationCondition): Discharger | null => {
+  if (!targetVC || targetVC.status !== 'proven') return null;
+  const successfulId = targetVC.timing.successfulDischargerId;
+  if (successfulId == null) return null;
+  return targetVC.timing.dischargers.find(d => d.id === successfulId) ?? null;
+};
+
+/** Report unfinished proof dependencies separately from trusted SMT answers. */
+const ProofWarningBanner: React.FC<{
   vcs: VerificationCondition[];
   documentUri: string;
   optionInsertPos?: InsertPosition | null;
 }> = ({ vcs, documentUri, optionInsertPos }) => {
   const insertTrustOption = useTrustOptionInserter(documentUri, optionInsertPos);
   const [inserting, setInserting] = React.useState(false);
-  const count = vcs.filter(vc =>
-    isInductionVC(vc) &&
-    !vc.isDormant &&
-    vc.proofHasSorry === true
-  ).length;
-
-  if (count === 0) return null;
+  const flagged = vcs.filter(vc => isInductionVC(vc) && !vc.isDormant && vc.proofHasSorry);
+  if (flagged.length === 0) return null;
+  const unfinished = flagged.filter(vc =>
+    vc.sorryDependency || getSuccessfulDischarger(vc)?.result?.data?.kind !== 'unsat'
+  );
+  const count = flagged.length - unfinished.length;
 
   const handleInsertTrustOption = async () => {
     setInserting(true);
@@ -632,24 +639,37 @@ const TrustedSmtBanner: React.FC<{
   };
 
   return (
-    <div
-      className="vr-trusted-smt-banner"
-      title="These goals were discharged with a trusted SMT result; no Lean proof was reconstructed. `set_option veil.smt.trust false` to enable proof reconstruction."
-    >
-      <span className="vr-trusted-smt-banner-icon">⚠️</span>
-      <span className="vr-trusted-smt-banner-text">
-        Trusting SMT solver for {count} goal{count === 1 ? '' : 's'}.{' '}
-        <button
-          className="vr-trusted-smt-option"
-          onClick={handleInsertTrustOption}
-          disabled={inserting || !optionInsertPos}
-          title="Insert this option above #gen_spec"
+    <>
+      {unfinished.map(vc => (
+        <div key={vc.id} className="vr-trusted-smt-banner">
+          <span className="vr-trusted-smt-banner-icon">⚠️</span>
+          <span>
+            Proof of <code>{vc.name}</code> depends on <code>sorry</code>
+            {vc.sorryDependency && <> through <code>{vc.sorryDependency}</code></>}.
+          </span>
+        </div>
+      ))}
+      {count > 0 && (
+        <div
+          className="vr-trusted-smt-banner"
+          title="These goals were discharged with a trusted SMT result; no Lean proof was reconstructed. `set_option veil.smt.trust false` to enable proof reconstruction."
         >
-          <code>{TRUST_RECONSTRUCTION_OPTION}</code>
-        </button>{' '}
-        to enable proof reconstruction.
-      </span>
-    </div>
+          <span className="vr-trusted-smt-banner-icon">⚠️</span>
+          <span className="vr-trusted-smt-banner-text">
+            Trusting SMT solver for {count} goal{count === 1 ? '' : 's'}.{' '}
+            <button
+              className="vr-trusted-smt-option"
+              onClick={handleInsertTrustOption}
+              disabled={inserting || !optionInsertPos}
+              title="Insert this option above #gen_spec"
+            >
+              <code>{TRUST_RECONSTRUCTION_OPTION}</code>
+            </button>{' '}
+            to enable proof reconstruction.
+          </span>
+        </div>
+      )}
+    </>
   );
 };
 
@@ -898,13 +918,6 @@ const PropertyRow: React.FC<PropertyRowProps> = ({ vc, alternativeVC, documentUr
   const hasTRCounterexample = trCounterexample !== null;
   const hasAnyCounterexample = hasWPCounterexample || hasTRCounterexample;
   const hasBothCounterexamples = hasWPCounterexample && hasTRCounterexample;
-
-  const getSuccessfulDischarger = (targetVC?: VerificationCondition): Discharger | null => {
-    if (!targetVC || targetVC.status !== 'proven') return null;
-    const successfulId = targetVC.timing.successfulDischargerId;
-    if (successfulId == null) return null;
-    return targetVC.timing.dischargers.find(d => d.id === successfulId) ?? null;
-  };
 
   const hasInteractiveDischarger = (targetVC?: VerificationCondition): boolean =>
     targetVC?.timing.dischargers.some(d => d.isInteractive === true) === true;
@@ -2283,7 +2296,7 @@ const VerificationResultsView: React.FC<VerificationResultsProps> = ({ results, 
               })}
             </div>
 
-            <TrustedSmtBanner
+            <ProofWarningBanner
               vcs={results.vcs}
               documentUri={documentUri}
               optionInsertPos={optionInsertPos}
