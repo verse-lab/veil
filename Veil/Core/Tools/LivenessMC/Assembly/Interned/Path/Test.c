@@ -1,6 +1,7 @@
 #include "Path.h"
 #include <assert.h>
 #include <stdio.h>
+#include <inttypes.h>
 
 static void check_pick(void) {
     Word src[2] = {0}, dst[2] = {0};
@@ -232,7 +233,83 @@ static void check_report(void) {
     }
 }
 
-int main(void) {
+static void check_builder(void) {
+    for (Word test = 0; test < 6; test++) {
+        Word v[3][3] = {{0,1,0},{0,1,1},{0,1,2}}, *out[16] = {0}, *anchor = v[2];
+        PathEdge order[] = {{v[1],0,0},{v[2],0,0},{v[0],0,0}}, edge;
+        PathSlot queue[8];
+        Word marked = (test == 1 || test == 3 || test == 5);
+        Builder job = {.domain=1, .queue=queue, .anchor=anchor, .roots=order, .numRoots=3,
+                       .control={anchor,marked,marked << 63,out,NULL,NULL,out}};
+        Word phase, calls = 0;
+        while ((phase = lasso_reconstruct(&job)) != CYCLE_READY) {
+            assert(++calls < 50 && job.phase == phase);
+            assert(phase == BFS_PROBE || phase == BFS_EXPAND);
+            Word i = job.source[2];
+            assert(i < 3 && job.source == v[i]);
+            edge = (PathEdge){test == 4 ? v[i] : v[(i+1)%3],
+                              i == 0, (Word)(i == 1 && test != 5) << 63};
+            job.row = &edge;
+            job.count = (test != 2 && test != 3);
+        }
+        if (test < 2)
+            assert(job.control.top == out+3 && out[0] == anchor && out[1] == v[0] && out[2] == v[1]);
+        if (test == 2 || test == 3) assert(job.control.top == out);
+        if (test == 4) assert(job.control.top == out+1 && out[0] == anchor);
+        if (test == 5) assert(job.control.top == out+1 && out[0] == anchor);
+    }
+}
+
+static Word draw(Word x) {
+    return (x*1103515245+12345)%2147483648ULL;
+}
+
+static Word bits(Word n) {
+    return n >= 64 ? UINT64_MAX : (1ULL << n)-1;
+}
+
+static void trial(void) {
+    Word seed, n, k, anchor;
+    while (scanf("%" SCNu64 " %" SCNu64 " %" SCNu64 " %" SCNu64, &seed,&n,&k,&anchor) == 4) {
+        assert(n && n <= 23 && k <= 128 && anchor < n);
+        Word v[23][3] = {0}, *out[130*24] = {0};
+        PathEdge order[23] = {0}, row[7];
+        PathSlot queue[46];
+        for (Word i = 0; i < n; i++) {
+            Word root;
+            assert(scanf("%" SCNu64, &root) == 1 && root < n);
+            order[i].target = v[root];
+            v[i][1] = 1;
+            v[i][2] = i;
+        }
+        Builder job = {.domain=1, .queue=queue, .anchor=v[anchor], .roots=order, .numRoots=n,
+                       .control={v[anchor],bits(k),bits(k > 64 ? k-64 : 0),out,NULL,NULL,out}};
+        Word event, calls = 0;
+        while ((event = lasso_reconstruct(&job)) != CYCLE_READY) {
+            assert(++calls < 20000 && (event == BFS_PROBE || event == BFS_EXPAND));
+            Word a = job.source[2], x = draw(seed*131+a);
+            job.row = row;
+            job.count = x/8%7;
+            for (Word i = 0; i < job.count; i++) {
+                x = draw(x);
+                Word b = x/256%n, y = draw(seed*47+a*211+b);
+                row[i] = (PathEdge){v[b],0,0};
+                for (Word m = 0; m < k; m++)
+                    if (draw(y+m*11)/256%5 == 1) {
+                        if (m < 64) row[i].low |= 1ULL << m;
+                        else row[i].high |= 1ULL << (m-64);
+                    }
+            }
+        }
+        for (Word **p = out; p < job.control.top; p++)
+            printf("%s%" PRIu64, p == out ? "" : " ", (*p)[2]);
+        putchar('\n');
+    }
+}
+
+int main(int argc, char **argv) {
+    if (argc == 2 && argv[1][0] == 't') { trial(); return 0; }
+    check_builder();
     check_report();
     check_validate();
     check_accept();

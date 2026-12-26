@@ -17,22 +17,23 @@ from check import image, library
 ROUTINES = [("Pick", "lasso_pick"), ("Enqueue", "lasso_enqueue"), ("Restore", "lasso_restore"),
             ("Bfs", "lasso_bfs"), ("Stitch", "lasso_stitch"), ("Probe", "lasso_probe"), ("Emit", "lasso_emit"),
             ("Shape", "lasso_shape"), ("Select", "lasso_select"), ("Accept", "lasso_accept"),
-            ("Validate", "lasso_validate"), ("Driver", "lasso_report")]
+            ("Validate", "lasso_validate"), ("Driver", "lasso_report"), ("Builder", "lasso_reconstruct")]
 COMMON = ["WitnessPick", "WitnessQueue", "WitnessAppend", "WitnessRestore", "WitnessCursor",
           "WitnessWindow", "WitnessSearch", "WitnessReuse", "WitnessStitch", "WitnessControl", "WitnessCapacity", "WitnessSteps", "WitnessProbe", "WitnessEmit",
           "WitnessResult", "WitnessFair", "WitnessValidate", "WitnessShape", "WitnessSummary", "WitnessWalker", "WitnessReport", "WitnessVerdict", "WitnessDriver", "WitnessRun", "WitnessPlan"]
-PROOFS = [*ROUTINES[:-1], ("Wrapper", "lasso_report_abi"), ("DriverShape", "lasso_report_shape"), ("Search", "lasso_bfsFindPath"), ("Compose", "lasso_bfs_with_handlers"),
+PROOFS = [*ROUTINES[:-2], ("Wrapper", "lasso_report_abi"), ("DriverShape", "lasso_report_shape"), ("Search", "lasso_bfsFindPath"), ("Compose", "lasso_bfs_with_handlers"),
           ("Route", "lasso_stitchCycleAt"), ("Report", "lasso_validationWalk"),
           ("DriverSend", "lasso_report_accept"), ("DriverStart", "lasso_report_start"), ("DriverRoute", "lasso_report_route"),
           ("DriverInvoke", "lasso_report_invoke"), ("DriverComplete", "lasso_buildResult"),
-          ("DriverCompose", "lasso_buildResult_with_handler")]
+          ("DriverCompose", "lasso_buildResult_with_handler"), ("BuilderWrapper", "lasso_reconstruct_abi")]
 
 
 def build(arch, out, cross):
     asm, exe = out / "path.s", out / "test"
     body = "".join(image._actions((HERE.parent / "Select" if stem == "Select" else HERE)
-                                  / arch / (stem + ".s"), arch) for stem, _ in ROUTINES[:-1])
+                                  / arch / (stem + ".s"), arch) for stem, _ in ROUTINES[:-2])
     body += dfs.pass_asm.emit(arch, "Path/Driver.txt", "report")
+    body += dfs.pass_asm.emit(arch, "Path/Builder.txt", "reconstruct")
     decls = "".join(f".globl {f}\n.type {f},%function\n" for _, f in ROUTINES)
     sizes = "".join(f".size {f},.-{f}\n" for _, f in ROUTINES)
     asm.write_text(".text\n.balign 4\n" + decls + body + sizes +
@@ -51,20 +52,24 @@ def build(arch, out, cross):
 
 def render(arch, out, body):
     for stem, _ in PROOFS:
-        if stem == "Wrapper":
+        if stem in ("Wrapper", "BuilderWrapper"):
             # Instantiate the DFS prologue, dispatch and epilogue for the
             # same ABI header at offsets 0 and 32. The body is a separate proof.
+            prefix = "Builder" if stem == "BuilderWrapper" else ""
+            controller = "reconstruct" if prefix else "report"
+            ns = ".Path.Build" if prefix else ".Path"
+            sites = ("probe", "expand", "initial") if prefix else ("stem", "loop", "shape")
             for src, dst in [("Proof", "Wrapper"), ("State", "State")]:
                 text = (HERE.parent / "Boundary" / arch / (src + ".lean.in")).read_text()
-                text = text.replace("PassImage", "PathImage").replace("BoundaryProof", "PathWrapper")
+                text = text.replace("PassImage", "PathImage").replace("BoundaryProof", f"Path{prefix}Wrapper")
                 for keyword in ["namespace", "end"]:
                     header = f"{keyword} GenericLasso.Interned.{arch}"
-                    text = text.replace(header + "\n", header + ".Path\n")
-                for original, site in [("retain", "stem"), ("flush", "loop"), ("root", "shape"),
+                    text = text.replace(header + "\n", header + ns + "\n")
+                for original, site in [("retain", sites[0]), ("flush", sites[1]), ("root", sites[2]),
                                        ("return", "return"), ("empty", "empty"), ("full", "full")]:
-                    text = text.replace(f'"pass_{original}"', f'"report_{site}"')
-                text = text.replace("lasso_pass", "lasso_report").replace("linked_pass", "linked_report_abi")
-                (out / f"Path{dst}.lean").write_text(dfs.render(arch, text, body.splitlines()))
+                    text = text.replace(f'"pass_{original}"', f'"{controller}_{site}"')
+                text = text.replace("lasso_pass", f"lasso_{controller}").replace("linked_pass", f"linked_{controller}_abi")
+                (out / f"Path{prefix}{dst}.lean").write_text(dfs.render(arch, text, body.splitlines()))
             continue
         if stem == "Select":
             # Instantiate the DFS selector proof against the witness image.
@@ -80,20 +85,27 @@ def render(arch, out, body):
         (out / f"Path{stem}.lean").write_text(dfs.render(arch, text, body.splitlines()))
 
 
-def verify(arch, root, paths, cross, qemu):
+def verify(arch, root, paths, cross, qemu, trials):
     out = root / arch
     out.mkdir()
     exe, body = build(arch, out, cross)
-    subprocess.run([*([qemu] if cross else []), exe], check=True)
+    cmd = [*([qemu] if cross else []), exe]
+    subprocess.run(cmd, check=True)
+    data = "".join(params + "\n" for params, _ in trials)
+    actual = subprocess.check_output([*cmd, "trial"], input=data, text=True).splitlines()
+    for i, ((_, expected), output) in enumerate(zip(trials, actual, strict=True)):
+        if expected != output:
+            raise ValueError(f"{arch} cycle mismatch at seed {i}\nLean {expected}\nAssembly {output}")
+    print(f"{arch} matched stitchCycleAt on {len(actual)} searches", flush=True)
     render(arch, out, body)
     paths = os.pathsep.join([str(root), str(out), paths])
     library.compile_module(HERE.parent / "Encoding" / f"PassEncoding{arch}.lean", out, paths, quiet=True)
     library.compile_module(out / "PathImage.lean", out, paths, quiet=True)
     for stem, _ in PROOFS:
         library.compile_module(out / f"Path{stem}.lean", out, paths, quiet=True)
-        if stem == "Wrapper":
-            library.compile_module(out / "PathState.lean", out, paths, quiet=True)
-    names = ", ".join(f"``linked_{name.removeprefix('lasso_')}" for _, name in PROOFS)
+        if stem in ("Wrapper", "BuilderWrapper"):
+            library.compile_module(out / ("Path" + stem.replace("Wrapper", "State.lean")), out, paths, quiet=True)
+    names = ", ".join(f"``{'Build.' if stem == 'BuilderWrapper' else ''}linked_{name.removeprefix('lasso_')}" for stem, name in PROOFS)
     imports = "import WitnessVerdict\n" + "".join(f"import Path{stem}\n" for stem, _ in PROOFS)
     src = out / "AuditPath.lean"
     src.write_text(imports + f"""
@@ -112,7 +124,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arm-sysroot", type=Path)
     parser.add_argument("--qemu", default="qemu-aarch64")
+    parser.add_argument("--trials", type=int, default=1024)
     args = parser.parse_args()
+    if args.trials < 1:
+        parser.error("--trials must be positive")
     native = {"x86_64": "X64", "aarch64": "Arm64"}.get(platform.machine())
     if not native or platform.system() != "Linux":
         parser.error("requires x86-64 or AArch64 Linux")
@@ -130,8 +145,13 @@ def main():
     library.compile_module(HERE.parent / "Boundary/Boundary.lean", root, common, quiet=True)
     for module in COMMON:
         library.compile_module(HERE / f"{module}.lean", root, common)
+    data = subprocess.check_output(["lean", "--run", HERE / "Cycle.lean", str(args.trials)],
+        env={**os.environ, "LEAN_PATH": common}, text=True)
+    trials = [line.split("|") for line in data.splitlines()]
+    if len(trials) != args.trials:
+        raise ValueError("unexpected number of Lean witness trials")
     with ThreadPoolExecutor(max_workers=2) as pool:
-        jobs = [pool.submit(verify, a, root, paths[a], cross, args.qemu) for a, cross in targets.items()]
+        jobs = [pool.submit(verify, a, root, paths[a], cross, args.qemu, trials) for a, cross in targets.items()]
         for job in jobs:
             job.result()
 

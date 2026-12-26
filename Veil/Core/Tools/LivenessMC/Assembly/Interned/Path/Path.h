@@ -45,4 +45,16 @@ typedef struct {
 enum { REJECTED, STEM_EDGE, LOOP_EDGE, ACCEPTED = 4 };
 Word lasso_report(Report *report);
 
+typedef struct {
+    Word phase; const PathEdge *row; Word count; Word *source, mode, domain, stamp;
+    PathSlot *queue; Word *anchor; const PathEdge *roots; Word numRoots;
+    Stitch control; BfsCursor cursor; const PathEdge *selected;
+} Builder;
+/* Supply SCC roots in Lean hash-set iteration order. Start phase, mode
+   and the visit stamp at zero. A BFS_PROBE or BFS_EXPAND reply requests
+   the SCC-filtered row for source. The controller consumes that row in
+   the next invocation. At CYCLE_READY read [control.base, control.top). */
+enum { CYCLE_READY = 4 };
+Word lasso_reconstruct(Builder *job);
+
 #endif
