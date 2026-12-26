@@ -629,7 +629,7 @@ def parse_checker_output(stdout_path: pathlib.Path, stderr_path: pathlib.Path):
 
 
 def summarize_result(final) -> dict:
-    """Verdict fields of a checker result (`Veil.ModelChecker.ModelCheckingResult`)."""
+    """Verdict fields of a checker result (`Veil.ModelChecker.Concrete.CheckResult`)."""
     if not isinstance(final, dict):
         return {"result": None, "termination": None, "violation": None, "explored_states": None}
     reason = final.get("termination_reason")
