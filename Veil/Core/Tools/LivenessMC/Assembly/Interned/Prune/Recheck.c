@@ -81,14 +81,9 @@ static void trial(Word seed) {
                 if (next.component) {
                     assert(p.liveSize == 0 && p.top == p.base && p.next == live && p.edges == edges);
                     ++generation;
-                    p.root = next.component->roots;
-                    p.rootsEnd = next.component->end;
-                    p.committed = next.regions;
-                    for (Word **r = p.root; r < p.rootsEnd; ++r) {
-                        Vertex *vertex = (Vertex *)*r;
-                        vertex->generation = generation;
-                        vertex->status = 0;
-                    }
+                    lasso_restart(&p, next.component, next.regions, generation);
+                    assert(p.root == next.component->roots && p.rootsEnd == next.component->end);
+                    assert(p.committed == next.regions);
                     tail = &head;
                     continue;
                 }

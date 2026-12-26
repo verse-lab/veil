@@ -47,6 +47,13 @@ count and both output buffers represent the filtered successors, option
 bits and marks in their original order, including duplicates. The proof
 allows an empty option array. Untouched capacity remains available.
 
+[Restart.lean.in](Restart.lean.in) verifies that `lasso_restart` installs
+the saved root interval and committed regions, clears each candidate
+status, and writes the new generation tag. Given a fresh generation and
+the roots in `candidate.states.toList` order, the resulting tag test
+agrees with `candidate.states.contains` for every interned vertex.
+The [memory proof](PruneStart.lean) preserves every other tag.
+
 [Recheck.c](Recheck.c) also runs the queue and filter with the assembly
 DFS in one executable. [Recheck.lean](Recheck.lean) exercises the installed
 `streettRunM` and `pruneLoopM` on the same deterministic graph family.

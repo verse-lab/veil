@@ -15,12 +15,18 @@ import check as dfs
 from check import image, library
 
 
+def program(arch):
+    return "".join(image._actions(HERE / arch / name, arch)
+                   for name in ("Prune.s", "Keep.s", "Start.s"))
+
+
 def build(arch, out, cross):
     asm, exe = out / "prune.s", out / "test"
-    body = image._actions(HERE / arch / "Prune.s", arch) + image._actions(HERE / arch / "Keep.s", arch)
-    asm.write_text(".text\n.balign 4\n.globl lasso_offer,lasso_next,lasso_filter\n"
-                   ".type lasso_offer,%function\n.type lasso_next,%function\n.type lasso_filter,%function\n" + body +
-                   ".size lasso_filter,.-lasso_filter\n.size lasso_next,.-lasso_next\n.size lasso_offer,.-lasso_offer\n"
+    body = program(arch)
+    symbols = ["lasso_offer", "lasso_next", "lasso_filter", "lasso_restart"]
+    declarations = "".join(f".globl {name}\n.type {name},%function\n" for name in symbols)
+    lengths = "".join(f".size {name},.-{name}\n" for name in symbols)
+    asm.write_text(".text\n.balign 4\n" + declarations + body + lengths +
                    '.section .note.GNU-stack,"",%progbits\n')
     flags = ["-O2", "-Wall", "-Wextra", "-Werror", "-fuse-ld=lld", "-static"]
     if cross:
@@ -47,8 +53,8 @@ def build(arch, out, cross):
 
 
 def render(arch, out):
-    lines = (image._actions(HERE / arch / "Prune.s", arch) + image._actions(HERE / arch / "Keep.s", arch)).splitlines()
-    for module in ("Proof", "Linked", "Keep"):
+    lines = (program(arch)).splitlines()
+    for module in ("Proof", "Linked", "Keep", "Restart"):
         src = HERE / arch / f"{module}.lean.in"
         if not src.is_file():
             src = HERE / f"{module}.lean.in"
@@ -70,7 +76,7 @@ def verify(arch, root, paths, cross, qemu, expected):
     render(arch, out)
     paths = os.pathsep.join([str(root), str(out), paths])
     dfs.program(arch, root, paths)
-    for name in ("PruneImage", "PruneProof", "PruneKeep", "PruneLinked"):
+    for name in ("PruneImage", "PruneProof", "PruneKeep", "PruneRestart", "PruneLinked"):
         library.compile_module(out / f"{name}.lean", out, paths, quiet=name not in ("PruneLinked",))
 
 
@@ -95,7 +101,7 @@ def main():
     for module in ("Scan/Scan", "Scan/ScanFrame", "Select/Select", "Close", "Pass",
                    "Stack/Stack", "Scan/Region", "Flush/Flush", "Flush/Restore", "Scan/Retained"):
         library.compile_module(HERE.parent / f"{module}.lean", root, common, quiet=True)
-    for name in ("Options", "Queue", "Schedule", "Drain", "Keep", "KeepMemory"):
+    for name in ("Options", "Queue", "Schedule", "Drain", "Keep", "KeepMemory", "PruneStart"):
         library.compile_module(HERE / f"{name}.lean", root, common)
     expected = subprocess.check_output(["lean", "--run", HERE / "Recheck.lean", str(args.trials)],
         env={**os.environ, "LEAN_PATH": common}, text=True).splitlines()
