@@ -125,3 +125,12 @@ returned memory, after this write and stack restoration. The
 [dequeue proof](Dequeue/Candidate.lean.in) connects the other terminal
 pass status to the next restricted search. [Raw.lean](Dequeue/Raw.lean)
 checks how model rows, including missing option words, are represented.
+
+[Model.lean.in](Model.lean.in) gives the external row contract. It
+requires the caller to handle only status 1. The source slot and current
+restriction at byte 136 are part of the call. The reply supplies an
+unfiltered row, a new model state and the original checker memory.
+The controller’s filter and the re-entry proof connect this to exactly
+the DFS response in both the unrestricted and restricted passes.
+[PendingLink.lean.in](Pending/PendingLink.lean.in) verifies that status 2
+stays inside the search and resumes after capturing the slice.

@@ -92,7 +92,7 @@ theorem Execution.compose {answer : Answer σ μ} {owned : Loop.Region}
     subst answer
     rw [←pending] at caller ret
     exact .done _ ⟨fits,_,_,caller,x,path,tail,pass,l,rfl,rfl,ret,read,stem⟩
-  | need q known frame height n saved room ret _ ih =>
+  | need q known frame height n saved room _ ret _ ih =>
     refine eventually_trans _ _ _ _ (handlers.need q known frame height n saved room caller ret) ?_
     rintro z ⟨pc,ra',next,call⟩
     rw [pc]

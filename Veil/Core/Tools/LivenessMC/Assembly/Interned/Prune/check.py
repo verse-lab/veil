@@ -76,15 +76,16 @@ def build(arch, out, cross):
 # address in these modules is relative to the complete linked search image.
 CONTROLLER = (
     ("", ("Receive", "Resume", "Caller", "Shell", "Launch")),
-    ("Dequeue", ("Record", "Pop", "Generation", "Restart", "Finish", "Candidate")),
-    ("", ("Outcome",)),
+    ("Dequeue", ("Record", "Pop", "Generation", "Restart", "Finish", "Candidate", "Handoff")),
+    ("Pending", ("PendingSize", "PendingCapture", "PendingOffer", "PendingLink")),
+    ("", ("Outcome", "Model")),
 )
 
 
 def controller_modules():
     for folder, names in CONTROLLER:
         for name in names:
-            yield HERE / folder, name, (folder or "Prune") + name
+            yield HERE / folder, name, name if folder == "Pending" else (folder or "Prune") + name
 
 
 def render(arch, out):
@@ -128,7 +129,9 @@ def verify(arch, root, paths, cross, qemu, expected):
 def verify_controller(root, targets, paths, native):
     """Check the linked controller against the ABI and DFS proofs."""
     common = os.pathsep.join([str(root), paths[native]])
-    for module in ("Supply", "Dequeue/Partition", "Dequeue/Tags", "Dequeue/Raw"):
+    for module in ("Supply", "Dequeue/Partition", "Dequeue/Tags", "Dequeue/Raw",
+                   "Pending/PendingSpace", "Pending/PendingSlice", "Pending/PendingWrites",
+                   "Pending/Storage"):
         library.compile_module(HERE / f"{module}.lean", root, common, quiet=True)
 
     def verify_arch(arch):

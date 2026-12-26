@@ -65,7 +65,10 @@ theorem follow_need
     Execution c expand answer (c.rootArray base roots ⋆ R) external m a.pending t ra a.dead.size u := by
   let b := Recorded.materialize a fs
   let p := c.frame b.dstack.size
-  refine .need q hq p b.live.size bits.length _ h.extent ret ?_
+  refine .need q hq p b.live.size bits.length _ h.extent ?_ ret ?_
+  · simp only [Arena.preserved,Arena.waiting,Arena.policy,Select.inputAt,sep_assoc]
+    repeat rw [sep_comm_l _ (wordAt (c.pass+136) _)]
+    exact ⟨_,rfl⟩
   intro nextFrame t' ra' reply
   have ok := legal m q hq
   have call := linked_receive c h q ms (expand m q).1 ok old

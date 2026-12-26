@@ -22,7 +22,6 @@ variable {σ : Type u} {L : Type w} {μ : Type x}
   (c : Arena σ L)
   (expand : μ → σ → Expansion σ × μ)
 
-
 abbrev Answer (σ : Type u) (μ : Type x) [BEq σ] [Hashable σ] :=
   Option (σ × List σ) × StreettAuxF σ × μ
 
@@ -74,6 +73,7 @@ inductive Execution (answer : Answer σ μ) (owned : Loop.Region) :
   | need {external m ps t ra used u} (q : σ) (known : q ∈ c.d.keys)
       (frame : W) (height n : Nat) (saved : Loop.Region)
       (room : n + c.d.degree ≤ c.capacity)
+      (restriction : ∃ T, saved = wordAt (c.pass+136) (.ofNat 64 c.committed) ⋆ T)
       (ret : Returned t ra c.pass 1 frame
         (c.request q frame height n ⋆ (saved ⋆ external m ps)) u)
       (reply : ∀ (nextFrame : μ → Array (Candidate σ) → Loop.Region) t' ra', Called t' ra' c.pass 1 frame
