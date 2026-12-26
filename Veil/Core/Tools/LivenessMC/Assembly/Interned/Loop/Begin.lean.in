@@ -70,7 +70,7 @@ theorem linked_roots_next (base : W)
           [newFrame q a.live.size ∅ (expand m q).1] ∧
       Eventually (step1 code.toExecutable) (Returned t ra c.pass 1 fr
         (c.request q fr a.live.size bits.length ⋆ c.preserved a [] bits old
-          (c.unread p rest ⋆ extra) q ∅)) atRoot := by
+          (c.unread p rest ⋆ (extra ⋆ R)) q ∅)) atRoot := by
   intro fr atRoot
   obtain ⟨x,y,lease⟩ := claim_region c h inside
   let b := c.start a bits.length x y roots base
@@ -98,7 +98,7 @@ theorem linked_roots_next (base : W)
     rw [result,shape] at returned
     have subset : b.rest ⊆ roots := List.drop_subset _ _
     obtain ⟨known,fresh⟩ := b.selected_fresh v q selected
-    refine Or.inr ⟨q,b.rest,b.advanced,b.past ⋆ R,known,fresh,
+    refine Or.inr ⟨q,b.rest,b.advanced,b.past,known,fresh,
       List.Subset.trans subset allowed,?_,eq,returned⟩
     change b.rest.length < 2 ^ 61
     simp only [Start.rest,List.length_drop,show b.roots = roots from rfl]

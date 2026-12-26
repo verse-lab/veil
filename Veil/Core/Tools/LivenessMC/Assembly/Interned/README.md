@@ -1,8 +1,8 @@
 # The interned Lasso pass in assembly
 
 This directory contains an experimental port of the depth-first Streett pass in
-`Lasso.InternNat.streettRunM`. It runs on x86-64 and ARM64 Linux. The combined
-theorem for a whole pass is still open. Veil's default temporal checker and
+`Lasso.InternNat.streettRunM`. It runs on x86-64 and ARM64 Linux. [The whole-pass
+theorem](Loop/Verified.lean.in) covers both architectures. Veil's default temporal checker and
 `#temporal_check assembly {}` do not invoke this experiment.
 
 ## Run and inspect
@@ -72,6 +72,32 @@ directly.
 
 ## Reading the proofs
 
+Start at [linked_streettRunM](Loop/Verified.lean.in). Given a finite arena,
+a compiled property, an ordered root list and a model expansion function,
+Lean produces one answer. The theorem proves both the reference equality
+
+```lean
+streettRunM c.cs c.committed expand roots m = some answer
+```
+
+and [Execution](Loop/Session.lean.in) of the linked machine code with that
+answer. The proof starts with an empty DFS and live stack, zero status
+words and arbitrary unused buffer contents. At EXPAND the caller receives
+a fresh key, a size word and writable buffers. It supplies the ordered
+expansion of that key and may change its own model memory. At PENDING
+the caller receives the option mask and the live component before
+retirement. It may update its queue with the exact pending array that Lean
+would produce. Both callbacks resume via the public ABI. EMPTY and FOUND
+return the same exploration count as Lean. FOUND also returns the anchor,
+stem, selected options and ordered successor rows.
+
+The theorem quantifies over every valid callback reply. Verification of
+the code that produces those replies is a separate obligation. The
+[arena](Loop/PassArena.lean) reserves one spare frame and live slot beyond
+the number of distinct keys, with enough edge storage for the degree bound
+at every slot. Those capacities rule out FULL during the proved pass.
+The independent capacity lemmas below also cover smaller buffers.
+
 | Code path | Main lemmas and source |
 | --- | --- |
 | Multiple roots, including repeated or exhausted roots | [linked_begin](Boundary/Begin.lean.in) and [the unread suffix](Boundary/RootList.lean) |
@@ -88,12 +114,13 @@ directly.
 | Status lookups, ancestor ordering and validity of retained rows | [Recorded.component](RecordedInv.lean) |
 | Termination and expansion counts of the reference algorithm | [Pass.lean](Pass.lean) and [Counts.lean](Counts.lean) |
 
-The case proofs start from the memory and register predicates stated in
-each theorem. A whole-pass proof must put these predicates together, show
-that the invariant holds at every subsequent dispatch and relate successive
-ABI calls to the model's expansion function. The procedure wrapper
-`linked_pass` takes the body proof as an argument. The proofs of termination
-and counts in Lean apply to the reference computation.
+[The induction](Loop/Induction.lean.in) uses the number of undiscovered
+vertices and the work left in open frames. A fresh vertex decreases
+the first count. An edge to a known vertex or a pop decreases the second.
+[The invariant](Loop/PassInvariant.lean) records only the rows already
+observed. [Release](Loop/PassRelease.lean) recovers the unused stack
+and buffer suffixes on retirement, even if the next root immediately
+overwrites the freed storage.
 
 The component proof uses a well-formed compiled property, a closed graph,
 Lasso's `InvF` invariant and the packed edge labels. For a FOUND return,
@@ -103,12 +130,13 @@ lengths recovers the exact ordered targets. The proof uses the saved
 buffer base, so it works independently of the per-vertex edge pointers.
 The stem proof walks from the current frame to the root through the
 live-slot link at byte 48 of each frame. It identifies the same vertex
-sequence as Lean, in reverse order. The whole-pass proof must establish
-the link invariant for every open ancestor.
+sequence as Lean, in reverse order. [The closing-frame proof](Loop/PassClosing.lean)
+extracts every ancestor link from the memory invariant.
 
-A full port of `Lasso.InternNat.checkFair` also needs candidate scheduling and
-rechecks, final cycle reconstruction and validation, and the other fairness
-and fallback routes. A FOUND event by itself exposes the witness component.
+[Candidate scheduling and rechecks](Prune/README.md) sit outside this
+single-pass theorem. A FOUND event exposes the witness component. A full
+port of `Lasso.InternNat.checkFair` also needs final cycle reconstruction
+and validation, and the other fairness and fallback routes.
 
 [Oracle.lean](Oracle.lean) and [Test.c](Test.c) compare 1,024 on-demand
 searches by default. Pass `--trials 32768` for the larger suite. They compare

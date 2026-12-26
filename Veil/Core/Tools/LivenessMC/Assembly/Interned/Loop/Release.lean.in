@@ -1,0 +1,85 @@
+module
+
+public import PassInduction
+public import BoundaryResume
+import all Lasso.InternNat.Check
+import all Lasso.SCC.StreettPruneFastP
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@
+open GenericLace.Native Lasso Lasso.InternNat PassImage Boundary Loop
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {σ : Type u} {L : Type w} {μ : Type x}
+  [BEq σ] [Hashable σ] [Inhabited σ] [LawfulBEq σ] [LawfulHashable σ]
+  (c : Arena σ L)
+  (expand : μ → σ → Expansion σ × μ)
+  (external : μ → Array (Candidate σ) → Loop.Region)
+  (answer : Answer σ μ)
+
+variable {c expand external answer}
+  {a : StreettAuxF σ} {f : Frame σ Nat} {fs : Frames σ} {bits : List W}
+  {roots : List σ} {m : μ} {base old : W} {R : Loop.Region}
+  {t s : MachineData} {ra : Int64} {phase initial : W} {mask : Nat}
+
+omit [LawfulBEq σ] [LawfulHashable σ] in
+theorem after_release (h : Invariant c.d c.cs a (f::fs) bits) :
+    let x := c.closing a f fs bits mask
+    afterFlush x.frame x.l.dfs = loopPC fs ∧ x.pending.top = c.cursorFrame fs := by
+  intro x
+  have zero : c.frame 0 = c.dfs := by simp [Arena.frame,GenericLasso.Interned.Stack.endAt]
+  cases fs with
+  | nil =>
+    simp only [x,Arena.closing,afterFlush,Arena.l,List.length_nil,zero,ite_true,Component.pending,
+      Pending.top,Arena.cursorFrame,Nat.zero_sub]
+    exact ⟨rfl,trivial⟩
+  | cons g gs =>
+    have ne : c.frame (gs.length+1) ≠ c.dfs := by
+      rw [←zero]
+      exact Ne.symm (c.frame_ne (Nat.succ_pos _) (Nat.le_of_lt (Nat.lt_trans (Nat.lt_succ_self _) h.sizes.2.2)))
+    simp only [x,Arena.closing,afterFlush,Arena.l,List.length_cons,Component.pending,Pending.top,
+      ite_eq_right ne,Arena.cursorFrame,Nat.add_sub_cancel]
+    rw [c.frame_next, BitVec.add_sub_cancel]
+    exact ⟨rfl,rfl⟩
+
+theorem follow_release
+    (ih : Earlier c expand external answer a (f::fs))
+    (h : Invariant c.d c.cs a (f::fs) bits) (allowed : roots ⊆ c.d.keys) (short : roots.length < 2^61)
+    (done : f.val.idx = f.val.succ.size)
+    (v : (c.closing a f fs bits mask).Valid c.cs.numMarks)
+    (result : c.run expand roots m a (f::fs) = some answer)
+    (selected : W) (ps : Array (Candidate σ))
+    (pop : streettPopF c.cs c.committed a f.val = (History.retire a f ps,false))
+    (kept : Loop.Region) (links : c.ancestors (Recorded.materialize a (f::fs)) fs =
+      Witness.links c.l (c.frame fs.length - 80) fs ⋆ kept) (base : W) (R : Loop.Region)
+    {z : MachineState}
+    (post : let x := c.closing a f fs bits mask
+            z.pc = afterFlush x.frame x.l.dfs ∧
+              Active t ra c.pass phase initial x.pending.top
+                (x.pending.after (c.atSelection h mask selected kept
+                  (c.unread base roots ⋆ (R ⋆ external m ps)))) z.data) :
+    Execution c expand external answer m ps t ra z := by
+  rcases z with ⟨s,pc⟩
+  obtain ⟨pcEq,inside⟩ := post
+  dsimp only at pcEq inside
+  obtain ⟨back,frame⟩ := after_release (mask := mask) h
+  rw [back] at pcEq
+  subst pc
+  rw [frame] at inside
+  rw [c.drop_run expand roots m done ps pop] at result
+  have ready := use_region inside
+    (fun _ z => c.release h v selected ps kept _ links z)
+  have decrease : Pass.work fs < Pass.work (f::fs) := by
+    simp only [Pass.work]
+    omega
+  exact ih (History.retire a f ps) fs
+    (.inr ⟨History.retire_budget ps,decrease⟩)
+    _ roots m base selected R t ra phase initial s (h.pop ps) allowed short result ready
+
+end GenericLasso.Interned.@ARCH@
