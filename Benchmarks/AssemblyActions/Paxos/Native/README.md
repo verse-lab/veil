@@ -91,6 +91,55 @@ frame. It assumes a valid runtime and parent, a cursor no further than
 the end of the row and sufficient storage. It includes a collision-safe
 interner lookup for both duplicate and newly discovered states.
 
+## Lasso with Paxos assembly actions
+
+This standalone benchmark checks **□ TypeOK** on Linux x86-64 or ARM64.
+Both searches use the same [model callback](LassoModel.lean). The default
+runs the assembly search used by `#temporal_check assembly`, and
+`--lean-search` runs `Lasso.InternNat.checkFair`. The usual Veil command
+continues to use the compiled model.
+
+```sh
+lake build Veil Examples.TLA.Paxos
+src=Benchmarks/AssemblyActions/Paxos/Native
+bin=.lake/veil-assembly/paxos-lasso
+python3 -B "$src/lasso.py"
+LEAN_NUM_THREADS=1 "$bin/LassoMain" 3 3 2
+LEAN_NUM_THREADS=1 "$bin/LassoMain" --lean-search 3 3 2
+python3 -B "$src/lasso.py" --test
+"$bin/LassoTest" --full
+```
+
+Pass `--proof-dir DIR` to either invocation of `lasso.py` to compare
+the bytes of `paxos_expand`, `paxos_maps` and `paxos_insert` in the
+resulting ELF with the host architecture's linked image in the build
+directory printed by `check.py`.
+
+The three arguments are the acceptor count, value count and Veil's
+`maxBallot`. The first two must be positive. The domains use `Fin`,
+`MinQuorum` and `OrdList` as in [Reference.lean](Reference.lean).
+The adapter checks a 24-bit upper bound on the number of candidate
+rows for each expansion. With a ballot domain of size `b = maxBallot + 2`,
+`a` acceptors, `v` values, `q` minimal quorums and `m` messages in the
+current state, this bound is `b + b * v * 2^a * q + 2 * a * m`.
+
+The [adapter](Lasso.c) builds the reply masks from the current state
+at expansion time. It skips Phase 2a for ballot zero, ballots with a
+proposal and ballots without replies covering a quorum. For the other
+ballots the assembly checks all choices in the original order. Lasso
+interns the [packed snapshots](Payload.lean) directly. The state atom
+comes from `paxos_maps` on the source. This property uses no edge atoms.
+
+[Filter.lean](Filter.lean) proves that dropping those labels preserves
+the entire ordered transition list. For each architecture,
+`linked_filtered_transitions` in [ExpandLink.lean.in](ExpandLink.lean.in)
+connects `paxos_expand` on that input to the original Veil transition
+system. The C construction of the inputs, the Lean callback and their
+composition with the search are trusted. [LassoTest.lean](LassoTest.lean)
+compares every reachable state's TypeOK and ordered destinations with the
+original model, exercises a false TypeOK and checks the search counts
+and verdicts. The optional `--full` adds the 362,361-state run above.
+
 ## Full transition enumeration
 
 The same driver also checks `paxos_expand` in the `X64Expand` and `Arm64Expand`

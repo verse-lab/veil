@@ -94,7 +94,7 @@ def main():
     for name in ("PaxosPrepare", "PaxosResponder", "PaxosPropose", "PaxosPrepareSpec",
                  "PaxosResponderSpec", "PaxosProposeSpec", "PaxosScan"):
         library.compile_module(HERE.parent / f"{name}.lean", root, common_paths, quiet=True)
-    for name in ("Rows", "Responses", "Allowed", "PaxosRows", "Tally", "Quorum", "Batch", "Expand", "ExpandMemory", "ExpandStack",
+    for name in ("Rows", "Responses", "Allowed", "PaxosRows", "Tally", "Quorum", "Batch", "Expand", "Filter", "ExpandMemory", "ExpandStack",
                  "Maps", "MapsModel", "Insert", "InsertModel", "Consistent", "ConsistentModel"):
         library.compile_module(HERE / f"{name}.lean", root, common_paths, quiet=True)
     protocol.prepare(root,common_paths)
