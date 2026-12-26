@@ -153,11 +153,12 @@ The expansion callback receives a proof of sufficient space for one
 maximum-degree row. The pending callback receives the component's domain
 and the fact that its live slice has distinct keys.
 
-The pass and recheck theorems each take callback obligations. They do
-not yet prove the driver that combines [scheduling](Prune/README.md) with
-every pass. A FOUND event exposes the accepting component. A full port of
-`Lasso.InternNat.checkFair` also needs cycle reconstruction and validation,
-and the other fairness and fallback routes. The [timing harness](../../../../../../Benchmarks/GenericLasso/README.md)
+The [linked search theorem](Prune/Binary.lean.in) discharges scheduling
+and filtering inside `lasso_drive`. The caller supplies raw model rows.
+The [driver guide](Prune/README.md) gives the build command, required
+workspace, and precise relation to `pruneLoopM`. The endpoint of this
+theorem is the accepting component or exhaustion. See [witness reconstruction](Path/README.md)
+for the later steps of `Lasso.InternNat.checkFair`. The [timing harness](../../../../../../Benchmarks/GenericLasso/README.md)
 measures the current search through component discovery or exhaustion.
 
 [Oracle.lean](Oracle.lean) and [Test.c](Test.c) compare 1,024 on-demand

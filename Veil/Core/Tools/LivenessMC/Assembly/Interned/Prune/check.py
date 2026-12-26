@@ -78,7 +78,7 @@ CONTROLLER = (
     ("", ("Receive", "Resume", "Caller", "Shell", "Launch")),
     ("Dequeue", ("Record", "Pop", "Generation", "Restart", "Finish", "Candidate", "Handoff")),
     ("Pending", ("PendingSize", "PendingCapture", "PendingOffer", "PendingLink", "PendingStored")),
-    ("", ("Outcome", "Model", "Round")),
+    ("", ("Outcome", "Model", "Round", "Next", "Advance", "Recheck", "Initial", "Search", "Binary")),
 )
 
 
@@ -131,14 +131,15 @@ def verify_controller(root, targets, paths, native):
     common = os.pathsep.join([str(root), paths[native]])
     for module in ("Supply", "Dequeue/Partition", "Dequeue/Tags", "Dequeue/Raw",
                    "Pending/PendingSpace", "Pending/PendingSlice", "Pending/PendingWrites",
-                   "Pending/Storage", "Capacity"):
+                   "Pending/Storage", "Capacity", "Archive", "Pending/Budget",
+                   "Pending/PassBudget", "Pending/QueueBudget", "../Outer/OuterSearch"):
         library.compile_module(HERE / f"{module}.lean", root, common, quiet=True)
 
     def verify_arch(arch):
         out = root / arch
         path = os.pathsep.join([str(root), str(out), paths[arch]])
         for _, _, module in controller_modules():
-            library.compile_module(out / f"{module}.lean", out, path, quiet=True)
+            library.compile_module(out / f"{module}.lean", out, path, quiet=module != "PruneBinary")
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(verify_arch, targets))

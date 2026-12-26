@@ -1,0 +1,122 @@
+module
+
+public import PruneNext
+import all Lasso.InternNat.Check
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Driver
+open GenericLace.Native DriveImage GenericLasso.Interned.Loop GenericLasso.Interned.Boundary
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Lasso Lasso.InternNat
+open GenericLasso.Interned.Prune (Batch Storage queue cursor schedule chosen released)
+open GenericLasso.Interned.Recheck
+open GenericLasso.Interned.Stack (endAt statusAt)
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 16384
+attribute [local instance] DriveImage.layout
+
+variable {σ : Type u} {L : Type w} {μ : Type x} [BEq σ] [Hashable σ]
+
+def waiting (host : Host μ) (c : Arena σ L) (R : Region) (first : W)
+    (budget n : Nat) (qs : List (Candidate σ)) (m : μ) (z : MachineState) : Prop :=
+  ∃ (w : Waiting σ) (bs : List Batch) (t : MachineData) (ra : Int64),
+    host.caller t ra ∧ w.Ready c first budget n bs ∧ schedule w.pool.states bs = qs ∧
+    z.pc = code.toExecutable.addrOf (destination 0) ∧
+    running t ra c.pass (w.memory host c R n bs m) z.data
+
+namespace Waiting
+
+variable {host : Host μ} {c : Arena σ L} {R : Region} {w : Waiting σ}
+    {b : Batch} {bs : List Batch} {first : W} {budget n : Nat}
+    [LawfulBEq σ] [LawfulHashable σ] [Inhabited σ]
+
+omit [Inhabited σ] [LawfulBEq σ] [LawfulHashable σ] in
+theorem Ready.suffix (h : w.Ready c first budget n (b::bs)) :
+    w.pool.Valid c.d.keys (Prune.tail b bs ++ [b]) := by
+  have rest := h.valid.dequeue c.ptr
+  refine ⟨h.valid.bound,h.valid.small,h.valid.fit,h.valid.nonzero,h.valid.headers,
+    h.valid.slots,h.valid.short,?_,?_,?_⟩
+  all_goals
+    intro x hx
+    rcases List.mem_append.mp hx with hx | hx
+    · first | exact rest.earlier x hx | exact rest.subset x hx | exact rest.live x hx
+    · rw [List.mem_singleton] at hx
+      subst x
+      first
+      | exact h.valid.earlier _ List.mem_cons_self
+      | exact h.valid.subset _ List.mem_cons_self
+      | exact h.valid.live _ List.mem_cons_self
+
+private theorem join (I P T Q H M K G F E D B A : Region) :
+    I ⋆ ((P ⋆ emp) ⋆ ((T ⋆ (Q ⋆ H)) ⋆ (M ⋆ (K ⋆ (G ⋆ (F ⋆ (E ⋆ (D ⋆ (B ⋆ A))))))))) =
+    (G ⋆ (F ⋆ (T ⋆ Q))) ⋆ ((I ⋆ D) ⋆ ((B ⋆ ((A ⋆ P) ⋆ H)) ⋆ (K ⋆ (M ⋆ E)))) := by
+  rw [sep_emp]
+  ac_rfl
+
+omit [Inhabited σ] in
+theorem advance (h : w.Ready c first budget n (b::bs)) (limit : (w.roots b).length ≤ budget)
+    (room : (w.roots b).length ≤ c.d.limit)
+    (counter : n + (w.roots b).length < 2^64)
+    {a : StreettAuxF σ} (count : a.live.size+a.dead.size ≤ (w.roots b).length)
+    {m : μ} {z : MachineState}
+    (done : let d := c.candidate (w.current b) n room counter
+            let j := w.next c R first budget b bs
+            j.ended host d (d.rootArray (w.base b) (w.roots b) ⋆ emp) (none,a,m) z) :
+    waiting host c R first (budget - (w.roots b).length) (n+a.live.size+a.dead.size)
+      (a.pending.toList ++ schedule w.pool.states (Prune.tail b bs)) m z := by
+  let d := c.candidate (w.current b) n room counter
+  let j := w.next c R first budget b bs
+  obtain ⟨_,t,ra,caller,s,xs,used,root,last,old,progress,_,pc,inv⟩ := done
+  let status := Stack.status a.liveIndex a.dead
+  let w' : Waiting σ :=
+    {pool := s.dequeue c.ptr b bs, gen := w.gen+1, tag := j.tag,
+     member := (w.current b).states.contains, first := first, tailPtr := cursor (c.pass+168) xs,
+     root, last, old, prev := .ofNat 64 (w.current b).regions,
+     status := mergeStatus (w.roots b) status w.status}
+  have before : b.addr.toNat < w.pool.fresh.toNat := h.valid.earlier _ List.mem_cons_self
+  have saved : s.archived c.ptr b = w.area b ⋆ d.rootArray (w.base b) (w.roots b) := by
+    obtain ⟨base,states⟩ := progress.stable b.addr before
+    rw [Storage.archived,base,states]
+    rfl
+  have tags := h.generation limit
+  have prefixOrder : schedule s.states (Prune.tail b bs) =
+      schedule w.pool.states (Prune.tail b bs) :=
+    w.pool.schedule_eq (h.valid.dequeue c.ptr).earlier progress.stable
+  refine ⟨w', xs ++ Prune.tail b bs,t,ra,caller,?_,?_,pc,?_⟩
+  · have hsize := progress.headers
+    have ssize := progress.slots
+    have nbound := h.counter
+    have gbound := h.generations
+    have pos : 0 < (w.roots b).length := h.valid.member_bound
+    have l : j.reserve = budget - (w.roots b).length := rfl
+    refine ⟨progress.valid.restore_prefix c.ptr,?_,?_,by omega,?_,
+      h.tags.advance tags.1 (w.current b),?_⟩
+    · exact Nat.le_trans (Nat.le_add_right _ _) hsize
+    · exact Nat.le_trans (Nat.le_add_right _ _) ssize
+    · change (w.gen+1).toNat + _ < _
+      rw [tags.2]
+      omega
+    · exact ite_eq_right tags.1
+  · change schedule s.states (_ ++ _) = _
+    rw [←progress.order,←prefixOrder]
+    exact List.flatMap_append
+  · have merge := c.completed_candidate (w.current b) n room counter
+      (h.valid.subset b List.mem_cons_self) root last old (n+(a.live.size+a.dead.size)) status w.status
+    dsimp only at merge
+    have eq : d.exhausted a root last old ⋆ statusAt c.ptr w.status (outside c.d.keys (w.roots b)) =
+        c.completed root last old (.ofNat 64 (w.current b).regions)
+        (n+a.live.size+a.dead.size) w'.status := by
+      rw [Nat.add_assoc]
+      exact merge
+    change running t ra c.pass (header c.pass 0 c.dfs ⋆
+      (d.exhausted a root last old ⋆ ((d.rootArray (w.base b) (w.roots b) ⋆ emp) ⋆
+      j.body host d s xs m))) z.data at inv
+    simp only [Round.body,Round.work,Round.other,j,next] at inv
+    rw [join,eq,←saved,show d.pass = c.pass from rfl,show d.ptr = c.ptr from rfl,
+      s.restore_prefix] at inv
+    exact inv
+
+end Waiting
+end GenericLasso.Interned.@ARCH@.Driver

@@ -24,9 +24,29 @@ proofs check the prologue, phase dispatch, and epilogue at the linked addresses.
 [Launch.lean.in](Launch.lean.in) proves that a fresh call initializes the queue
 tail, an expansion reply delivers the filtered row, and both reach the linked
 DFS entry. The nested return restores the controller before status dispatch.
-The remaining
-controller paths and their composition still need a behavioral proof
-against `pruneLoopM`.
+[binary_search](Binary.lean.in) is the combined theorem. Given a valid
+arena, an ABI call and a verified model row provider, the linked
+program reaches a result satisfying [Outer.Search](../Outer/OuterSearch.lean).
+The three cases are a first-pass witness, exhaustion and a recheck
+witness. Their equations use `streettRunM` and `pruneLoopM` directly.
+[observed](Search.lean.in) describes the returned registers, counters
+and witness cells. Run both architectures with
+
+```sh
+python3 Veil/Core/Tools/LivenessMC/Assembly/Interned/Prune/check.py \
+  --with-pass --trials 4096 --arm-sysroot "$SYSROOT"
+```
+
+[Initial.Ready](Initial.lean.in) gives a sufficient workspace bound
+before any row requests. For N possible vertices, reserve N times the
+product of (1 + number of options) over fairness conjuncts, for each
+of the saved root and batch buffers. This is conservative. The proof
+[charges each captured component](Pending/PassBudget.lean) to vertices
+retired by that pass. Committing a conjunct removes its factor from
+the bound for descendants. [linked_rechecks](Recheck.lean.in) also
+accepts the smaller [Fits](Capacity.lean) bound. All sizes and counters
+must fit the indicated machine words. Running out of space is a
+resource error and cannot be treated as an empty search.
 
 The [assembly](X64/Prune.s) and [ARM64 version](Arm64/Prune.s) implement
 candidate scheduling for the interned Streett search. Start each pass with

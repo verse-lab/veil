@@ -1,0 +1,155 @@
+module
+
+public import PruneAdvance
+public import QueueBudget
+import all Lasso.InternNat.Check
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Driver
+open GenericLace.Native DriveImage GenericLasso.Interned.Loop GenericLasso.Interned.Boundary
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Lasso Lasso.InternNat
+open GenericLasso.Interned.Prune (Batch Storage queue cursor schedule chosen released)
+open GenericLasso.Interned.Recheck
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 16384
+attribute [local instance] DriveImage.layout
+
+variable {σ : Type u} {L : Type w} {μ : Type x} [BEq σ] [Hashable σ] [Inhabited σ]
+  (host : Host μ) (c : Arena σ L) (source : Prune.ExpansionFn σ L μ)
+
+/-- The row provider sees only the current vertex and committed bits.
+It never receives the candidate set or its iteration order. -/
+structure Rechecks : Prop where
+  ptr : ∀ q ∈ c.d.keys, c.ptr q ≠ 0
+  legal : ∀ (bits : Nat), bits < 2 ^ 64 → ∀ m q, q ∈ c.d.keys →
+    Legal c.d c.cs (source m (c.cs.atBits bits).restrict q).1
+  supply : ∀ (bits : Nat), bits < 2 ^ 64 →
+    Supplies host {c with committed := bits} (fun m q => source m (c.cs.atBits bits).restrict q)
+
+def emptyOutput (R : Region) (first : W) (n : Nat) (m : μ) (z : MachineState) :=
+  ∃ t ra trash, host.caller t ra ∧ returned t ra 0
+    (wordAt (c.pass+152) (.ofNat 64 n) ⋆
+      (wordAt (c.pass+256) first ⋆ ((host.store m ⋆ R) ⋆ trash))) z
+
+def candidateOutput (R : Region) (first : W) (n : Nat) (m : μ)
+    (anchor : σ) (wit : Array σ) (rows : Array (Array σ)) (opts : Array Nat)
+    (candidate : Candidate σ) (z : MachineState) :=
+  ∃ (a : StreettAuxF σ) (path : List σ) (t : MachineData) (ra : Int64) (g tailPtr : W)
+    (trash : Region), host.caller t ra ∧ g ≠ 0 ∧
+    a.witness = wit ∧ a.witnessSuccs = rows ∧ a.witnessOpts = opts ∧
+    witnessed c.pass c.ptr t ra g (.ofNat 64 n) first tailPtr candidate.regions a anchor path
+      (host.store m ⋆ (R ⋆ trash)) z
+
+def pruned (R : Region) (first : W) (result : Prune.Result σ μ) (z : MachineState) :=
+  match result with
+  | (none,n,m) => emptyOutput host c R first n m z
+  | (some (anchor,wit,rows,opts,b),n,m) =>
+      candidateOutput host c R first n m anchor wit rows opts b z
+
+def nextResult (R : Region) (first : W) (budget n : Nat)
+    (batch : Candidate σ) (qs : List (Candidate σ)) (answer : Answer σ μ) (z : MachineState) :=
+  let (found,a,m) := answer
+  let total := n+a.live.size+a.dead.size
+  match found with
+  | none => waiting host c R first (budget - batch.states.toList.length) total
+      (a.pending.toList ++ qs) m z
+  | some (anchor,_) =>
+    candidateOutput host c R first total m anchor a.witness a.witnessSuccs a.witnessOpts batch z
+
+variable {host c source} {R : Region} {first : W} {budget n : Nat}
+    {m : μ} {z : MachineState} {qs : List (Candidate σ)}
+    [LawfulBEq σ] [LawfulHashable σ]
+
+theorem recheck (provider : Rechecks host c source) {batch : Candidate σ}
+    (limit : batch.states.toList.length ≤ budget) {answer : Answer σ μ}
+    (check : candidateRunM c.cs source batch m = some answer)
+    (state : waiting host c R first budget n (batch::qs) m z) :
+    Eventually (step1 host.image) (nextResult host c R first budget n batch qs answer) z := by
+  obtain ⟨w,bs,t,ra,caller,h,order,pc,inv⟩ := state
+  cases bs with
+  | nil => cases order
+  | cons b bs =>
+    rw [Prune.next_eq] at order
+    obtain ⟨rfl,rfl⟩ := List.cons.inj order
+    have inside := h.valid.subset b List.mem_cons_self
+    have short : (w.current b).regions < 2 ^ 64 := BitVec.isLt _
+    have space : (w.roots b).length ≤ c.d.limit := by
+      have nd : (w.roots b).Nodup := (w.pool.states b.addr).distinct_toList.imp (fun h => by simpa using h)
+      exact Nat.le_trans (nd.length_le_of_subset inside) c.d.room
+    have counter : n + (w.roots b).length < 2 ^ 64 :=
+      Nat.lt_of_le_of_lt (Nat.add_le_add_left limit n) h.counter
+    let d := c.candidate (w.current b) n space counter
+    let j := w.next c R first budget b bs
+    have legal : ∀ m q, q ∈ (w.current b).states.toList →
+        Legal c.d c.cs (source m ((w.current b).region c.cs) q).1 :=
+      fun x q hq => provider.legal _ short x q (inside hq)
+    have supply : Supplies host d (fun m q => source m ((w.current b).region c.cs) q) :=
+      fun x q hq => provider.supply _ short x q (inside hq)
+    have gen := h.generation limit
+    let rows := Rows.candidate source (w.current b) n space counter legal
+      (h.tags.advance gen.1 (w.current b)) supply
+    have valid : ∀ m q, q ∈ d.d.keys →
+        Legal d.d d.cs (restricted c.cs source (w.current b) m q).1.val := by
+      intro x q hq
+      exact filteredLegal (cand := w.current b) (sub := d.d) (legal x q hq) rfl (Nat.le_refl _)
+    have self : (w.roots b).length ≤ budget := limit
+    have enough : j.reserve + d.d.keys.length ≤ budget := Nat.le_of_eq (Nat.sub_add_cancel self)
+    have result : streettRunM d.cs d.committed (restricted c.cs source (w.current b))
+        (w.roots b) m = some answer := (candidate_eq c.cs source (w.current b) m).symm.trans check
+    rcases z with ⟨u,loc⟩
+    dsimp only at pc inv
+    subst loc
+    refine eventually_trans _ _ _ _ (host.includesSearch _ _ (Waiting.restart h limit space counter inv)) ?_
+    intro z start
+    have finish := Round.complete (j := j) (c := d) rows valid inside provider.ptr short
+      (w.roots b) m (List.Subset.refl _) (c.short_candidate (w.current b) space) result
+      h.suffix (fun x hx => h.valid.earlier x (List.mem_cons_of_mem _ hx))
+      (Nat.le_trans enough h.headers) (Nat.le_trans enough h.slots)
+      (w.base b) w.old emp caller start
+    refine eventually_weaken _ _ _ _ ?_ finish
+    intro y ended
+    rcases answer with ⟨_|⟨anchor,path⟩,a,final⟩
+    · exact Waiting.advance h limit space counter (Prune.Budget.child check).1 ended
+    · obtain ⟨_,u,link,admit,tailPtr,trash,hit⟩ := ended
+      refine' ⟨a,path,u,link,w.gen+1,tailPtr,_,admit,gen.1,rfl,rfl,rfl,?_⟩
+      swap
+      rw [Nat.add_assoc]
+      simp only [j,Waiting.next,sep_assoc] at hit
+      exact hit
+
+omit [Inhabited σ] [LawfulBEq σ] [LawfulHashable σ] in
+theorem depleted (state : waiting host c R first budget n [] m z) :
+    Eventually (step1 host.image) (emptyOutput host c R first n m) z := by
+  obtain ⟨w,bs,t,ra,caller,h,order,pc,inv⟩ := state
+  cases bs with
+  | cons b bs => rw [Prune.next_eq] at order; contradiction
+  | nil =>
+    rcases z with ⟨u,loc⟩
+    dsimp only at pc inv
+    subst loc
+    rw [Waiting.memory,←sep_assoc (w.pool.heap _ _ _ _),sep_comm _ (host.store m ⋆ R)] at inv
+    have result := lift_depleted c n w.gen w.first w.tailPtr w.root w.last w.old w.prev w.status _ inv
+    rw [h.initial] at result
+    refine eventually_weaken _ _ _ _ ?_ (host.includesSearch _ _ result)
+    rintro y ⟨trash,done⟩
+    rw [sep_assoc (host.store m ⋆ R)] at done
+    exact ⟨t,ra,_,caller,done⟩
+
+/-- All candidate passes, including nested failures and empty
+queues, execute in the linked image. Every recheck is run on its
+own freshly tagged subset and its original ordered root list. -/
+theorem linked_rechecks (provider : Rechecks host c source) {r : Prune.Result σ μ}
+    (fits : Prune.Fits c.cs source budget n qs m r)
+    (state : waiting host c R first budget n qs m z) :
+    Eventually (step1 host.image) (pruned host c R first r) z := by
+  induction fits generalizing z with
+  | empty => exact depleted state
+  | hit limit check => exact recheck provider limit check state
+  | more limit check _ _ ih =>
+    refine eventually_trans _ _ _ _ (recheck provider limit check state) ?_
+    exact fun _ ready => ih ready
+
+end GenericLasso.Interned.@ARCH@.Driver
