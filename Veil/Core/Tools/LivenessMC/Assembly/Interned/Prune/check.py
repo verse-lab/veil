@@ -121,8 +121,15 @@ def verify(arch, root, paths, cross, qemu, expected):
     render(arch, out)
     paths = os.pathsep.join([str(root), str(out), paths])
     library.compile_module(HERE.parent / "Encoding" / f"PassEncoding{arch}.lean", out, paths, quiet=True)
-    for name in ("DriveImage", "PassImage", "PruneImage", "PruneEmbedded", "PruneWidth", "PruneProof",
-                 "PruneKeep", "PruneRestart", "PruneCapture", "PruneLinked"):
+    for name in ("DriveImage", "PassImage", "PruneImage"):
+        library.compile_module(out / f"{name}.lean", out, paths, quiet=True)
+    verify_proofs(arch, out, paths)
+
+
+def verify_proofs(arch, out, paths):
+    """Check the rendered routines against either the standalone or combined ELF."""
+    for name in ("PruneEmbedded", "PruneWidth", "PruneProof", "PruneKeep", "PruneRestart",
+                 "PruneCapture", "PruneLinked"):
         library.compile_module(out / f"{name}.lean", out, paths, quiet=name not in ("PruneLinked", "PruneWidth"))
 
 
@@ -132,7 +139,7 @@ def verify_controller(root, targets, paths, native):
     for module in ("Supply", "Dequeue/Partition", "Dequeue/Tags", "Dequeue/Raw",
                    "Pending/PendingSpace", "Pending/PendingSlice", "Pending/PendingWrites",
                    "Pending/Storage", "Capacity", "Archive", "Pending/Budget",
-                   "Pending/PassBudget", "Pending/QueueBudget", "../Outer/OuterSearch"):
+                   "Pending/PassBudget", "Pending/QueueBudget", "../Outer/OuterSearch", "../Outer/OuterMap"):
         library.compile_module(HERE / f"{module}.lean", root, common, quiet=True)
 
     def verify_arch(arch):
