@@ -78,3 +78,12 @@ the model's private workspace from the parent, saved FIFO words,
 interner and unknown caller frame. The proof uses the implementation
 of `lace_intern` in the same linked program. The exhaustion path still
 requires a separate proof.
+
+[Explore.lean](../Explore.lean) supplies `Blocks.runsOnline` for providers
+that create keys on first discovery. At each `Cursor` the parent's key is
+in the current discovery list. The private memory invariant can therefore
+describe a table with exactly those keys, without allocating or populating
+other states in advance. A new key extends that list once. A duplicate or
+end marker preserves it. A failure moves to the terminal invariant. The
+ordinary `Blocks.runsWithPrivate` theorem follows with a constant memory
+invariant.

@@ -186,59 +186,147 @@ private def atLoop (d : Driver S) (keys : List W) (head base : W)
   ∃ m n, d.loop (view fuel head base st) m s ∧ Stable keys st ∧ Tracks log st.seen ∧
     keys.length ≤ n + st.seen.length ∧ arena base head n keys log st.queue frame m
 
-variable {I : Mem 64 → Prop}
+/-- Exact rows completed before a model request. This is a specification
+of the machine's past calls, never an input to the assembly. -/
+inductive Visited (rows : Rows) (roots : List W) : Fifo → Prop where
+  | start : Visited rows roots (Native.start roots)
+  | step {seen k q xs} : Visited rows roots ⟨seen,k :: q⟩ → rows k = some xs →
+      Visited rows roots (xs.foldl Fifo.add ⟨seen,q⟩)
+
+/-- The unprocessed FIFO and the prefix of this row returned so far.
+The requested key has already been interned, even on the first call. -/
+structure Cursor (rows : Rows) (roots : List W) (st : Fifo) (k : W) (pre : List W) : Prop where
+  path : ∃ seen q, Visited rows roots ⟨seen,k :: q⟩ ∧ st = pre.foldl Fifo.add ⟨seen,q⟩
+  row : (rows k = none ∧ pre = []) ∨ ∃ rest, rows k = some (pre ++ rest)
+
+private theorem queue_known (f : Fifo → W → Fifo) (xs : List W)
+    (step : ∀ t w, t.queue ⊆ t.seen → (f t w).queue ⊆ (f t w).seen)
+    (known : st.queue ⊆ st.seen) : (xs.foldl f st).queue ⊆ (xs.foldl f st).seen := by
+  induction xs generalizing st with
+  | nil => exact known
+  | cons x xs ih => exact ih (step _ _ known)
+
+private theorem Visited.known (h : Visited rows roots st) : st.queue ⊆ st.seen := by
+  induction h with
+  | start =>
+    refine queue_known Fifo.seed roots ?_ (List.nil_subset _)
+    intro t w known
+    unfold Fifo.seed
+    split
+    · exact known
+    exact List.cons_subset_cons _ known
+  | step path next ih =>
+    refine queue_known Fifo.add _ ?_ (List.cons_subset.mp ih).2
+    intro t w known
+    unfold Fifo.add
+    split
+    · exact known
+    exact List.append_subset.mpr ⟨List.Subset.trans known (List.subset_cons_of_subset _ (List.Subset.refl _)),
+      by simp⟩
+
+theorem Cursor.parent {pre : List W} (h : Cursor rows roots st k pre) : k ∈ st.seen := by
+  obtain ⟨seen,q,path,rfl⟩ := h.path
+  clear h
+  have extend (t : Fifo) (hk : k ∈ t.seen) : k ∈ (pre.foldl Fifo.add t).seen := by
+    induction pre generalizing t with
+    | nil => exact hk
+    | cons x xs ih =>
+      apply ih
+      unfold Fifo.add
+      split
+      · exact hk
+      exact List.mem_cons_of_mem _ hk
+  exact extend _ (path.known (.head _))
+
+theorem Cursor.advance {pre : List W} (h : Cursor rows roots st k pre)
+    {x : W} {xs : List W} (next : rows k = some (pre ++ x :: xs)) :
+    Cursor rows roots (st.add x) k (pre ++ [x]) := by
+  obtain ⟨seen,q,initial,rfl⟩ := h.path
+  exact ⟨⟨seen,q,initial,by simp⟩,.inr ⟨xs,by simpa using next⟩⟩
+
+/-- After a violation no more requests are made. Otherwise the private
+storage tracks the list of discovered keys, newest first. -/
+def postSeen (st : Fifo) (a : W) : Option (List W) :=
+  if a = 1 then none else if a = 0 then some st.seen else some (st.add a).seen
+
+/-- History-sensitive contract for online interning. A call may extend
+the table only by the key returned to Lace. The base pointer is fixed,
+as it is also used to locate the model's private context. -/
+def Online (d : Driver S) (keys : List W) (rows : Rows) (roots : List W) (base : W)
+    (I : Option (List W) → Mem 64 → Prop) : Prop :=
+  ∀ st k pre, k ∈ keys → Cursor rows roots st k pre →
+    ∀ v, v.base = base → ∀ m s, d.ask v k (.ofNat 64 pre.length) m s →
+      ∀ F, (F ⋆ I (some st.seen)) m →
+      let a := answer rows k (.ofNat 64 pre.length)
+      Eventually d.step (fun u => ∃ m', d.accept v k (.ofNat 64 pre.length) a m' u ∧
+        (F ⋆ I (postSeen st a)) m') s
+
+def RunsOnline (d : Driver S) (keys : List W) (rows : Rows) (roots : List W) (base : W)
+    (I : Option (List W) → Mem 64 → Prop) : Prop :=
+  roots ⊆ keys → roots.length < 2^24 →
+    ∀ (fuel head ptr : W) (frame : Mem 64 → Prop) (m : Mem 64) (s : S),
+    d.entry fuel head base ptr (.ofNat 64 roots.length) m s →
+    InputsMem base head ptr keys roots (I (some (start roots).seen) ⋆ frame) m →
+    Eventually d.step (fun u => ∃ history,
+      Returned d keys base (wordsAt ptr roots ⋆ (I history ⋆ frame))
+        (logged rows fuel.toNat roots) u) s
+
+variable {I : Option (List W) → Mem 64 → Prop}
 
 /-- Give the provider only its private region. The caller, initial array,
 queue and discovery log together form the preserved frame. -/
-private theorem invoke (model : ProviderWithPrivate d keys rows I) (hk : k ∈ keys)
-    {v : V} {i : W} {n : Nat} {q : List W} (ask : d.ask v k i m s)
-    (mem : arena base head n keys log q (frame ⋆ I) m) :
-    Eventually d.step (fun u => ∃ m', d.accept v k i (answer rows k i) m' u ∧
-      arena base head n keys log q (frame ⋆ I) m') s := by
+private theorem invoke (model : Online d keys rows roots base I) (hk : k ∈ keys)
+    {pre : List W} (path : Cursor rows roots st k pre) {v : V} {n : Nat} {q : List W}
+    {a : W} (reply : answer rows k (.ofNat 64 pre.length) = a) (fixed : v.base = base)
+    (ask : d.ask v k (.ofNat 64 pre.length) m s)
+    (mem : arena base head n keys log q (frame ⋆ I (some st.seen)) m) :
+    Eventually d.step (fun u => ∃ m', d.accept v k (.ofNat 64 pre.length) a m' u ∧
+      arena base head n keys log q (frame ⋆ I (postSeen st a)) m') s := by
+  subst a
   simp only [arena.frame] at mem ⊢
-  exact model k hk v i m s ask _ mem
+  exact model st k pre hk path v fixed m s ask _ mem
 
 /-- Apply the model to successive cursor positions, using its list semantics
 only to prove the result of each actual call. A fresh key always fits, even
 if the remaining row is much larger than the queue capacity. -/
 private theorem drive_row (blocks : Blocks d) (valid : Valid keys rows)
-    (model : ProviderWithPrivate d keys rows I) (hk : k ∈ keys) {pre rest : List W}
-    (row : rows k = some (pre ++ rest))
+    (model : Online d keys rows roots base I) (hk : k ∈ keys) {pre rest : List W}
+    (row : rows k = some (pre ++ rest)) (path : Cursor rows roots st k pre)
     (ask : d.ask (view fuel head base st) k (.ofNat 64 pre.length) m s)
     (inv : Stable keys st) (tracks : Tracks log st.seen)
     {n : Nat} (space : keys.length ≤ n + st.seen.length)
-    (mem : arena base head n keys log st.queue (frame ⋆ I) m) :
+    (mem : arena base head n keys log st.queue (frame ⋆ I (some st.seen)) m) :
     Eventually d.step
-      (atLoop d keys head base (frame ⋆ I) fuel (rest.foldl Fifo.add st)
+      (atLoop d keys head base (frame ⋆ I (some (rest.foldl Fifo.add st).seen)) fuel (rest.foldl Fifo.add st)
         (rowLog k rest pre.length st log)) s := by
   induction rest generalizing st log pre m s n with
   | nil =>
-    refine eventually_trans _ _ _ _ (invoke model hk ask mem) ?_
+    refine eventually_trans _ _ _ _ (invoke model hk path (ask_next valid hk row) rfl ask mem) ?_
     rintro t ⟨m, h, mem⟩
-    rw [ask_next valid hk row] at h
     exact eventually_weaken _ _ _ _
       (fun _ loop => ⟨m, n, loop, inv, tracks, space, mem⟩) (blocks.finish h)
   | cons x xs ih =>
-    refine eventually_trans _ _ _ _ (invoke model hk ask mem) ?_
+    refine eventually_trans _ _ _ _ (invoke model hk path (ask_next valid hk row) rfl ask mem) ?_
     rintro t ⟨m, h, mem⟩
-    rw [ask_next valid hk row] at h
     have hx : x ∈ keys := (valid.closed k hk _ row).1 (List.mem_append_right pre (.head _))
     obtain ⟨ne0, ne1⟩ := valid.codes x hx
+    simp only [List.getElem?_cons_zero,Option.getD_some,postSeen,ite_eq_right ne1,ite_eq_right ne0] at mem
     have read := mem.read valid.nodup hx
     have next : rows k = some ((pre ++ [x]) ++ xs) := by simpa using row
     have cursor : BitVec.ofNat 64 (pre ++ [x]).length = BitVec.ofNat 64 pre.length + 1 := by
       rw [List.length_append, BitVec.ofNat_add]
       rfl
     rw [List.foldl_cons, rowLog, ← show (pre ++ [x]).length = pre.length + 1 by simp]
+    have advanced := path.advance row
     by_cases old : x ∈ st.seen
-    · simp only [Fifo.add, old, ite_true]
+    · simp only [Fifo.add, old, ite_true] at advanced mem ⊢
       refine eventually_trans _ _ _ _ (blocks.duplicate h ne0 ne1 read ((tracks x).mpr old)) ?_
       intro u ask'
-      exact ih next (cursor.symm ▸ ask') inv tracks space mem
+      exact ih next advanced (cursor.symm ▸ ask') inv tracks space mem
     · rw [tracks.unseen old] at read
       rw [ite_eq_right old]
       have pushed := inv.add hx
-      rw [Fifo.add, ite_eq_right old] at pushed ⊢
+      rw [Fifo.add, ite_eq_right old] at pushed advanced mem ⊢
       have len : st.seen.length + 1 ≤ keys.length :=
         pushed.nodup.length_le_of_subset pushed.seen
       have size := (valid.closed k hk _ row).2
@@ -254,18 +342,19 @@ private theorem drive_row (blocks : Blocks d) (valid : Valid keys rows)
       refine eventually_trans _ _ _ _ (blocks.fresh h ne0 ne1 read free) ?_
       intro u ask'
       rw [push_view _ _ _ x, ← cursor] at ask'
-      exact ih next ask' pushed (tracks.fresh nz) (by simp; omega) written
+      exact ih next advanced ask' pushed (tracks.fresh nz) (by simp; omega) written
 
 private theorem explore (blocks : Blocks d) (valid : Valid keys rows)
-    (model : ProviderWithPrivate d keys rows I) (small : fuel < 2^64)
-    (loop : atLoop d keys head base (frame ⋆ I) fuel st log s) :
+    (model : Online d keys rows roots base I) (small : fuel < 2^64)
+    (path : Visited rows roots st)
+    (loop : atLoop d keys head base (frame ⋆ I (some st.seen)) fuel st log s) :
     Eventually d.step
-      (Returned d keys base (frame ⋆ I) (runLog rows fuel st log)) s := by
+      (fun u => ∃ history, Returned d keys base (frame ⋆ I history) (runLog rows fuel st log) u) s := by
   induction fuel generalizing st log s head with
   | zero =>
     obtain ⟨m, _, loop, _, _, _, mem⟩ := loop
     rw [runLog]
-    exact eventually_weaken _ _ _ _ (fun _ exit => ⟨_, _, _, _, exit, mem⟩)
+    exact eventually_weaken _ _ _ _ (fun _ exit => ⟨some _, _, _, _, _, exit, mem⟩)
       (blocks.exhausted loop rfl)
   | succ n ih =>
     obtain ⟨m, slots, loop, inv, tracks, space, mem⟩ := loop
@@ -276,7 +365,7 @@ private theorem explore (blocks : Blocks d) (valid : Valid keys rows)
       exact Nat.succ_ne_zero _ h
     rcases st with ⟨seen, _ | ⟨key, q⟩⟩
     · rw [runLog]
-      refine eventually_weaken _ _ _ _ (fun _ exit => ⟨_, _, _, _, exit, mem⟩)
+      refine eventually_weaken _ _ _ _ (fun _ exit => ⟨some _, _, _, _, _, exit, mem⟩)
         (blocks.empty loop nonzero ?_)
       simp [view, tailAddr]
     · have hk := (List.cons_subset.mp inv.queue).1
@@ -288,16 +377,19 @@ private theorem explore (blocks : Blocks d) (valid : Valid keys rows)
       rw [runLog]
       cases he : rows key with
       | none =>
-        refine eventually_trans _ _ _ _ (invoke model hk ask popped) ?_
+        have pos : Cursor rows roots ⟨seen,q⟩ key [] :=
+          ⟨⟨seen,q,path,rfl⟩,.inl ⟨he,rfl⟩⟩
+        refine eventually_trans _ _ _ _
+          (invoke model hk pos (a := 1) (by simp [answer,he]) rfl ask popped) ?_
         rintro u ⟨_, h, popped⟩
-        simp only [answer, he] at h
-        exact eventually_weaken _ _ _ _ (fun _ exit => ⟨_, _, _, _, exit, popped⟩)
+        exact eventually_weaken _ _ _ _ (fun _ exit => ⟨none, _, _, _, _, exit, popped⟩)
           (blocks.fail h)
       | some xs =>
         refine eventually_trans _ _ _ _
-          (drive_row blocks valid model hk (pre := []) (rest := xs) he ask
+          (drive_row blocks valid model hk (pre := []) (rest := xs) he
+            ⟨⟨seen,q,path,rfl⟩,.inr ⟨xs,he⟩⟩ ask
             inv.pop tracks space popped) ?_
-        exact fun _ h => ih (by omega) h
+        exact fun _ h => ih (by omega) (.step path he) h
 
 private theorem prepend_view (n : Nat) (head base k : W) (seen : List W) :
     (view n head base ⟨seen, seen⟩).prepend =
@@ -354,9 +446,9 @@ private theorem seed_all (blocks : Blocks d) (valid : Valid keys rows)
 
 /-- For every admissible list of initial keys and every 64-bit fuel value,
 execution returns the verdict, failing key and exact first-discovery log. -/
-theorem Blocks.runsWithPrivate (blocks : Blocks d) (valid : Valid keys rows)
-    (model : ProviderWithPrivate d keys rows I) : RunsWithPrivate d keys rows I := by
-  intro roots subset small f head base ptr frame m s entry empty
+theorem Blocks.runsOnline (blocks : Blocks d) (valid : Valid keys rows)
+    (model : Online d keys rows roots base I) : RunsOnline d keys rows roots base I := by
+  intro subset small f head ptr frame m s entry empty
   refine eventually_trans _ _ _ _ (blocks.init entry) ?_
   intro t seed
   have init : d.seed (view f.toNat head base ⟨[], []⟩)
@@ -366,8 +458,20 @@ theorem Blocks.runsWithPrivate (blocks : Blocks d) (valid : Valid keys rows)
   refine eventually_trans _ _ _ _
     (seed_all blocks valid subset (by omega) init Stable.empty tracks empty) ?_
   rintro u ⟨_, loop⟩
-  rw [sep_comm I frame, ← sep_assoc] at loop ⊢
-  exact explore blocks valid model (BitVec.isLt f) loop
+  rw [sep_comm (I _) frame, ← sep_assoc] at loop
+  refine eventually_weaken _ _ _ _ ?_ (explore blocks valid model (BitVec.isLt f) .start loop)
+  rintro t ⟨history,returned⟩
+  rw [sep_assoc,sep_comm frame] at returned
+  exact ⟨history,returned⟩
+
+theorem Blocks.runsWithPrivate {I : Mem 64 → Prop} (blocks : Blocks d) (valid : Valid keys rows)
+    (model : ProviderWithPrivate d keys rows I) : RunsWithPrivate d keys rows I := by
+  intro roots subset small f head base ptr frame m s entry empty
+  have online : Online d keys rows roots base (fun _ => I) :=
+    fun _ k _ hk _ v _ mem t ask F h => model k hk v _ mem t ask F h
+  refine eventually_weaken _ _ _ _ ?_
+    (blocks.runsOnline valid online subset small f head ptr frame m s entry empty)
+  exact fun _ h => h.elim fun _ ret => ret
 
 theorem Blocks.runs (blocks : Blocks d) (valid : Valid keys rows)
     (model : Provider d keys rows) : Runs d keys rows := by
