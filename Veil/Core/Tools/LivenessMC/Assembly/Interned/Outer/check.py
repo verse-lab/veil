@@ -76,6 +76,11 @@ def verify_cross(arch, out, search, body):
         library.compile_module(render(arch, out, name, body), out, search, quiet=True)
 
 
+def verify_top(arch, out, search, body):
+    """Compile the two-route theorems after both machine libraries are available."""
+    library.compile_module(render(arch, out, "Complete", body), out, search)
+
+
 def verify_proofs(arch, out, search, body):
     for name in ("Controller", "Branch", "Intern", "Stem", "StemReady"):
         library.compile_module(render(arch, out, name, body), out, search, quiet=True)
