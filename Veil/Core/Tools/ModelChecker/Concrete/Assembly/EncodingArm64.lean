@@ -94,6 +94,7 @@ def word (p : Program) (pc : Nat) : Operation .W64 → Option Nat
   | .CBZ r (.label l) => do return 0xb4000000 + (← branch p pc 19 l) * 32 + zr r
   | .CBNZ r (.label l) => do return 0xb5000000 + (← branch p pc 19 l) * 32 + zr r
   | .B (.label l) => do return 0x14000000 + (← branch p pc 26 l)
+  | .BL (.label l) => do return 0x94000000 + (← branch p pc 26 l)
   | .RET .X30 => some 0xd65f03c0
   | _ => none
 

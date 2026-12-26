@@ -37,3 +37,36 @@ Omit both options to run and prove just the host architecture.
 [InternTest.c](InternTest.c) compares against a full linear search on
 16,384 calls per architecture, including zero storage, forced collisions,
 different sizes and lookup after exhaustion.
+
+## Connecting an assembly model
+
+[Dispatch.h](Dispatch.h) describes the runtime passed through the
+reserved marker slot zero. [dispatch.py](dispatch.py) appends the
+[x86-64](DispatchX64.s) or [AArch64](DispatchArm64.s) wrapper to the
+unchanged Lace loop. The model enters at `model_next` with the following
+registers. Save or reload volatile arguments across calls.
+
+| Meaning | x86-64 | ARM64 |
+| --- | --- | --- |
+| Context | rdi | x0 |
+| Current snapshot | rsi | x1 |
+| Zero-based index in the ordered row | rdx | x2 |
+| Candidate storage | rcx | x3 |
+| Private runtime, preserved across calls | r15 | x28 |
+
+The model must preserve its stack pointer, the private runtime register
+and the other nonvolatile registers. The stack is aligned for ABI calls.
+The wrapper has saved the FIFO registers and the ARM64 return address.
+The model terminates each request by jumping to one of four labels.
+
+* `model_emit` adopts a candidate or reuses the existing key.
+* `model_done` ends the row.
+* `model_bad` reports a violating state.
+* `model_overflow` reports insufficient space. The caller observes
+  `overflow = 1` and an inconclusive return code of zero.
+
+Check `remaining` before writing a candidate. It includes the three-word
+header. The controller subtracts the actual record size on adoption.
+The model never allocates or computes keys. It must not write the table,
+current snapshot or saved FIFO state. The wrapper and its model-specific
+control flow require additional verification beyond `linked_table`.

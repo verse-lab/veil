@@ -75,13 +75,14 @@ def branch (op : UInt8) (label : String) (labels : List (String × Nat))
   let target ← labels.lookup label
   let offset := (target : Int) - endPC
   if width == 2 then
+    guard (op != 0xe8)
     guard (-128 ≤ offset ∧ offset < 128)
     return [op, (offset % 256).toNat.toUInt8]
   guard (-2^31 ≤ offset ∧ offset < 2^31)
   let rel32 := le32 (offset % 2^32).toNat
-  if op == 0xeb then
+  if op == 0xeb || op == 0xe8 then
     guard (width == 5)
-    return 0xe9 :: rel32
+    return (if op == 0xe8 then 0xe8 else 0xe9) :: rel32
   guard (width == 6)
   return 0x0f :: (op + 0x10) :: rel32
 
@@ -110,6 +111,7 @@ def instruction (labels : List (String × Nat)) (endPC width : Nat) :
   | .jcc .nz l => branch 0x75 l labels endPC width
   | .jcc .s l => branch 0x78 l labels endPC width
   | .jmp (.rel (.sub (.label l) .after_current_instruction)) => branch 0xeb l labels endPC width
+  | .call (.rel (.sub (.label l) .after_current_instruction)) => branch 0xe8 l labels endPC width
   | _ => none
 
 def positions (sizes : Nat → Nat) : Program → Nat → Nat → List (String × Nat)
