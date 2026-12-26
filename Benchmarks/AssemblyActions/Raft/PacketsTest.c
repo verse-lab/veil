@@ -8,9 +8,7 @@ typedef struct { uint64_t key, value; } Entry;
 
 extern Entry *raft_packets(const Entry *src, size_t count, Entry *dst, uint64_t duplicate);
 
-int main(int argc, char **argv) {
-    assert(argc == 2);
-    size_t n = strtoull(argv[1], NULL, 10);
+void test_raft_packets(size_t n) {
     assert(n > 0 && n <= SIZE_MAX / sizeof(Entry));
     Entry *src = calloc(n, sizeof(Entry)), *dst = calloc(n, sizeof(Entry));
     Entry *expected = calloc(n, sizeof(Entry)), *copy = calloc(n, sizeof(Entry));

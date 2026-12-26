@@ -49,9 +49,8 @@ static W random_word(W max) {
     return (seed >> 32) % max;
 }
 
-int main(int argc, char **argv) {
-    assert(argc == 2);
-    W n = strtoull(argv[1],0,10), seen = 0;
+void test_raft_receive(size_t n) {
+    W seen = 0;
     Entry *log = calloc(n, sizeof(Entry));
     assert(n && log);
     for (W i=0; i<n; ++i) log[i] = (Entry){random_word(3),i};

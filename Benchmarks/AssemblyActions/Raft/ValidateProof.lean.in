@@ -1,0 +1,193 @@
+module
+
+public import LaceImage
+public import Validate
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace RaftValidate.@ARCH@
+open GenericLace.Native Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap LaceImage
+open RaftCommit (word)
+
+set_option maxHeartbeats 1300000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+private abbrev frame := GenericLace.Native.@ARCH@.frame
+
+private theorem combine (x y : Bool) : flag x ||| flag y = flag (x || y) := by
+  cases x <;> cases y <;> decide
+
+private def active (orig : MachineData) (pc : Nat) (p : W) (n : Nat)
+    (seen : Seen) (bad : Bool) (s : MachineState) : Prop :=
+  s.pc = code.toExecutable.addrOf pc ∧ s.data.dmem = orig.dmem ∧ frame orig s.data ∧
+  s.data.regs.@REG0@.toBitVec = p ∧ s.data.regs.@REG1@.toBitVec = word n ∧
+  s.data.regs.@REG2@.toBitVec = flag bad ∧ s.data.regs.@REG3@.toBitVec = flag (seen 0) ∧
+  s.data.regs.@REG4@.toBitVec = flag (seen 1) ∧ s.data.regs.@REG5@.toBitVec = flag (seen 2)
+
+private def finish (orig : MachineData) (result : W) (s : MachineState) : Prop :=
+  s.pc = code.toExecutable.addrOf @pc:validate_finish@ ∧ s.data.dmem = orig.dmem ∧
+  frame orig s.data ∧ s.data.regs.@REG2@.toBitVec = result
+
+variable {orig : MachineData} {p : W} {n : Nat} {seen : Seen} {bad : Bool}
+
+private theorem next (s : MachineState)
+    (inv : active orig @pc:validate_next@ p (n+1) seen bad s) :
+    Eventually (step1 code.toExecutable)
+      (active orig @pc:validate_loop@ (p+64) n seen bad) s := by
+  rcases s with ⟨a,pc⟩
+  rcases inv with ⟨hpc, hm, fr, hp, hn, hb, h0, h1, h2⟩
+  dsimp only at hpc hm hp hn hb h0 h1 h2
+  subst pc
+  sym only => kstep 3; tactic =>
+  refine .done _ ⟨rfl, hm, fr, ?_, ?_, hb, h0, h1, h2⟩
+  · simp (config := {zetaDelta := true}) [hp@{, BitVec.add_comm|}@]
+  · simp (config := {zetaDelta := true}) [hn]
+    @{have eq (x : Nat) : BitVec.ofNat 64 (x % 18446744073709551616) = word x := by apply BitVec.eq_of_toNat_eq; simp [word]|skip}@
+    @{rw [eq]|skip}@
+    exact RaftPackets.pred _
+
+-- The only difference between the three blocks is which flag they set.
+@BEGIN_TERM@
+private theorem record@T@ {role : W} (read : Cell p role orig.dmem) (s : MachineState)
+    (inv : active orig @pc:validate_@T@@ p n seen bad s) :
+    Eventually (step1 code.toExecutable)
+      (active orig @pc:validate_next@ p n
+        (if role = 2 then insert seen @T@ else seen)
+        (if role = 2 then bad || seen @T@ else bad)) s := by
+  rcases s with ⟨a,pc⟩
+  rcases inv with ⟨hpc, hm, fr, hp, hn, hb, h0, h1, h2⟩
+  dsimp only at hpc hm hp hn hb h0 h1 h2
+  subst pc
+  rw [← hm] at read
+  obtain ⟨_, value⟩ := read
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact value
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i v @{_|}@
+  have ne : @{(!(v == BitVec.zero 64))|(v != 0)}@ = true ↔ role ≠ 2 := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      @{BitVec.zero, BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@]
+  simp only [ne]
+  by_cases leader : role = 2
+  case neg =>
+    simp only [leader, ne_eq, not_false_eq_true, ite_false, ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl, hm, fr, hp, hn, hb, h0, h1, h2⟩
+  simp only [leader, ne_eq, not_true_eq_false, ite_false, ite_true]
+  sym only => kstep @STEPS@; tactic =>
+  refine .done _ ⟨rfl, hm, fr, hp, hn, ?_, @FLAGS@⟩
+  simp (config := {zetaDelta := true}) [hb, h@T@, combine]
+@END_TERM@
+
+private theorem loop (xs : List Row) (size : xs.length < 2 ^ 64) (read : Read orig.dmem p xs) :
+    ∀ s, active orig @pc:validate_loop@ p xs.length seen bad s →
+      Eventually (step1 code.toExecutable) (finish orig (scan seen bad xs)) s := by
+  induction xs generalizing p seen bad with
+  | nil =>
+    rintro ⟨a,pc⟩ ⟨hpc, hm, fr, -, hn, hb, -⟩
+    dsimp only [List.length_nil] at hpc hm hn hb
+    subst pc
+    sym only => kstep @{2|1}@; tactic =>
+    rename_i v @{_|}@
+    simp only [show (v == @{BitVec.zero 64|0}@) = true by
+      simp (config := {zetaDelta := true}) [hn@{, BitVec.zero|}@], ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl, hm, fr, hb⟩
+  | cons x xs ih =>
+    rintro ⟨a,pc⟩ ⟨hpc, hm, fr, hp, hn, hb, h0, h1, h2⟩
+    dsimp only [List.length_cons] at hpc hm hp hn hb h0 h1 h2 size
+    subst pc
+    have nonzero : a.regs.@REG1@.toBitVec ≠ 0 := hn.symm ▸ RaftPackets.notZero _ size
+    obtain ⟨role, term, rest⟩ := read
+    have proceed (t : W) (eq : x.term = t) (ok : valid t) (s : MachineState)
+        (rec : Eventually (step1 code.toExecutable)
+          (active orig @pc:validate_next@ p (xs.length+1)
+            (if x.role = 2 then insert seen t else seen)
+            (if x.role = 2 then bad || seen t else bad)) s) :
+        Eventually (step1 code.toExecutable) (finish orig (scan seen bad (x::xs))) s := by
+      refine eventually_trans _ _ _ _ rec ?_
+      intro u inv
+      refine eventually_trans _ _ _ _ (next u inv) ?_
+      rw [scan, eq, ite_eq_left ok]
+      split <;> exact ih (by omega) rest
+    rw [← hm] at term
+    obtain ⟨_, value⟩ := term
+    sym only => kstep @{2|1}@; tactic =>
+    rename_i v @{_|}@
+    simp only [show (v == @{BitVec.zero 64|0}@) = false by
+      simp (config := {zetaDelta := true}) @{[BitVec.zero]|}@; exact nonzero, Bool.false_eq_true, ite_false]
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact value
+    case h_len => exact Int.toBytes_length _ _
+    kstep @{2|1}@
+    tactic =>
+    rename_i v0 @{_|}@
+    have zero : (v0 == @{BitVec.zero 64|0}@) = true ↔ x.term = 0 := by
+      simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl@{, BitVec.zero|}@]
+    simp only [zero]
+    by_cases hz : x.term = 0
+    · simp only [hz, ite_true]
+      sym only => kstep 0; tactic =>
+      exact proceed 0 hz (by decide) _ (record0 role _ ⟨rfl, hm, fr, hp, hn, hb, h0, h1, h2⟩)
+    simp only [hz, ite_false]
+    sym only => kstep 2; tactic =>
+    rename_i v1 @{_|}@
+    have one : (v1 == @{BitVec.zero 64|0}@) = true ↔ x.term = 1 := by
+      simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+        BitVec.sub_eq_iff_eq_add@{, BitVec.zero|}@]
+    simp only [one]
+    by_cases ho : x.term = 1
+    · simp only [ho, ite_true]
+      sym only => kstep 0; tactic =>
+      exact proceed 1 ho (by decide) _ (record1 role _ ⟨rfl, hm, fr, hp, hn, hb, h0, h1, h2⟩)
+    simp only [ho, ite_false]
+    sym only => kstep 2; tactic =>
+    rename_i v2 @{_|}@
+    have two : @{(!(v2 == BitVec.zero 64))|(v2 != 0)}@ = true ↔ x.term ≠ 2 := by
+      simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+        BitVec.sub_eq_iff_eq_add@{, BitVec.zero|}@]
+      @{simp only [← BitVec.toNat_inj, BitVec.toNat_ofNat]; have := x.term.isLt; omega|}@
+    simp only [two]
+    by_cases ht : x.term = 2
+    · simp only [ht, ne_eq, not_true_eq_false, ite_false]
+      sym only => kstep 0; tactic =>
+      exact proceed 2 ht (by decide) _ (record2 role _ ⟨rfl, hm, fr, hp, hn, hb, h0, h1, h2⟩)
+    simp only [ht, ne_eq, not_false_eq_true, ite_true, scan, valid, hz, ho, or_self, ite_false]
+    sym only => kstep 1; tactic =>
+    exact .done _ ⟨rfl, hm, fr, rfl⟩
+
+theorem validate (p : W) (xs : List Row) (bad : Bool) (fit : xs.length < 2 ^ 64)
+    (R : Mem 64 → Prop) (ra : Int64) :
+    CallSpec code "raft_validate" ra
+      (fun t => @ABI@.Call 0 R ra t ∧ ArgU64 t p ∧
+        t.regs.@REG1@.toBitVec = word xs.length ∧ t.regs.@REG2@.toBitVec = flag bad ∧
+        Read t.dmem p xs)
+      (fun t u => @ABI@.Ret 0 R ra t u ∧ u.dmem = t.dmem ∧
+        RetU64 u (scan (fun _ => false) bad xs)) (by decide) := by
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro t ⟨⟨-, hl, mem⟩, hp, hn, hb, read⟩
+  have fr : frame t t := by simp [frame, GenericLace.Native.@ARCH@.frame, SavedRegs]
+  sym only => kstep 3; tactic =>
+  refine eventually_trans _ _ _ _
+    (loop (seen := fun _ => false) (bad := bad) xs fit read _ ⟨rfl, rfl, fr, hp, hn, hb, rfl, rfl, rfl⟩) ?_
+  rintro ⟨u,pc⟩ ⟨hpc, hm, ⟨sp, ret, regs⟩, result⟩
+  dsimp only at hpc hm sp ret result
+  subst pc
+  rw [← hm] at mem
+  @{rw [← sp] at mem|skip}@
+  sym only => kstep 2; tactic =>
+  @{refine .done _ ⟨?_, ⟨?_, ret.trans hl, regs, ?_⟩, hm, ?_⟩|refine .done _ ⟨?_, ⟨?_, regs, mem⟩, hm, ?_⟩}@
+  @{· simp only [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]|· simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, ret, hl]}@
+  @{· simp (config := {zetaDelta := true}) [sp]|  exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])}@
+  @{· rw [← sp]; exact Owned.intro mem (Int.toBytes_length _ _)|· exact congrArg UInt64.toBitVec sp}@
+  · simpa (config := {zetaDelta := true}) [RetU64] using result
+
+end RaftValidate.@ARCH@

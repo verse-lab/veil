@@ -15,11 +15,8 @@ set_option maxHeartbeats 3000000
 set_option maxRecDepth 8192
 attribute [local instance] layout
 
-/-- The append-entries action emits either no outcome, a compact message
-key and multiplicity, or the original assertion failure. -/
-theorem linked_replicate {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
-    (i j : Server n) (spare : W) (bounds : inBounds th s) (fits : Fits s i j) :
-    letI : LogSwitch := ⟨false⟩
+def Returns {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n) (i j : Server n) (spare : W)
+    (expected : Outcomes n) : Prop :=
     GenericLace.Native.@ARCH@.encoding code = some bytes ∧
     ∃ out : W × RaftVote.Key,
       (∀ (p base : W) (R : Mem 64 → Prop) (ra : Int64),
@@ -33,8 +30,16 @@ theorem linked_replicate {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
           (fun a b => @ABI@.Ret 0 (RaftVote.memory p base out.2 (dictionary s) ⋆ R) ra a b ∧
             RetU64 b out.1)
           (by decide)) ∧
-      outcomes th s out = Raft.NextAct.extracted (Config n) (Snapshot n) (Server n)
-        (Members n) serverStates_IndT (Messages n) (Voters n) (Elections n) Logs (.AppendEntries i j) th s := by
+      outcomes th s out = expected
+
+/-- The append-entries action emits either no outcome, a compact message
+key and multiplicity, or the original assertion failure. -/
+theorem linked_replicate {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
+    (i j : Server n) (spare : W) (bounds : inBounds th s) (fits : Fits s i j) :
+    letI : LogSwitch := ⟨false⟩
+    Returns th s i j spare
+      (Raft.NextAct.extracted (Config n) (Snapshot n) (Server n)
+        (Members n) serverStates_IndT (Messages n) (Voters n) (Elections n) Logs (.AppendEntries i j) th s) := by
   refine ⟨encoded, result s i j spare, ?_, successors th s i j spare bounds fits⟩
   intro p base
   have fit (k : Nat) (h : k < 2 ^ 63) : (BitVec.ofNat 64 k).toNat < 2 ^ 63 := by

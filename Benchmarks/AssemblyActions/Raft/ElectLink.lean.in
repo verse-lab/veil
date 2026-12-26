@@ -15,12 +15,8 @@ set_option maxHeartbeats 3000000
 set_option maxRecDepth 8192
 attribute [local instance] layout
 
-/-- A successful quorum test changes the role and constructs the constant
-next-index and match-index rows for all peers. -/
-theorem linked_elect {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
-    (i : Server n) (bounds : inBounds th s) (size : n < 2 ^ 63)
-    (logSize : (logAt s i).length+1 < 2 ^ 64) :
-    letI : LogSwitch := ⟨false⟩
+def Returns {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n) (i : Server n)
+    (expected : Outcomes n) : Prop :=
     GenericLace.Native.@ARCH@.encoding code = some bytes ∧
     ∃ out : W × Data,
       (∀ (p : W) (R : Mem 64 → Prop) (ra : Int64),
@@ -29,8 +25,17 @@ theorem linked_elect {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
             a.regs.@REG1@.toBitVec = .ofNat 64 (servers th))
           (fun a b => @ABI@.Ret 0 (record p out.2 ⋆ R) ra a b ∧ RetU64 b out.1)
           (by decide)) ∧
-      outcomes th s i out = Raft.NextAct.extracted (Config n) (Snapshot n) (Server n)
-        (Members n) serverStates_IndT (Messages n) (Voters n) (Elections n) Logs (.BecomeLeader i) th s := by
+      outcomes th s i out = expected
+
+/-- A successful quorum test changes the role and constructs the constant
+next-index and match-index rows for all peers. -/
+theorem linked_elect {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
+    (i : Server n) (bounds : inBounds th s) (size : n < 2 ^ 63)
+    (logSize : (logAt s i).length+1 < 2 ^ 64) :
+    letI : LogSwitch := ⟨false⟩
+    Returns th s i
+      (Raft.NextAct.extracted (Config n) (Snapshot n) (Server n)
+        (Members n) serverStates_IndT (Messages n) (Voters n) (Elections n) Logs (.BecomeLeader i) th s) := by
   refine ⟨encoded, elect (input s i) (.ofNat 64 (servers th)), ?_,
     successors th s i bounds size logSize⟩
   intro p

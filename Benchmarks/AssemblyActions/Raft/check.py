@@ -23,12 +23,14 @@ MODULES = [
     "ClientWord", "ClientModel", "Append", "AppendModel",
     "RaftElectionWord", "RaftElectionModel", "Election", "ElectionModel",
     "Vote", "VoteModel", "Replicate", "ReplicateModel", "Commit", "CommitModel",
-    "Receive", "ReceiveModel", "ReceiveEffects", "ReceiveDecode",
+    "Receive", "ReceiveModel", "ReceiveEffects", "ReceiveDecode", "Actions",
+    "InvariantWord", "InvariantModel", "Validate", "ValidateModel",
 ]
 ROUTINES = [
     ("raft_local", "Rows"), ("raft_packets", "Packets"), ("raft_append", "Append"),
     ("raft_elect", "Elect"), ("raft_vote", "Vote"), ("raft_replicate", "Replicate"),
     ("raft_commit", "Commit"), ("raft_receive", "Receive"),
+    ("raft_validate", "Validate"),
 ]
 
 
@@ -55,6 +57,15 @@ def routine(arch, module, source):
         body = image._actions(source, arch)
         shared = HERE / f"{module}Proof.lean.in"
         proof = specialize(arch, shared.read_text()) if shared.exists() else (source.parent / shared.name).read_text()
+    if module == "Validate":
+        head, block = proof.split("@BEGIN_TERM@")
+        block, tail = block.split("@END_TERM@")
+        variants = []
+        for term in range(3):
+            flags = ", ".join("rfl" if j == term else f"h{j}" for j in range(3))
+            variants.append(block.replace("@T@", str(term)).replace("@FLAGS@", flags)
+                            .replace("@STEPS@", "2" if term == 0 else "3"))
+        proof = head + "".join(variants) + tail
     if "@LOOKUP@" in proof:
         body += image._actions(source.parent / "Lookup.s", arch)
         proof = proof.replace("@LOOKUP@", (source.parent / "Lookup.lean.in").read_text())
@@ -70,25 +81,36 @@ def verify(arch, root, paths, cross, qemu):
     if cross:
         flags.extend(["--target=aarch64-linux-gnu", f"--sysroot={cross}",
                       f"--gcc-toolchain={cross / 'usr'}", "-static"])
+    exe = out / "raft"
+    units = []
+    inputs = [HERE / "Test.c"]
     for name, module in ROUTINES:
-        src = HERE / arch / f"{name}.s"
-        body, template = routine(arch, module, src)
-        asm, exe = out / f"{name}.s", out / name
+        body, template = routine(arch, module, HERE / arch / f"{name}.s")
+        asm = out / f"{name}.s"
         asm.write_text(f".text\n.balign 4\n.globl {name}\n.type {name},%function\n"
                        f"{body}.size {name},.-{name}\n"
                        '.section .note.GNU-stack,"",%progbits\n')
-        subprocess.run(["clang", *flags, asm, HERE / f"{module}Test.c", "-o", exe], check=True)
-        for size in (1, 3, 7, 127, 1021):
-            subprocess.run([*([qemu] if cross else []), exe, str(size)], check=True)
-        proof = out / module
-        proof.mkdir()
-        image.bind(arch, exe, proof, name, body, asm)
-        path = os.pathsep.join([str(proof), str(root), paths])
-        (proof / f"{module}Proof.lean").write_text(template)
-        (proof / f"{module}Link.lean").write_text(render(arch, module))
-        for unit in ["LaceImage", f"{module}Proof", f"{module}Link"]:
-            library.compile_module(proof / f"{unit}.lean", proof, path, quiet=not unit.endswith("Link"))
-        print(f"Verified {exe}", flush=True)
+        units.append((name, module, body, template, asm))
+        inputs.extend([asm, HERE / f"{module}Test.c"])
+    subprocess.run(["clang", *flags, *inputs, "-o", exe], check=True)
+    for size in (1, 3, 7, 127, 1021):
+        subprocess.run([*([qemu] if cross else []), exe, str(size)], check=True)
+    path = os.pathsep.join([str(out), str(root), paths])
+    for name, module, body, template, asm in units:
+        image.bind(arch, exe, out, name, body, asm)
+        # Each quotation gets its own namespace so all call specifications
+        # can refer to their actual entry points in this one executable.
+        quotation = out / "LaceImage.lean"
+        files = {"Image": quotation.read_text(), "Proof": template, "Link": render(arch, module)}
+        quotation.unlink()
+        for suffix, source in files.items():
+            file = out / f"{module}{suffix}.lean"
+            file.write_text(source.replace("LaceImage", f"{module}Image"))
+            library.compile_module(file, out, path, quiet=suffix != "Link")
+    actions = out / "ActionsLink.lean"
+    actions.write_text(render(arch, "Actions"))
+    library.compile_module(actions, out, path)
+    print(f"Verified {exe}", flush=True)
 
 
 def main():

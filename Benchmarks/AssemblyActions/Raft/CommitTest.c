@@ -36,9 +36,8 @@ static Pair reference(const Data *d) {
     return (Pair){1+decrease,k};
 }
 
-int main(int argc, char **argv) {
-    assert(argc == 2);
-    W n = strtoull(argv[1],0,10), *peers = malloc(n * sizeof(W));
+void test_raft_commit(size_t n) {
+    W *peers = malloc(n * sizeof(W));
     assert(n && peers);
     Entry log[9], old[9];
     W trials = 0, status[4] = {0};

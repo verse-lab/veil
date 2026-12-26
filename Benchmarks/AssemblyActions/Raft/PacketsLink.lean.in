@@ -2,6 +2,7 @@ module
 
 public import PacketsProof
 public import PacketsModel
+public import RaftElectionModel
 import Lean
 
 @[expose] public section
@@ -15,11 +16,8 @@ set_option maxHeartbeats 3000000
 set_option maxRecDepth 8192
 attribute [local instance] layout
 
-/-- The linked enumerator compacts all successful packet updates in the
-original order, preserves the input and returns the end of the output. -/
-theorem linked_packets {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
-    (duplicate : Bool) (bound : (RaftTimeout.packets s).length < 2 ^ 64) (fits : fitsCounts s) :
-    letI : LogSwitch := ⟨false⟩
+def Returns {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n) (duplicate : Bool)
+    (expected : Outcomes n) : Prop :=
     GenericLace.Native.@ARCH@.encoding code = some bytes ∧
     ∃ ys : List Entry,
       (∀ (src dst : W) (spare : List Entry), (entries s).length ≤ spare.length →
@@ -31,8 +29,16 @@ theorem linked_packets {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
             (fun a b =>
               @ABI@.Ret 0 (buffers src dst (entries s) (ys ++ spare.drop ys.length) ⋆ R) ra a b ∧
               RetU64 b (finish dst ys)) (by decide)) ∧
-      outputs th s ys = Raft.NextAct.extracted (Config n) (Snapshot n) (Server n)
-        (Members n) serverStates_IndT (Messages n) (Voters n) (Elections n) Logs (label duplicate) th s := by
+      outputs th s ys = expected
+
+/-- The linked enumerator compacts all successful packet updates in the
+original order, preserves the input and returns the end of the output. -/
+theorem linked_packets {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
+    (duplicate : Bool) (bound : (RaftTimeout.packets s).length < 2 ^ 64) (fits : fitsCounts s) :
+    letI : LogSwitch := ⟨false⟩
+    Returns th s duplicate
+      (Raft.NextAct.extracted (Config n) (Snapshot n) (Server n)
+        (Members n) serverStates_IndT (Messages n) (Voters n) (Elections n) Logs (label duplicate) th s) := by
   refine ⟨encoded, enumerate duplicate (entries s), ?_, successors th s duplicate bound fits⟩
   intro src dst spare room
   exact packets src dst duplicate (entries s) spare room (by rwa [entries_length])

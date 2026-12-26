@@ -1,0 +1,49 @@
+module
+
+public import ValidateProof
+public import ValidateModel
+import Lean
+
+@[expose] public section
+
+namespace RaftValidate.@ARCH@
+open Veil Raft RaftTimeout GenericLace.Native Std.ExtHashMap LaceImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@
+open RaftCommit (word)
+
+set_option synthInstance.maxSize 8192
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+/-- TermBound takes precedence over both invariants. A return value of 2
+excludes the state. Zero accepts a retained state exactly when both original
+invariants hold. -/
+theorem linked_validate {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
+    (size : n < 2 ^ 64) (fits : ∀ i, term s i < 2^64) :
+    GenericLace.Native.@ARCH@.encoding code = some bytes ∧
+    ∃ out : W,
+      (∀ (p : W) (R : Mem 64 → Prop) (ra : Int64),
+        CallSpec code "raft_validate" ra
+          (fun t => @ABI@.Call 0 R ra t ∧ ArgU64 t p ∧
+            t.regs.@REG1@.toBitVec = word n ∧ t.regs.@REG2@.toBitVec = flag (decrease s) ∧
+            Read t.dmem p (rows s))
+          (fun t u => @ABI@.Ret 0 R ra t u ∧ u.dmem = t.dmem ∧ RetU64 u out)
+          (by decide)) ∧
+      (out ≠ 2 ↔ inBounds th s) ∧
+      (out = 0 ↔ inBounds th s ∧ oneLeader th s ∧ noDecrease th s) := by
+  refine ⟨encoded, result s, ?_, checks th s fits⟩
+  intro p
+  have len : (rows s).length = n := by simp [rows]
+  have h := validate p (rows s) (decrease s) (by rwa [len])
+  rw [len] at h
+  exact h
+
+open Lean in
+run_meta do
+  let used ← collectAxioms ``linked_validate
+  unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+    throwError "Unexpected axioms in linked_validate: {used}"
+  IO.println s!"RaftValidate.@ARCH@.linked_validate uses {used}"
+
+end RaftValidate.@ARCH@

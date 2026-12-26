@@ -1,6 +1,6 @@
 # Verified Raft successor routines
 
-These experiments cover all ten action labels in [Examples/TLA/Raft.lean](../../../Examples/TLA/Raft.lean) on x86-64 and AArch64. Each linked theorem proves an equality with `Raft.NextAct.extracted` for an arbitrary configuration and the indicated label. The code operates on the current state and action parameters without precomputed transitions.
+These experiments cover all ten action labels in [Examples/TLA/Raft.lean](../../../Examples/TLA/Raft.lean) on x86-64 and AArch64. The eight action routines prove equalities with `Raft.NextAct.extracted` for an arbitrary configuration and the indicated label. The code operates on the current state and action parameters without precomputed transitions.
 
 ## Running the checks
 
@@ -17,9 +17,13 @@ python3 -B Benchmarks/AssemblyActions/Raft/check.py \
   --arm-sysroot /path/to/arm64-sysroot --qemu qemu-aarch64
 ```
 
-The driver uses Veil's Lake environment, Lean, the shared Kraken build, Clang and LLD. Each run prints a fresh directory under `.lake/veil-assembly/`. For each architecture it links each assembly routine to a C test harness and runs the executable at sizes 1, 3, 7, 127 and 1,021. The driver extracts the function bytes from the same ELF. Lean verifies the encoding of the Kraken quotation against those bytes and proves the ABI and memory effects. The driver rejects proofs that use axioms beyond `propext`, `Classical.choice` and `Quot.sound`. The C harness is only a test driver.
+The driver uses Veil's Lake environment, Lean, the shared Kraken build, Clang and LLD. Each run prints a fresh directory under `.lake/veil-assembly/`. For each architecture it links all nine assembly routines to a single C test harness and runs the executable at sizes 1, 3, 7, 127 and 1,021. The driver extracts the bytes of each entry point from that ELF. Lean verifies the encoding of the Kraken quotation against those bytes and proves the ABI and memory effects. The driver rejects proofs that use axioms beyond `propext`, `Classical.choice` and `Quot.sound`. The C harness is only a test driver.
 
 ## Theorems and representations
+
+[`RaftActions.<ISA>.linked_transitions`](ActionsLink.lean.in) connects all ten actions to their linked entry points. It proves equality with the full raw transition list of `Raft.enumerableTransitionSystem`, preserving order, duplicate outcomes and assertion failures. The [dispatcher](Actions.lean) uses decoded machine results for every label.
+
+[`RaftValidate.<ISA>.linked_validate`](ValidateLink.lean.in) checks the original state constraint and both invariants in one pass over the same server rows. The [scan](Validate.lean) keeps one flag for each term allowed by `TermBound`. The return value is 2 for an excluded state, 0 for an accepted state, and 1 for a violation. Exclusion takes priority even when a violation has already been found.
 
 Replace `<ISA>` by `X64` or `Arm64`. The theorem templates are linked below. The outputs are raw outcomes, including the term-3 candidate produced by a timeout from term 2 before Veil applies `TermBound`.
 
@@ -45,7 +49,7 @@ The assembly uses action-specific views of one immutable backing snapshot.
 
 ## Scope and bounds
 
-All calls require valid disjoint memory as specified by Kraken. The source state satisfies Raft's own `TermBound` except for the packet enumerator and receiver, which need no term bound. The server count, theory parameters and state are runtime inputs. The following limits are representation bounds.
+All calls require valid disjoint memory as specified by Kraken. The source state satisfies Raft's own `TermBound` except for the packet enumerator, receiver and property scan, which need no term bound. The server count, theory parameters and state are runtime inputs. The following limits are representation bounds.
 
 | Routine | Bounds |
 | --- | --- |
@@ -57,5 +61,6 @@ All calls require valid disjoint memory as specified by Kraken. The source state
 | `raft_replicate` | Server count and active dictionary size fit 64 bits. Log length, commit index and next index are below 2^63 |
 | `raft_commit` | Both words of every log entry fit 64 bits. Match indices, log lengths, commit index, server count and twice the number of peers plus two are below 2^63 |
 | `raft_receive` | Each [message or recipient field](Receive.lean), including the accessed log terms, is below 2^63 |
+| `raft_validate` | Server count and all current terms fit 64 bits |
 
-The loop over the message bag for `Receive`, snapshot encoding, materializing Veil structures from the compact results, choosing labels and integrating with the checker are outside these machine-code proofs. The action equalities do not establish an end-to-end binary checker or a speedup. The [parent experiment](../README.md) checks smaller arithmetic and guard routines separately.
+The loop over the message bag for `Receive`, snapshot encoding, materializing Veil structures from the compact results, enumerating and dispatching labels and integrating with the checker still use Lean or remain outside these machine-code proofs. The action equalities do not establish an end-to-end binary checker or a speedup. The [parent experiment](../README.md) checks smaller arithmetic and guard routines separately.

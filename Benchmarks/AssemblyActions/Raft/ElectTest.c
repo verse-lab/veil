@@ -8,9 +8,7 @@ typedef struct { uint64_t role, term, first, second; } Candidate;
 
 extern uint64_t raft_elect(Candidate *candidate, uint64_t servers);
 
-int main(int argc, char **argv) {
-    assert(argc == 2);
-    size_t n = strtoull(argv[1], NULL, 10);
+void test_raft_elect(size_t n) {
     assert(n > 0 && n < INT64_MAX);
     size_t checks = 0;
     for (uint64_t role = 0; role < 3; ++role)

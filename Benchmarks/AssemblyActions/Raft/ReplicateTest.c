@@ -9,9 +9,7 @@ typedef struct { uint64_t dest, source, term, index, commit; } Key;
 extern uint64_t raft_replicate(uint64_t role, Key *header, uint64_t dest,
                                const Key *dictionary, size_t count, uint64_t next);
 
-int main(int argc, char **argv) {
-    assert(argc == 2);
-    size_t n = strtoull(argv[1], NULL, 10);
+void test_raft_replicate(size_t n) {
     assert(n > 0 && n < INT64_MAX - 2 && n <= SIZE_MAX / sizeof(Key));
     Key *keys = calloc(n, sizeof(Key));
     assert(keys);

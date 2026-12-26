@@ -9,9 +9,7 @@ typedef struct { uint64_t term, value; } Entry;
 extern uint64_t raft_append(Entry *log, size_t length, uint64_t role,
                             uint64_t term, uint64_t count, uint64_t limit);
 
-int main(int argc, char **argv) {
-    assert(argc == 2);
-    size_t n = strtoull(argv[1], NULL, 10);
+void test_raft_append(size_t n) {
     assert(n > 0 && n < SIZE_MAX / sizeof(Entry));
     Entry *log = calloc(n+1, sizeof(Entry)), *expected = calloc(n+1, sizeof(Entry));
     assert(log && expected);

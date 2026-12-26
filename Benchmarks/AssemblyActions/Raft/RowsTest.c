@@ -10,9 +10,7 @@ typedef struct {
 
 extern uint64_t raft_local(uint64_t *history, Row *rows, uint64_t i, uint64_t timeout);
 
-int main(int argc, char **argv) {
-    assert(argc == 2);
-    size_t n = strtoull(argv[1], NULL, 10);
+void test_raft_local(size_t n) {
     assert(n > 0 && n <= SIZE_MAX / sizeof(Row));
     Row *rows = calloc(n, sizeof(Row)), *expected = calloc(n, sizeof(Row));
     assert(rows && expected);

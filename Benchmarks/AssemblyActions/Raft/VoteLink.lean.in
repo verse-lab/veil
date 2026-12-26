@@ -15,11 +15,8 @@ set_option maxHeartbeats 3000000
 set_option maxRecDepth 8192
 attribute [local instance] layout
 
-/-- A candidate constructs the message key for any destination, searches
-the active request dictionary and returns the new multiplicity. -/
-theorem linked_vote {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
-    (i j : Server n) (spare : W) (bounds : inBounds th s) (fits : Fits s i) :
-    letI : LogSwitch := ⟨false⟩
+def Returns {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n) (i j : Server n) (spare : W)
+    (expected : Outcomes n) : Prop :=
     GenericLace.Native.@ARCH@.encoding code = some bytes ∧
     ∃ out : W × Key,
       (∀ (p base : W) (R : Mem 64 → Prop) (ra : Int64),
@@ -31,8 +28,16 @@ theorem linked_vote {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
             a.regs.@REG4@.toBitVec = .ofNat 64 (dictionary s).length)
           (fun a b => @ABI@.Ret 0 (memory p base out.2 (dictionary s) ⋆ R) ra a b ∧ RetU64 b out.1)
           (by decide)) ∧
-      outcomes th s out = Raft.NextAct.extracted (Config n) (Snapshot n) (Server n)
-        (Members n) serverStates_IndT (Messages n) (Voters n) (Elections n) Logs (.RequestVote i j) th s := by
+      outcomes th s out = expected
+
+/-- A candidate constructs the message key for any destination, searches
+the active request dictionary and returns the new multiplicity. -/
+theorem linked_vote {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
+    (i j : Server n) (spare : W) (bounds : inBounds th s) (fits : Fits s i) :
+    letI : LogSwitch := ⟨false⟩
+    Returns th s i j spare
+      (Raft.NextAct.extracted (Config n) (Snapshot n) (Server n)
+        (Members n) serverStates_IndT (Messages n) (Voters n) (Elections n) Logs (.RequestVote i j) th s) := by
   refine ⟨encoded, send (encode (role s i)) (header s i spare) (.ofNat 64 j.val) (dictionary s), ?_,
     successors th s i j spare bounds fits⟩
   intro p base

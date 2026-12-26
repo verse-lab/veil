@@ -15,11 +15,8 @@ set_option maxHeartbeats 3000000
 set_option maxRecDepth 8192
 attribute [local instance] layout
 
-/-- The actual linked function writes exactly the successor table for
-Restart or Timeout. Zero returned by the function means no successor. -/
-theorem linked_local {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
-    (bounds : inBounds th s) (i : Server n) (op : Op) :
-    letI : LogSwitch := ⟨false⟩
+def Returns {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n) (i : Server n) (op : Op)
+    (expected : Results n) : Prop :=
     GenericLace.Native.@ARCH@.encoding code = some bytes ∧
     snapshot th s (pack s) = s ∧
     ∃ out : W × Table n,
@@ -30,8 +27,16 @@ theorem linked_local {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
             a.regs.@REG3@.toBitVec = op.tag)
           (fun a b => @ABI@.Ret 0 (tableAt hist base out.2 ⋆ R) ra a b ∧ RetU64 b out.1)
           (by decide)) ∧
-      outcomes th s out = Raft.NextAct.extracted (Config n) (Snapshot n) (Server n)
-        (Members n) serverStates_IndT (Messages n) (Voters n) (Elections n) Logs (label op i) th s := by
+      outcomes th s out = expected
+
+/-- The actual linked function writes exactly the successor table for
+Restart or Timeout. Zero returned by the function means no successor. -/
+theorem linked_local {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
+    (bounds : inBounds th s) (i : Server n) (op : Op) :
+    letI : LogSwitch := ⟨false⟩
+    Returns th s i op
+      (Raft.NextAct.extracted (Config n) (Snapshot n) (Server n)
+        (Members n) serverStates_IndT (Messages n) (Voters n) (Elections n) Logs (label op i) th s) := by
   have fit : Fits s := ⟨fun j => by have := (bound_iff th s).mp bounds j; omega⟩
   exact ⟨encoded, pack_snapshot th s fit, step op (pack s) i, local_step (pack s) i op,
     successors th s i op bounds⟩

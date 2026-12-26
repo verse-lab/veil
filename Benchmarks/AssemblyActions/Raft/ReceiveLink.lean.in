@@ -15,12 +15,8 @@ set_option maxHeartbeats 3000000
 set_option maxRecDepth 8192
 attribute [local instance] layout
 
-/-- Each call dispatches one message from the source bag. The ordered
-list of decoded deltas for these calls is exactly Receive, including the
-empty result for disabled steps and zero-count keys. -/
-theorem linked_receive {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
-    (fits : ∀ m ∈ packets s, Fits (input s m)) :
-    letI : LogSwitch := ⟨false⟩
+def Returns {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
+    (expected : Outcomes n) : Prop :=
     GenericLace.Native.@ARCH@.encoding code = some bytes ∧
     ∃ out : Packet n → W × W,
       (∀ m ∈ packets s, ∀ (p q log : W) (R : Mem 64 → Prop) (ra : Int64),
@@ -30,8 +26,17 @@ theorem linked_receive {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
           (fun t u => @ABI@.Ret 0 R ra t u ∧ u.dmem = t.dmem ∧
             RetU64 u (out m).1 ∧ u.regs.@{rdx|X1}@.toBitVec = (out m).2)
           (by decide)) ∧
-      outcomes th s out = Raft.NextAct.extracted (Config n) (Snapshot n) (Server n)
-        (Members n) serverStates_IndT (Messages n) (Voters n) (Elections n) Logs .Receive th s := by
+      outcomes th s out = expected
+
+/-- Each call dispatches one message from the source bag. The ordered
+list of decoded deltas for these calls is exactly Receive, including the
+empty result for disabled steps and zero-count keys. -/
+theorem linked_receive {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
+    (fits : ∀ m ∈ packets s, Fits (input s m)) :
+    letI : LogSwitch := ⟨false⟩
+    Returns th s
+      (Raft.NextAct.extracted (Config n) (Snapshot n) (Server n)
+        (Members n) serverStates_IndT (Messages n) (Voters n) (Elections n) Logs .Receive th s) := by
   exact ⟨encoded, fun m => words (Policy.run (input s m)),
     fun m hm p q log => receive p q log _ (fits _ hm), successors th s fits⟩
 

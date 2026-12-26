@@ -15,12 +15,8 @@ set_option maxHeartbeats 3000000
 set_option maxRecDepth 8192
 attribute [local instance] layout
 
-/-- The two result registers of the linked machine routine determine the
-exact raw Raft action, including assertion failure 10. -/
-theorem linked_commit {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
-    (i : Server n) (bounds : inBounds th s) (fits : Fits (input th s i))
-    (logs : encodable (RaftAppend.logAt s i)) (prior : encodable (old s)) :
-    letI : LogSwitch := ⟨false⟩
+def Returns {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n) (i : Server n)
+    (expected : Outcomes n) : Prop :=
     GenericLace.Native.@ARCH@.encoding code = some bytes ∧
     ∃ out : W × W,
       (∀ (p : W) (a : Addresses) (R : Mem 64 → Prop) (ra : Int64),
@@ -31,8 +27,17 @@ theorem linked_commit {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
           (fun t u => @ABI@.Ret 0 R ra t u ∧ u.dmem = t.dmem ∧
             RetU64 u out.1 ∧ u.regs.@{rdx|X1}@.toBitVec = out.2)
           (by decide)) ∧
-      outcomes th s i out = Raft.NextAct.extracted (Config n) (Snapshot n) (Server n)
-        (Members n) serverStates_IndT (Messages n) (Voters n) (Elections n) Logs (.AdvanceCommitIndex i) th s := by
+      outcomes th s i out = expected
+
+/-- The two result registers of the linked machine routine determine the
+exact raw Raft action, including assertion failure 10. -/
+theorem linked_commit {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
+    (i : Server n) (bounds : inBounds th s) (fits : Fits (input th s i))
+    (logs : encodable (RaftAppend.logAt s i)) (prior : encodable (old s)) :
+    letI : LogSwitch := ⟨false⟩
+    Returns th s i
+      (Raft.NextAct.extracted (Config n) (Snapshot n) (Server n)
+        (Members n) serverStates_IndT (Messages n) (Voters n) (Elections n) Logs (.AdvanceCommitIndex i) th s) := by
   exact ⟨encoded, result (input th s i), fun p a => commit p a _ fits,
     successors th s i bounds fits logs prior⟩
 
