@@ -6,7 +6,7 @@ public meta import Veil.Base
 public meta import Veil.Frontend.DSL.State.SubState
 public meta import Veil.Frontend.DSL.Module.Util
 public meta import Veil.Util.Meta
-public meta import Veil.Util.SplitIfs
+public meta import Lace.Util.SplitIfs
 public meta import Veil.Frontend.DSL.Infra.Preprocessing
 public meta import Veil.Frontend.DSL.Infra.Quantifiers
 public meta import Veil.Util.ReplacingInstances
@@ -129,7 +129,7 @@ def veilWithMainContext [Inhabited α] [Monad m] [MonadControlT MetaM m] [MonadL
 /-- Like `<;>`, recording each branch at the position it will have during replay. -/
 def DesugarTacticM.andThenOnSubgoals (first next : DesugarTacticM Unit) : DesugarTacticM Unit := fun ref => do
   let position ← IO.mkRef 1
-  withoutRecover <| Veil.Tactic.andThenOnSubgoals (first ref) do
+  withoutRecover <| Lace.Tactic.andThenOnSubgoals (first ref) do
     let branch ← IO.mkRef (#[] : AccumulatedTactics)
     try next branch
     finally
