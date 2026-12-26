@@ -121,19 +121,6 @@ instance : Membership (l × ExecutionOutcome ε σ) (Transitions l ε σ) where
     | (label, .assertionFailure e s) => ⟨label, e, s⟩ ∈ ts.failures
     | (_, .divergence) => False
 
-/-! The three lemmas below are not `simp` lemmas on purpose: the search's proofs treat
-`(label, outcome) ∈ sys.tr th st` as an opaque atom (as they did when `tr` returned a list), and a
-`simp` call rewriting some occurrences but not others would hide that they are the same atom. -/
-
-theorem mem_success_iff {ts : Transitions l ε σ} {label : l} {s : σ} :
-    (label, ExecutionOutcome.success s) ∈ ts ↔ (label, s) ∈ ts.successes := Iff.rfl
-
-theorem mem_assertionFailure_iff {ts : Transitions l ε σ} {label : l} {e : ε} {s : σ} :
-    (label, ExecutionOutcome.assertionFailure e s) ∈ ts ↔ ⟨label, e, s⟩ ∈ ts.failures := Iff.rfl
-
-theorem not_mem_divergence {ts : Transitions l ε σ} {label : l} :
-    ¬ (label, (ExecutionResult.divergence : ExecutionOutcome ε σ)) ∈ ts := fun h => h
-
 /-- Only to satisfy the `Std.Stream` requirement of `EnumerableTransitionSystem`: the transitions
 as `(label, outcome)` pairs, successes first. -/
 instance : Std.Stream (Transitions l ε σ) (l × ExecutionOutcome ε σ) where
