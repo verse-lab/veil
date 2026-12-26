@@ -1,0 +1,128 @@
+module
+
+public import NativeFair
+public import OuterIntern
+import all Lasso.InternNat.Check
+import all Lasso.InternNat.Correct
+import all Kraken.Separation
+import Lean
+
+/-! Intern a stream of roots or successor targets, in order, at the
+actual lasso_intern entry. The caller marshals one key and consumes one
+returned ID. The table starts empty for roots and persists thereafter. -/
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Native
+open GenericLace.Native Lasso Lasso.InternNat GenericLasso.Interned.Outer
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 16384
+attribute [local instance] PassImage.layout DriveImage.layout BranchImage.layout PathImage.layout
+
+variable {σ α β : Type} [BEq σ] [Hashable σ] (p : Pool σ)
+    (image : Executable) (key : α → σ) (push : β → α → Nat → β)
+    (after : β → IdTable σ → MachineState → Prop)
+
+def internEntry (t : MachineData) : MachineState :=
+  let code := PassImage.code
+  ⟨t,code.toExecutable.addrOf ((code.findIdx? (·.isLabel "lasso_intern")).getD 0)⟩
+
+def KeyCall (t : IdTable σ) (x : σ) (z : MachineState) (ra : Int64) (R : Mem 64 → Prop) :=
+  z = internEntry z.data ∧ @ABI@.Call 0 (p.memory t ⋆ R) ra z.data ∧ ArgU64 z.data p.ids ∧
+  z.data.regs.@LEN@.toBitVec = p.states ∧ z.data.regs.@LOW@.toBitVec = .ofNat 64 t.states.size ∧
+  z.data.regs.@ALIVE@.toBitVec = p.key x
+
+def KeyReturn (u : MachineData) (ra : Int64) (R : Mem 64 → Prop)
+    (i : Nat) (next : IdTable σ) (z : MachineState) :=
+  z.pc = ra ∧ @ABI@.Ret 0 (p.memory next ⋆ R) ra u z.data ∧ RetU64 z.data (.ofNat 64 i) ∧
+    z.data.regs.@SND@.toBitVec = .ofNat 64 next.states.size
+
+def Keys : List α → β → IdTable σ → MachineState → Prop
+  | [], acc, t, z => after acc t z
+  | x :: xs, acc, t, z =>
+    ∃ ra R, KeyCall p t (key x) z ra R ∧
+      ∀ i next u, t.intern (key x) = (i,next) → KeyReturn p z.data ra R i next u →
+        Eventually (step1 image) (Keys xs (push acc x i) next) u
+
+variable {p image key push after} [LawfulBEq σ] [LawfulHashable σ]
+
+theorem intern_keys (search : Embedded DriveImage.code.toExecutable image)
+    {xs : List α} {acc : β} {t : IdTable σ} {z : MachineState}
+    (covered : ∀ x ∈ xs, key x ∈ p.domain) (init : p.Resident t)
+    (input : Keys p image key push after xs acc t z) :
+    let result := xs.foldl (fun (b,t) x =>
+      let (i,t) := t.intern (key x)
+      (push b x i,t)) (acc,t)
+    Eventually (step1 image) (after result.1 result.2) z := by
+  induction xs generalizing acc t z with
+  | nil => exact .done _ input
+  | cons x xs ih =>
+    rw [Keys] at input
+    obtain ⟨ra,R,⟨pc,args⟩,transfer⟩ := input
+    obtain ⟨resident,spec⟩ := (Outer.linked_interner p).2 t (key x) init
+      (covered x List.mem_cons_self)
+    have one := spec R ra
+    rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at one
+    have work := search _ _ (Driver.embed_pass _ _ (one z.data args))
+    rw [pc]
+    refine eventually_trans _ _ _ _ work ?_
+    intro u ret
+    refine eventually_trans _ _ _ _ (transfer _ _ u rfl ret) ?_
+    intro v more
+    exact ih (fun y hy => covered y (List.mem_cons_of_mem _ hy)) resident more
+
+variable {out : Output σ} {step : LSys.StepFn Nat σ} {φ : Formula Nat}
+    {initial : List σ} {edge : Nat → Bool} {s : MachineState}
+
+/-- This entry condition mentions neither the computed root IDs nor
+the eventual witnesses. Repeated and empty initial sets are allowed. -/
+def Start (out : Output σ) (image : Executable) (step : LSys.StepFn Nat σ)
+    (φ : Formula Nat) (initial : List σ) (s : MachineState) :=
+  initial ⊆ out.pool.domain ∧
+  Keys out.pool image id (fun (ids : Array Nat) _ i => ids.push i)
+    (fun ids => Called out image step φ ids.toList) initial #[] IdTable.empty s
+
+theorem start_check (search : Embedded DriveImage.code.toExecutable image)
+    (input : Start out image step φ initial s) :
+    Eventually (step1 image)
+      (Called out image step φ (seed initial).1.toList (seed initial).2) s :=
+  intern_keys search (fun _ hx => input.1 hx) out.pool.empty input.2
+
+/-- Intern all targets of a single model step using the very same
+kernel and table. The callback need only supply this row's system keys. -/
+theorem intern_targets (search : Embedded DriveImage.code.toExecutable image)
+    (closed : p.Closed step) (t : IdTable σ) (resident : p.Resident t)
+    (i : Nat) (hi : i < t.states.size)
+    (resume : Array (LStep Nat Nat) → IdTable σ → MachineState → Prop)
+    (input : Keys p image Prod.snd (fun es e j => es.push (e.1,j)) resume
+      (step t.states[i]).1.toList #[] t s) :
+    let result := (internSys step).step t i
+    Eventually (step1 image) (resume result.1.1 result.2) s := by
+  have cov : ∀ e ∈ (step t.states[i]).1.toList, e.2 ∈ p.domain :=
+    fun e h => closed t.states[i] (resident.2.1 (by simp)) e (by simpa using h)
+  have run := intern_keys search cov resident input
+  simp only [internSys,hi,dite_true,← Array.foldl_toList]
+  exact run
+
+variable [Inhabited σ]
+
+theorem run_interned (search : Embedded DriveImage.code.toExecutable image)
+    (path : Embedded PathImage.code.toExecutable image)
+    (branch : Embedded BranchImage.code.toExecutable image)
+    (route : pruneApplicableNat edge φ = true)
+    (input : Start out image step φ initial s) :
+    Eventually (step1 image) (fun z =>
+      z.pc = out.exit ∧ readResult out z = some (checkFair φ initial step edge)) s := by
+  refine eventually_trans _ _ _ _ (start_check search input) ?_
+  exact fun z call => run_fair path branch route call
+
+open Lean in
+run_meta do
+  for decl in [``intern_targets,``run_interned] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Native
