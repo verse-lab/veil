@@ -74,7 +74,7 @@ def ended (owned : Region) (answer : Answer σ μ) (z : MachineState) : Prop :=
         running t ra c.pass (header c.pass 0 c.dfs ⋆
           (c.exhausted a root last old ⋆ (owned ⋆ j.body host c s xs m))) z.data
     | some (anchor,path) => ∃ tailPtr trash,
-        witnessed c.pass c.ptr t ra j.gen (.ofNat 64 total) j.first tailPtr
+        witnessed c.pass c.ptr t ra j.gen (.ofNat 64 total) j.first tailPtr c.committed
           a anchor path (host.store m ⋆ (j.extra ⋆ trash)) z
 
 private theorem need_frame (A B T Q H S K G F E V : Region) :
@@ -123,7 +123,7 @@ theorem run (rows : Rows host c expand j.keys j.gen j.tag)
     rw [frame,external,body,work,other,found_frame] at ret
     have ptr : x.l.ptr = c.ptr := by rw [layout];rfl
     refine eventually_weaken _ _ _ _ ?_ (host.includesSearch _ _
-      (linked_witness c.ptr _ _ _ _ a x path tail same ptr inv ret stable))
+      (linked_witness c.ptr _ _ _ _ c.committed a x path tail same ptr inv ret stable))
     exact fun _ h => ⟨fits,t,ra,caller,_,_,h⟩
   | need q known f h n saved room restriction ret _ ih =>
     rw [frame,external,body,work,other,need_frame] at ret

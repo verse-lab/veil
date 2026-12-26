@@ -30,6 +30,16 @@ def entry (t : MachineData) : MachineState := ⟨t,code.toExecutable.addrOf @pc:
 def Called (t : MachineData) (ra : Int64) (pass phase frame : W) (body : Loop.Region) :=
   @ABI@.Call 32 (header pass phase frame ⋆ body) ra t ∧ ArgU64 t pass
 
+/-- The DFS base and the top in the returned header delimit the exact
+stem, including the anchor. The live range similarly delimits the rows.
+Both byte differences fit in one word without modular ambiguity. -/
+structure WitnessBounds (x : Component σ) (a : StreettAuxF σ) (path : List σ)
+    (mem : Mem 64) : Prop where
+  base : Cell (x.pass+24) x.l.dfs mem
+  frames : (x.frame - x.l.dfs).toNat = path.length * 80
+  rows : (Stack.endAt x.l.live x.a.live.size 24 -
+    Stack.endAt x.l.live x.step.pos 24).toNat = a.witness.size * 24
+
 /-- A single pass of the linked program, with arbitrary interleaved model
 and queue callbacks. Every internal step is a Kraken step. Each callback
 requires an actual ABI return, carries the caller's separate storage, and
@@ -38,7 +48,7 @@ returns contain the exact exploration count. The external frame is
 an index, so a callback may replace it on re-entry. The natural number
 tracks retired vertices. Each capture accounts for its entire slice, and
 silent retirements may only increase the count. FOUND also gives a readback
-of the witness rows and the frame walk, in the order used by Lasso. -/
+of the witness rows, the frame walk, and the active restriction bits. -/
 inductive Execution (answer : Answer σ μ) (owned : Loop.Region) :
     (μ → Array (Candidate σ) → Loop.Region) →
     μ → Array (Candidate σ) → MachineData → Int64 → Nat → MachineState → Prop where
@@ -66,7 +76,8 @@ inductive Execution (answer : Answer σ μ) (owned : Loop.Region) :
         ⋆ (external m ps ⋆ tail)) u)
       (stable : ∀ F mem,
         (wordAt (c.pass+152) (.ofNat 64 (c.prior+(a.live.size+a.dead.size))) ⋆ (F ⋆ tail)) mem →
-          Witness.Readback x a mem ∧ Witness.walk mem c.ptr x.frame (x.step.state::path))
+          Witness.Readback x a mem ∧ Witness.walk mem c.ptr x.frame (x.step.state::path) ∧
+          Cell (c.pass+136) (.ofNat 64 c.committed) mem ∧ WitnessBounds x a path mem)
       (readback : Witness.Readback x a u.data.dmem)
       (stem : Witness.walk u.data.dmem c.ptr x.frame (x.step.state::path)) :
       Execution answer owned external m ps t ra used u

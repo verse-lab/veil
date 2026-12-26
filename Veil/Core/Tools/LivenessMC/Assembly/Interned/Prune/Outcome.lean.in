@@ -97,26 +97,28 @@ theorem leave_found (g total first tailPtr : W)
 open Lasso Lasso.InternNat
 
 def witnessed {σ : Type u} [BEq σ] [Hashable σ] (p : W) (ptr : σ → W)
-    (t : MachineData) (ra : Int64) (g total first tailPtr : W)
+    (t : MachineData) (ra : Int64) (g total first tailPtr : W) (committed : Nat)
     (a : StreettAuxF σ) (anchor : σ) (stem : List σ) (R : Region) (s : MachineState) :=
   ∃ (x : Component σ) (path : List σ) (tail : Region),
     x.pass = p ∧ x.l.ptr = ptr ∧ anchor = x.step.state ∧ stem = (anchor::path).reverse ∧
     returned t ra 3 (counters p g total (recorded g total first) tailPtr ⋆
       (header p 3 x.frame ⋆ (R ⋆ tail))) s ∧
-    Witness.Readback x a s.data.dmem ∧ Witness.walk s.data.dmem ptr x.frame (anchor::path)
+    Witness.Readback x a s.data.dmem ∧ Witness.walk s.data.dmem ptr x.frame (anchor::path) ∧
+    Cell (p+136) (.ofNat 64 committed) s.data.dmem ∧ WitnessBounds x a path s.data.dmem
 
 theorem linked_witness {σ : Type u} [BEq σ] [Hashable σ]
     {s : MachineState} {link : Int64} (ptr : σ → W)
-    (g total first tailPtr : W) (a : StreettAuxF σ) (x : Component σ)
+    (g total first tailPtr : W) (committed : Nat) (a : StreettAuxF σ) (x : Component σ)
     (path : List σ) (tail : Region) (same : x.pass = p) (layout : x.l.ptr = ptr)
     (inv : nested t ra p u link)
     (ret : Returned u link p 3 x.frame
       (wordAt (p+152) total ⋆ ((wordAt (p+184) g ⋆ (wordAt (p+256) first ⋆
         (wordAt (p+176) tailPtr ⋆ (R ⋆ saves t ra)))) ⋆ tail)) s)
     (stable : ∀ F mem, (wordAt (p+152) total ⋆ (F ⋆ tail)) mem →
-      Witness.Readback x a mem ∧ Witness.walk mem ptr x.frame (x.step.state::path)) :
+      Witness.Readback x a mem ∧ Witness.walk mem ptr x.frame (x.step.state::path) ∧
+      Cell (p+136) (.ofNat 64 committed) mem ∧ WitnessBounds x a path mem) :
     Eventually (step1 code.toExecutable)
-      (witnessed p ptr t ra g total first tailPtr a x.step.state (x.step.state::path).reverse R) s := by
+      (witnessed p ptr t ra g total first tailPtr committed a x.step.state (x.step.state::path).reverse R) s := by
   have split : (wordAt (p+152) total ⋆ ((wordAt (p+184) g ⋆ (wordAt (p+256) first ⋆
         (wordAt (p+176) tailPtr ⋆ (R ⋆ saves t ra)))) ⋆ tail)) =
       (counters p g total first tailPtr ⋆ (R ⋆ tail)) ⋆ saves t ra := by

@@ -4,6 +4,7 @@ public import PassReleaseISA
 import all Lasso.InternNat.Check
 import all Lasso.SCC.StreettPruneFastP
 import all Kraken.Separation
+import all Witness
 
 @[expose] public section
 
@@ -67,6 +68,15 @@ theorem follow_pending
   exact fun _ post => follow_release (phase := 2) (initial := x.frame)
     ih h allowed short done v result selected ps pop kept links base R post
 
+/-- Measuring a span by subtracting machine pointers recovers its
+ordinary natural byte count, even for an arbitrary base address. -/
+private theorem span_bytes (p stride : W) (n : Nat)
+    (positive : 0 < stride.toNat) (fit : n * stride.toNat < 2 ^ 64) :
+    (Stack.endAt p n stride - p).toNat = n * stride.toNat := by
+  have small := Nat.lt_of_le_of_lt (Nat.le_mul_of_pos_right _ positive) fit
+  rw [Stack.endAt,BitVec.add_comm,BitVec.add_sub_cancel,BitVec.toNat_mul,BitVec.toNat_ofNat,
+    Nat.mod_eq_of_lt small,Nat.mod_eq_of_lt fit]
+
 /-- An SCC root either retires immediately, yields a new pending
 candidate batch, or terminates with the component and exact stem. -/
 theorem continue_component
@@ -117,9 +127,46 @@ theorem continue_component
       exact region
     have actual := (Recorded.component x inv rfl v.valid.covers
       (fun q _ => (legal q).closed)).1
-    exact ⟨Witness.readback c.cs c.committed (c.split h mask) v h.ranges.2 c.spec selected
+    refine ⟨Witness.readback c.cs c.committed (c.split h mask) v h.ranges.2 c.spec selected
         _ fs (congrArg Prod.fst eq) mem',
-      Witness.stem c.cs c.committed (c.split h mask) v c.spec selected fs actual mem'⟩
+      Witness.stem c.cs c.committed (c.split h mask) v c.spec selected fs actual mem',?_,?_,?_,?_⟩
+    · simp only [Component.found,Arena.atSelection,Component.fields,Cut.data,Component.property,
+        Select.inputAt,sep_assoc] at mem'
+      repeat rw [sep_comm_l _ (wordAt (_+136) _)] at mem'
+      exact ⟨_,mem'⟩
+    · simp only [Component.found,Flush.cursorsAt,sep_assoc] at mem'
+      repeat rw [sep_comm_l _ (wordAt (x.pass+24) _)] at mem'
+      exact ⟨_,mem'⟩
+    · rw [List.length_map]
+      have := h.history.budget
+      have depth := h.history.depth
+      rw [List.length_cons] at depth
+      have := c.d.room
+      have := c.d.vertices
+      exact span_bytes c.dfs 80 fs.length (by decide)
+        (by change fs.length * 80 < 2^64; omega)
+    · let resultAux := (streettPopF c.cs c.committed a f.val).1
+      have witnessEq : resultAux.witness = x.a.live.extract x.step.pos x.a.live.size := by
+        rw [← (Witness.unchanged resultAux fs).1]
+        have joined : (Close.resume c.committed x.a x.step selected 0).1 =
+            Recorded.materialize resultAux fs := congrArg Prod.fst eq
+        rw [← joined]
+        rfl
+      have len : resultAux.witness.size = x.a.live.size - x.step.pos := by simp [witnessEq]
+      have add : Stack.endAt x.l.live x.a.live.size 24 =
+          Stack.endAt (Stack.endAt x.l.live x.step.pos 24) resultAux.witness.size 24 := by
+        have total : x.a.live.size = x.step.pos + resultAux.witness.size := by
+          have := v.pos
+          omega
+        rw [total]
+        simp only [Stack.endAt,BitVec.ofNat_add,BitVec.add_mul,BitVec.add_assoc]
+      rw [add]
+      have size : x.a.live.size = a.live.size := congrArg Array.size (Recorded.preserved a fs).1
+      have := h.history.budget
+      have := c.d.room
+      have := c.d.vertices
+      exact span_bytes _ 24 resultAux.witness.size (by decide)
+        (by change resultAux.witness.size * 24 < 2^64; omega)
   rw [ite_eq_right found] at out
   have pop := select_pop c top found eq
   by_cases none' : selected = 0
