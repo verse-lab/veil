@@ -2,6 +2,7 @@ module
 
 public import OuterLink
 public import CrossResult
+public import Partition
 import all Kraken.Separation
 import Kraken.@CPU@.Sep
 import Lean
@@ -36,6 +37,49 @@ def engine (image : Executable) : Engine σ where
 omit [Inhabited σ] in
 theorem search_eq (t : GenericLasso.Interned.Outer.Cross.Task σ) :
     (query t).result t.starts = t.search := rfl
+
+open GenericLasso.Interned.Stack (status statusAt)
+
+def visit (a : DijkstraAux σ) (v : σ) : W :=
+  if (dijkstraSccHint a).contains v then status a.liveIndex a.dead v else 0
+
+/-- All members of the selected SCC still have live statuses. The
+current live height is consequently a valid visit stamp. Only these
+status words are lent to BFS. Retired words may still contain -1. -/
+theorem reuse [LawfulBEq σ] {c : Search σ} {a : DijkstraAux σ} {f : Step σ} {fs : List (Step σ)}
+    {m : Mem 64} (inv : Invariant c a (f::fs)) (seen : Readback c a f fs m) :
+    let keys := (dijkstraSccHint a).toList
+    (∀ v, (visit a v).toNat ≤ a.live.size) ∧ a.live.size + 128 + 3 < 2 ^ 64 ∧
+    ∃ R, c.reusable a (f::fs) = statusAt c.ptr (visit a) keys ⋆ R := by
+  intro keys
+  have covered : keys ⊆ c.d.keys := fun v h => seen.known v (by simpa [keys] using h)
+  have unique : keys.Nodup :=
+    (Std.HashSet.distinct_toList (m := dijkstraSccHint a)).imp (fun h => by simpa using h)
+  have bound : a.live.size + 128 + 3 < 2 ^ 64 := by
+    have := inv.height
+    have := c.d.vertices
+    unfold Search.count at *
+    omega
+  refine ⟨?_,bound,?_⟩
+  · intro v
+    unfold visit
+    split
+    · rename_i h
+      obtain ⟨i,_,lt,rfl⟩ := (seen.hint v).mp (Std.HashSet.mem_iff_contains.mpr h)
+      have found := (inv.disjoint i lt).1
+      rw [getElem!_pos a.live i lt,status,found]
+      change (BitVec.ofNat 64 i + 1).toNat ≤ a.live.size
+      rw [←show BitVec.ofNat 64 (i+1) = .ofNat 64 i + 1 by rw [BitVec.ofNat_add]; rfl,
+        BitVec.toNat_ofNat,Nat.mod_eq_of_lt (by omega : i+1 < 2^64)]
+      exact lt
+    · simp
+  · have eq : statusAt c.ptr (status a.liveIndex a.dead) keys = statusAt c.ptr (visit a) keys := by
+      apply Recheck.status_congr
+      intro q h
+      rw [visit,ite_eq_left (Std.HashSet.mem_iff_contains.mp (by simpa [keys] using h))]
+    unfold Search.reusable Search.states
+    rw [Recheck.split_status c.ptr _ c.d.unique unique covered,eq,sep_assoc]
+    exact ⟨_,rfl⟩
 
 variable {α : Type} [BEq α] [Hashable α] [Inhabited α] [LawfulBEq α]
 open GenericLasso.Interned.@ARCH@.Path.Build
@@ -82,7 +126,7 @@ theorem report {out : Outer.Cross.Output α}
 
 open Lean in
 run_meta do
-  for decl in [``report,``search_eq] do
+  for decl in [``report,``search_eq,``reuse] do
     let used ← collectAxioms decl
     unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
       throwError "Unexpected axioms in {decl}: {used}"

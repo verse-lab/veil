@@ -126,13 +126,30 @@ structure Readback (c : Search σ) (a : DijkstraAux σ) (f : Step σ) (fs : List
     ∃ i, start a ≤ i ∧ i < a.live.size ∧ a.live[i]! = v
   known : ∀ v ∈ dijkstraSccHint a, v ∈ c.d.keys
 
+/-- The path builder owns the status words while it performs BFS.
+Keep the stack and live cells used for decoding separate from them. -/
+def Search.saved (c : Search σ) (marks : Nat) (a : DijkstraAux σ) (fs : List (Step σ)) :=
+  c.fixed marks ⋆ (c.dynamic a ⋆ (c.active a.live.toList.reverse ⋆
+    (RootStack.heap c.spec a.roots.toList.reverse c.count ⋆ c.stack fs)))
+
+def Search.reusable (c : Search σ) (a : DijkstraAux σ) (fs : List (Step σ)) :=
+  c.states a ⋆ (c.pool (used fs) ⋆ (c.spareSlots a.live.size ⋆
+    (c.spareFrames fs.length ⋆ c.spareRows (used fs))))
+
+omit [Inhabited σ] in
+theorem Search.detach (c : Search σ) (marks : Nat) (a : DijkstraAux σ)
+    (fs : List (Step σ)) (R : Region) :
+    c.loop marks a fs R = c.saved marks a fs ⋆ (c.reusable a fs ⋆ R) := by
+  unfold loop component saved reusable
+  ac_rfl
+
 variable [LawfulBEq σ]
 
-theorem Search.readback {marks : Nat} (inv : Invariant c a (f::fs))
-    (mem : (c.loop marks a (f::fs) R ⋆ F) m) : Readback c a f fs m := by
+theorem Search.read_saved {marks : Nat} (inv : Invariant c a (f::fs))
+    (mem : (c.saved marks a (f::fs) ⋆ F) m) : Readback c a f fs m := by
   have pos := inv.open_roots
   have cells (i : Nat) (hi : i < a.live.size) : Cell (c.slot i) (c.ptr a.live[i]!) m := by
-    simp only [loop,component,sep_assoc] at mem
+    simp only [saved,sep_assoc] at mem
     repeat rw [sep_comm_l _ (c.active _)] at mem
     simpa only [List.reverse_reverse,Array.getElem_toList,getElem!_pos a.live i hi] using
       live_word (xs := a.live.toList.reverse) mem i (by simp [hi])
@@ -152,13 +169,16 @@ theorem Search.readback {marks : Nat} (inv : Invariant c a (f::fs))
   have depth := inv.stack_size
   unfold count at height
   simp only [List.length_cons] at depth
-  refine ⟨explored mem,inv.count,?_,?_,?_,?_,?_,?_,inv.roots.rootsLt (a.roots.size-1) (by omega),
+  refine ⟨?_,inv.count,?_,?_,?_,?_,?_,?_,inv.roots.rootsLt (a.roots.size-1) (by omega),
     ?_,?_,?_,cells,domain,?_⟩
-  · simp only [loop,fixed,sep_assoc] at mem
+  · simp only [saved,dynamic,sep_assoc] at mem
+    repeat rw [sep_comm_l _ (wordAt (c.pass+152) _)] at mem
+    exact ⟨_,mem⟩
+  · simp only [saved,fixed,sep_assoc] at mem
     exact ⟨_,mem⟩
   · simp only [cursor,List.length_cons,Nat.succ_sub_one,frame]
     exact span _ (by change fs.length * 80 < 2 ^ 64; omega) (by omega)
-  · simp only [loop,sep_assoc] at mem
+  · simp only [saved,sep_assoc] at mem
     repeat rw [sep_comm_l _ (c.stack _)] at mem
     apply follow mem
     intro x hx
@@ -170,16 +190,16 @@ theorem Search.readback {marks : Nat} (inv : Invariant c a (f::fs))
     obtain ⟨lt,eq⟩ := inv.sync.1 _ hx
     rw [←eq]
     exact known _ lt
-  · simp only [loop,dynamic,sep_assoc] at mem
+  · simp only [saved,dynamic,sep_assoc] at mem
     repeat rw [sep_comm_l _ (wordAt (c.pass+112) _)] at mem
     exact ⟨_,mem⟩
-  · simp only [loop,component,sep_assoc] at mem
+  · simp only [saved,sep_assoc] at mem
     repeat rw [sep_comm_l _ (RootStack.heap _ _ _)] at mem
     exact read_root pos mem
-  · simp only [loop,dynamic,sep_assoc] at mem
+  · simp only [saved,dynamic,sep_assoc] at mem
     repeat rw [sep_comm_l _ (wordAt (c.pass+48) _)] at mem
     exact ⟨_,mem⟩
-  · simp only [loop,dynamic,sep_assoc] at mem
+  · simp only [saved,dynamic,sep_assoc] at mem
     repeat rw [sep_comm_l _ (wordAt (c.pass+64) _)] at mem
     exact ⟨_,mem⟩
   · exact span _ (by change a.live.size * 24 < 2 ^ 64; omega) (by omega)
@@ -187,10 +207,9 @@ theorem Search.readback {marks : Nat} (inv : Invariant c a (f::fs))
     obtain ⟨i,_,lt,rfl⟩ := (domain v).mp hv
     exact known _ lt
 
-omit [LawfulBEq σ] [Inhabited σ] in
-theorem Search.loop_frame (c : Search σ) (marks : Nat) (a : DijkstraAux σ)
-    (fs : List (Step σ)) (R : Region) :
-    c.loop marks a fs R = c.loop marks a fs emp ⋆ R := by
-  simp only [loop,sep_assoc,emp_sep]
+theorem Search.readback {marks : Nat} (inv : Invariant c a (f::fs))
+    (mem : (c.loop marks a (f::fs) R ⋆ F) m) : Readback c a f fs m := by
+  rw [detach,sep_assoc] at mem
+  exact read_saved inv mem
 
 end GenericLasso.Interned.Cross

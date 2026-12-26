@@ -34,6 +34,17 @@ theorem installed {model : Program} [Kraken.WellFormedLayout (SingleImage.code +
     Native.Embedded SingleImage.code.toExecutable (SingleImage.code ++ model).toExecutable :=
   placed.embed (by decide +kernel)
 
+/-- Build the pruning provider's host without exposing a proof of
+executable inclusion to the model implementation. -/
+def host {model : Program} [Kraken.WellFormedLayout (SingleImage.code ++ model)]
+    (placed : Placement SingleImage.code model)
+    {μ : Type u} (caller : MachineData → Int64 → Prop) (store : μ → Loop.Region) :
+    Driver.Host μ where
+  image := (SingleImage.code ++ model).toExecutable
+  includesSearch := Native.search_in (handoff (installed placed))
+  caller := caller
+  store := store
+
 variable {ρ σ l : Type} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
     [Inhabited σ] [BEq l] [Hashable l] {th : ρ}
     (sys : EnumerableTransitionSystem ρ (List ρ) σ (List σ) Int l (Transitions l Int σ) th)
