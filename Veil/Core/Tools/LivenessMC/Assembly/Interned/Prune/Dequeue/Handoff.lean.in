@@ -1,0 +1,126 @@
+module
+
+public import DequeueCandidate
+public import PruneLaunch
+import all Lasso.InternNat.Check
+import all Kraken.Separation
+import Lean
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Driver
+open GenericLace.Native DriveImage GenericLasso.Interned.Loop GenericLasso.Interned.Boundary
+open GenericLasso.Interned.Prune (Batch queue chosen released)
+open GenericLasso.Interned.Recheck Lasso Lasso.InternNat Stack
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 16384
+attribute [local instance] DriveImage.layout
+
+variable {t u v : MachineData} {ra : Int64} {p f : W} {R : Region}
+
+/-- The outer call frame remains live through all rechecks. -/
+private def savedFrame (t : MachineData) (ra : Int64) :=
+  Reserve 32 (sp t - 32) ⋆ saves t ra
+
+private theorem active :
+    running t ra p R u ↔ (∃ h, Inside t ra p h u) ∧
+      (scratch u ⋆ (R ⋆ savedFrame t ra)) u.dmem := by
+  rw [running_iff]
+  apply and_congr_right
+  rintro ⟨_,hu⟩
+  rw [stack_eq hu,sep_comm_l (Reserve 32 _)]
+  rfl
+
+private theorem restored (h : Inside t ra p f u) (same : Preserved u v)
+    (mem : (scratch v ⋆ (R ⋆ savedFrame t ra)) v.dmem) : running t ra p R v := by
+  obtain ⟨sp,@DF@ saved⟩ := same
+  exact active.mpr ⟨⟨f,h.savedRegs saved sp @FWD@⟩,mem⟩
+
+private theorem keep_header (H Q M A K R B : Region) :
+    (H ⋆ (Q ⋆ (M ⋆ (A ⋆ (K ⋆ R))))) ⋆ B =
+    Q ⋆ (M ⋆ (A ⋆ (K ⋆ (H ⋆ (R ⋆ B))))) := by ac_rfl
+
+private theorem restore_header (I X Q S A T C H R B : Region) :
+    I ⋆ (X ⋆ (Q ⋆ (S ⋆ (A ⋆ (T ⋆ (C ⋆ (H ⋆ (R ⋆ B)))))))) =
+    (H ⋆ (I ⋆ (X ⋆ (Q ⋆ (S ⋆ (A ⋆ (T ⋆ (C ⋆ R)))))))) ⋆ B := by ac_rfl
+
+private theorem finish_before (H G F T Q U V P D N A R B : Region) :
+    (H ⋆ ((G ⋆ (F ⋆ (T ⋆ Q))) ⋆ ((U ⋆ (V ⋆ (P ⋆ (D ⋆ (N ⋆ A))))) ⋆ R))) ⋆ B =
+    (G ⋆ (N ⋆ (F ⋆ T))) ⋆ (Q ⋆ (R ⋆ ((H ⋆ (U ⋆ (V ⋆ (P ⋆ (D ⋆ A))))) ⋆ B))) := by ac_rfl
+
+private theorem finish_after (G N F T Q R M B : Region) :
+    (G ⋆ (N ⋆ (F ⋆ T))) ⋆ (Q ⋆ (R ⋆ (M ⋆ B))) =
+    (N ⋆ (F ⋆ (R ⋆ (G ⋆ (T ⋆ (Q ⋆ M)))))) ⋆ B := by ac_rfl
+
+variable {σ : Type u} {L : Type w} [BEq σ] [Hashable σ] (c : Arena σ L)
+
+/-- EMPTY with no outstanding batches reaches the real caller. Both
+counts are separated from the private storage returned with the frame. -/
+theorem lift_depleted (prior : Nat) (g first tailPtr root last old prev : W) (status : σ → W)
+    (R : Region)
+    (h : running t ra c.pass (header c.pass 0 c.dfs ⋆ (remaining c.pass g first tailPtr [] ⋆
+       (c.completed root last old prev prior status ⋆ R))) u) :
+    Eventually (step1 code.toExecutable)
+      (fun z => ∃ trash, returned t ra 0 (wordAt (c.pass+152) (.ofNat 64 prior) ⋆
+        (wordAt (c.pass+256) (recorded g (.ofNat 64 prior) first) ⋆ (R ⋆ trash))) z)
+      ⟨u,code.toExecutable.addrOf (destination 0)⟩ := by
+  obtain ⟨⟨_,hu⟩,mem⟩ := active.mp h
+  rw [remaining,Arena.completed,finish_before] at mem
+  refine eventually_trans _ _ _ _ (linked_depleted c.pass g (.ofNat 64 prior) first tailPtr _
+    u hu.ctx hu.align @{hu.df |}@mem) ?_
+  rintro ⟨v,pc⟩ ⟨here,same,value,post⟩
+  dsimp only at here same value post
+  subst pc
+  rw [counters,finish_after] at post
+  have inv := restored hu same post
+  exact eventually_weaken _ _ _ _ (fun s hz => ⟨_,hz⟩)
+    (linked_leave t ra c.pass 0 _ v inv value)
+
+variable [LawfulBEq σ] [LawfulHashable σ] [Inhabited σ]
+
+/-- EMPTY with pending work starts the next pass in the same nested
+call frame. The restart writes only cursor, stop and policy words, so
+the phase and empty DFS top in the header pass through unchanged. -/
+theorem lift_candidate (states : W → Std.HashSet σ) (b : Batch) (bs : List Batch)
+    (prior : Nat) (room : (states b.addr).toList.length ≤ c.d.limit)
+    (counter : prior + (states b.addr).toList.length < 2 ^ 64)
+    (inside : (states b.addr).toList ⊆ c.d.keys)
+    (g first tailPtr base root last old prev : W) (status tag : σ → W)
+    (space : g+1 ≠ 0) (fresh : ∀ q ∈ c.d.keys, tag q ≠ g+1) (R : Region)
+    (h : running t ra c.pass (header c.pass 0 c.dfs ⋆
+      (remaining c.pass g first tailPtr (b::bs) ⋆ (c.completed root last old prev prior status ⋆
+       ((Capture.area b.addr base (endAt base (states b.addr).toList.length 8) ⋆
+         wordsAt base ((states b.addr).toList.map c.ptr)) ⋆ (Keep.tags c.ptr tag c.d.keys ⋆ R))))) u) :
+    let d := c.candidate (chosen states b) prior room counter
+    let xs := (states b.addr).toList
+    let tags := assign (g+1) tag xs
+    let first' := recorded g (.ofNat 64 prior) first
+    let rest := remaining c.pass (g+1) first' (c.pass+168) (Prune.tail b bs) ⋆
+      (released b bs ⋆ (Capture.area b.addr base (endAt base xs.length 8) ⋆
+      (Keep.tags c.ptr tags c.d.keys ⋆ (statusAt c.ptr status (outside c.d.keys xs) ⋆ R))))
+    Eventually (step1 code.toExecutable)
+      (started t ra c.pass 0 c.dfs (d.loop streettInitAuxF [] [] old (d.unread base xs ⋆ rest)))
+      ⟨u,code.toExecutable.addrOf (destination 0)⟩ := by
+  intro d xs tags first' rest
+  obtain ⟨⟨_,hu⟩,mem⟩ := active.mp h
+  rw [keep_header] at mem
+  refine eventually_trans _ _ _ _ (linked_candidate c states b bs prior room counter inside
+      g first tailPtr base root last old prev status tag space fresh _ u hu.ctx hu.align @{hu.df |}@mem) ?_
+  rintro ⟨v,pc⟩ ⟨here,same,post⟩
+  dsimp only at here same post
+  subst pc
+  rw [Arena.initial,restore_header (H := header c.pass 0 c.dfs)] at post
+  rw [Arena.initial]
+  exact lift_resume (restored hu same post)
+
+open Lean in
+run_meta do
+  for decl in [``lift_depleted, ``lift_candidate] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Driver
