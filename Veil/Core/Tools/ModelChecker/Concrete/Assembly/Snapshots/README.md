@@ -1,0 +1,37 @@
+# Online snapshot interning
+
+The model writes its state as a canonical sequence of 64-bit words. Its
+encoding must represent equal states by equal sequences and exclude
+process-local addresses and uninitialized bytes. The sequence length can
+change on every edge.
+
+The [ABI](Intern.h) takes a private table and a fresh candidate. An
+existing snapshot keeps its key. A new snapshot is adopted in place and
+gets the next aligned byte offset into the key array. A zero return
+means that the table is full and the candidate was absent. Lookups of
+existing entries still work when the table is full.
+
+Both binaries calculate a bucket from the words at run time, scan that
+bucket's linked list, compare lengths and every word for equality, then
+update the index, chain and allocation cursor on insertion. No assumption
+of collision freedom is needed. The payload size excludes the three
+header words.
+
+[Intern.lean](Intern.lean) describes the contents of the selected bucket
+and next unused slot. [InternLink.lean.in](InternLink.lean.in) proves
+the ABI effect in Kraken on the linked bytes. Disjoint frame memory
+includes every other bucket, the previously assigned key slots and
+the checker. Model encoding, allocation and the calling search are
+separate obligations.
+
+From the repository root on x86-64 Linux, run
+
+```sh
+python3 Veil/Core/Tools/ModelChecker/Concrete/Assembly/Snapshots/intern.py \
+  --arm-sysroot /path/to/arm64-sysroot --qemu /path/to/qemu-aarch64
+```
+
+Omit both options to run and prove just the host architecture.
+[InternTest.c](InternTest.c) compares against a full linear search on
+16,384 calls per architecture, including zero storage, forced collisions,
+different sizes and lookup after exhaustion.

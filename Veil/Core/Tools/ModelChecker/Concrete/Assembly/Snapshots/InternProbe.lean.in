@@ -1,0 +1,112 @@
+module
+
+public import InternCompare
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLace.Native.Snapshots.@ISA@
+open InternImage Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {s : MachineData} {d p slot : W} {t : MachineState}
+
+def Destination (s : MachineData) (d p size slot : W) : Option Node → MachineState → Prop
+  | none => Cursor s d p size slot 0 @pc:intern_absent@
+  | some x => Cursor s d p size slot x.ptr @pc:intern_known@
+
+private theorem sameSize (xs : Payload) (y : Node) (pos : y.ptr ≠ 0)
+    (r : readWords s.dmem (p+24) xs) (len : Cell y.ptr (bytes y.data) s.dmem)
+    (other : readWords s.dmem (y.ptr+24) y.data)
+    (short : xs.length * 8 < 2 ^ 64) (bound : y.data.length * 8 < 2 ^ 64)
+    (entry : Cursor s d p (bytes xs) slot y.ptr @pc:intern_probe@ t) :
+    Run t (Cursor s d p (bytes xs) slot y.ptr
+      (if xs = y.data then @pc:intern_known@ else @pc:intern_next@)) := by
+  rcases t with ⟨a,pc⟩
+  rcases entry with ⟨⟨here,hm,fr,hd,hp,hn,hh⟩,hc⟩
+  dsimp only at here hm hn hc
+  subst pc
+  rw [← hm] at len
+  obtain ⟨_,mem⟩ := len
+  have ne : a.regs.@R4@.toBitVec ≠ 0 := hc.symm ▸ pos
+  unfold Run
+  sym only => kstep @{2|1}@; tactic =>
+  rename_i check@{ _|}@
+  simp only [show (check == @{BitVec.zero 64|0}@) = false by
+    simp (config := {zetaDelta := true}) @{[BitVec.zero]|}@; exact ne,Bool.false_eq_true,ite_false]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hc]; exact mem
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i test@{ _|}@
+  have mismatch : @{(!(test == BitVec.zero 64))|(test != 0)}@ = true ↔ bytes y.data ≠ bytes xs := by
+    simp (config := {zetaDelta := true}) [hn,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      @{BitVec.zero,BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@]
+  by_cases unequal : bytes y.data ≠ bytes xs
+  · have neq : xs ≠ y.data := fun e => unequal (congrArg bytes e.symm)
+    simp only [mismatch.mpr unequal,neq,ite_true,ite_false]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨⟨rfl,hm,fr,hd,hp,hn,hh⟩,hc⟩
+  simp only [Bool.eq_false_iff.mpr (mt mismatch.mp unequal),Bool.false_eq_true,ite_false]
+  sym only => kstep 1; tactic =>
+  have equal := (lengths_equal xs y.data short bound).mp (Classical.byContradiction unequal).symm
+  refine cmp xs y.data (i:=0) ?_ ?_ ?_ equal short ?_
+  · simpa using r
+  · simpa using other
+  · simp
+  · exact ⟨⟨⟨rfl,hm,fr,hd,hp,hn,hh⟩,hc⟩,rfl⟩
+
+theorem probe (xs : Payload) (chain : List Node) (r : readWords s.dmem (p+24) xs)
+    (mem : readNodes s.dmem chain) (short : xs.length * 8 < 2 ^ 64)
+    (bound : ∀ y ∈ chain, y.ptr ≠ 0 ∧ y.data.length * 8 < 2 ^ 64)
+    (entry : Cursor s d p (bytes xs) slot (head chain) @pc:intern_probe@ t) :
+    Run t (Destination s d p (bytes xs) slot (search xs chain)) := by
+  induction chain generalizing t with
+  | nil =>
+    rcases t with ⟨a,pc⟩
+    rcases entry with ⟨⟨here,hm,fr,hd,hp,hn,hh⟩,hc⟩
+    dsimp only [head] at here hc
+    subst pc
+    unfold Run
+    sym only => kstep @{2|1}@; tactic =>
+    rename_i check@{ _|}@
+    simp only [show (check == @{BitVec.zero 64|0}@) = true by
+      simp (config := {zetaDelta := true}) [hc@{, BitVec.zero|}@],ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨⟨rfl,hm,fr,hd,hp,hn,hh⟩,hc⟩
+  | cons y ys ih =>
+    obtain ⟨⟨pos,len⟩,tail⟩ := List.forall_mem_cons.mp bound
+    refine eventually_trans _ _ _ _ (sameSize xs y pos r mem.1 mem.2.2.2.1 short len entry) ?_
+    intro u hu
+    rw [search]
+    split
+    · rename_i eq
+      rw [ite_eq_left eq] at hu
+      exact .done _ hu
+    rename_i neq
+    rw [ite_eq_right neq] at hu
+    rcases u with ⟨a,pc⟩
+    rcases hu with ⟨⟨here,hm,fr,hd,hp,hn,hh⟩,hc⟩
+    dsimp only at here hm hc
+    subst pc
+    have link := mem.2.1
+    rw [← hm] at link
+    obtain ⟨_,next⟩ := link
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hc]; exact next
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    tactic =>
+    refine ih mem.2.2.2.2 tail ?_
+    refine ⟨⟨rfl,hm,fr,hd,hp,hn,hh⟩,?_⟩
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+end GenericLace.Native.Snapshots.@ISA@

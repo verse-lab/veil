@@ -48,8 +48,18 @@ def build(isa, out, cross):
         flags.extend(['--target=aarch64-linux-gnu', f'--sysroot={cross}',
                       f"--gcc-toolchain={cross / 'usr'}", '-static'])
     subprocess.run(['clang', *flags, asm, HERE / 'InternTest.c', '-o',exe],check=True)
-    bind(isa,out,exe)
     return exe
+
+
+def verify(isa, root, paths, exe, out):
+    """Check all proof obligations at the actual addresses of this ELF."""
+    bind(isa,out,exe)
+    path = os.pathsep.join([str(out),str(root),paths])
+    library.compile_module(out / 'InternImage.lean',out,path,quiet=True)
+    for module in ['InternHash','InternCompare','InternProbe','InternUpdate','InternLink']:
+        src = out / (module+'.lean')
+        src.write_text(render(isa,module))
+        library.compile_module(src,out,path,quiet=module!='InternLink')
 
 
 def main():
@@ -64,13 +74,13 @@ def main():
     paths = {i:library.prepare(i) for i in targets}
     root = Path(tempfile.mkdtemp(prefix='snapshots-',dir=library.CACHE))
     print(f'Build directory: {root}',flush=True)
+    library.compile_module(HERE / "Intern.lean",root,paths[native],quiet=True)
     for isa,cross in targets.items():
         out = root/isa
         out.mkdir()
         exe = build(isa,out,cross)
         subprocess.run([*([args.qemu] if cross else []),exe],check=True)
-        path = os.pathsep.join([str(out),str(root),paths[isa]])
-        library.compile_module(out / 'InternImage.lean',out,path,quiet=True)
+        verify(isa,root,paths[isa],exe,out)
 
 
 if __name__ == '__main__':
