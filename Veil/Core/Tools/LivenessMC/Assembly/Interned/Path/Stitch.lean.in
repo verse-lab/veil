@@ -1,0 +1,378 @@
+module
+
+public import WitnessControl
+public import PathImage
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+open GenericLasso.Interned.Path.Stitch
+namespace Cycle
+open GenericLace.Native.@ARCH@ (frame)
+
+def enterPC : Phase → Nat
+ | .done => @pc:stitch_initial@
+ | .any => @pc:stitch_first@
+ | .seek => @pc:stitch_marked@
+ | .link => @pc:stitch_link@
+ | .back => @pc:stitch_close@
+
+def exitPC : Phase → Nat
+ | .done => @pc:stitch_done@
+ | .any => @pc:stitch_any@
+ | .seek => @pc:stitch_seek@
+ | .link => @pc:stitch_connect@
+ | .back => @pc:stitch_back@
+
+def Exit (orig : MachineData) (c : W) (x : Control × Phase) (R : Region) (s : MachineState) :=
+  s.pc = code.toExecutable.addrOf (exitPC x.2) ∧ frame orig s.data ∧
+  (x.1.atMem c ⋆ R) s.data.dmem
+
+def Inside (orig : MachineData) (c : W) (x : Control) (R : Region)
+    (phase : Phase) (p edge : W) (s : MachineState) :=
+  s.pc = code.toExecutable.addrOf (enterPC phase) ∧ frame orig s.data ∧
+  (x.atMem c ⋆ R) s.data.dmem ∧ s.data.regs.@ARG@.toBitVec = c ∧
+  s.data.regs.@LOW@.toBitVec = p ∧ s.data.regs.@ALIVE@.toBitVec = edge
+
+def args (t : MachineData) (c : W) (reply : Reply) :=
+  ArgU64 t c ∧ t.regs.@LEN@.toBitVec = reply.phase.word ∧
+  t.regs.@LOW@.toBitVec = reply.result ∧ t.regs.@ALIVE@.toBitVec = reply.edge
+
+private theorem enter (t : MachineData) (c : W) (x : Control) (R : Region)
+    (phase : Phase) (p edge : W) (hc : ArgU64 t c) (hn : t.regs.@LEN@.toBitVec = phase.word)
+    (hp : t.regs.@LOW@.toBitVec = p) (he : t.regs.@ALIVE@.toBitVec = edge)
+    (mem : (x.atMem c ⋆ R) t.dmem) :
+    Eventually (step1 code.toExecutable) (Inside t c x R phase p edge)
+      ⟨t,code.toExecutable.addrOf @pc:lasso_stitch@⟩ := by
+  have fr : frame t t := by simp [frame,SavedRegs]
+  sym only => kstep @{2|1}@; tactic =>
+  rename_i v @FLAGS@
+  have start : (v == @ZERO@) = true ↔ phase = .done := by
+    cases phase <;> simp (config := {zetaDelta := true}) [hn,Phase.word@BV@]
+  by_cases zero : phase = .done
+  · simp only [start,zero,ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,fr,mem,hc,hp,he⟩
+  simp only [start,zero,ite_false]
+  sym only => kstep 2; tactic =>
+  rename_i v @FLAGS@
+  have isany : (v == @ZERO@) = true ↔ phase = .any := by
+    cases phase <;> simp (config := {zetaDelta := true}) [hn,Phase.word@BV@]
+  by_cases any : phase = .any
+  · simp only [isany,any,ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,fr,mem,hc,hp,he⟩
+  simp only [isany,any,ite_false]
+  sym only => kstep 2; tactic =>
+  rename_i v @FLAGS@
+  have isseek : (v == @ZERO@) = true ↔ phase = .seek := by
+    cases phase <;> simp (config := {zetaDelta := true}) [hn,Phase.word@BV@]
+  by_cases seek : phase = .seek
+  · simp only [isseek,seek,ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,fr,mem,hc,hp,he⟩
+  simp only [isseek,seek,ite_false]
+  sym only => kstep 2; tactic =>
+  rename_i v @FLAGS@
+  have islink : (v == @ZERO@) = true ↔ phase = .link := by
+    cases phase <;> simp (config := {zetaDelta := true}) [hn,Phase.word@BV@]
+  by_cases link : phase = .link
+  · simp only [islink,link,ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,fr,mem,hc,hp,he⟩
+  simp only [islink,link,ite_false]
+  have back : phase = .back := by cases phase <;> first | rfl | contradiction
+  subst phase
+  sym only => kstep 0; tactic =>
+  exact .done _ ⟨rfl,fr,mem,hc,hp,he⟩
+
+private theorem initial (t : MachineData) (c : W) (x : Control) (R : Region) :
+    ∀ s, Inside t c x R .done 0 0 s →
+      Eventually (step1 code.toExecutable) (Exit t c (x.step .init) R) s := by
+  rintro ⟨u,pc⟩ ⟨hpc,fr,mem,hc,_,_⟩
+  dsimp only [enterPC] at hpc mem hc
+  subst pc
+  obtain ⟨_,⟨_,low⟩,⟨_,high⟩,_⟩ := Control.read mem
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hc];exact low
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hc];exact high
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i v @FLAGS@
+  have seek : @NEZERO@ = true ↔ x.low ||| x.high ≠ 0 := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl@BV@]
+  by_cases zero : x.low ||| x.high = 0
+  all_goals
+    simp only [seek,zero,ne_eq,not_true_eq_false,not_false_eq_true,ite_true,ite_false,Control.step]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,fr,mem⟩
+
+private theorem first (t : MachineData) (c : W) (x : Control) (R : Region) (a b : W) :
+    ∀ s, Inside t c x R .any a b s →
+      Eventually (step1 code.toExecutable) (Exit t c (x.step (.first a b)) R) s := by
+  rintro ⟨u,pc⟩ ⟨hpc,fr,mem,hc,ha,hb⟩
+  dsimp only [enterPC] at hpc mem hc ha hb
+  subst pc
+  obtain ⟨_,src⟩ := (Control.read mem).2.2.2.2.1
+  have next := Control.setFirst a mem
+  obtain ⟨_,dst⟩ := (Control.read next).2.2.2.2.2.1
+  sym only => kstep @{2|1}@; tactic =>
+  rename_i v @FLAGS@
+  have none : (v == @ZERO@) = true ↔ a = 0 := by
+    simp (config := {zetaDelta := true}) [ha@BV@]
+  by_cases zero : a = 0
+  · simp only [none,zero,Control.step,ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,fr,mem⟩
+  simp only [none,zero,Control.step,ite_false]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hc];exact src
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hc,ha];exact dst
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨rfl,fr,?_⟩
+  simp (config := {zetaDelta := true}) [hc,ha,hb]
+  exact Control.setSecond b next
+
+private theorem link (t : MachineData) (c : W) (x : Control) (R : Region) (top : W) :
+    ∀ s, Inside t c x R .link top 0 s →
+      Eventually (step1 code.toExecutable) (Exit t c (x.step (.link top)) R) s := by
+  rintro ⟨u,pc⟩ ⟨hpc,fr,mem,hc,ht,_⟩
+  dsimp only [enterPC] at hpc mem hc ht
+  subst pc
+  obtain ⟨⟨_,dst⟩,_,_,_,_,⟨_,src⟩,_⟩ := Control.read mem
+  have next := Control.setSrc x.second mem
+  obtain ⟨_,endp⟩ := (Control.read next).2.2.2.1
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hc];exact src
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hc];exact dst
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hc,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact endp
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨rfl,fr,?_⟩
+  simp (config := {zetaDelta := true}) [hc,ht,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  exact Control.setTop top next
+
+private theorem close (t : MachineData) (c : W) (x : Control) (R : Region) (top : W) :
+    ∀ s, Inside t c x R .back top 0 s →
+      Eventually (step1 code.toExecutable) (Exit t c (x.discard top,.done) R) s := by
+  rintro ⟨u,pc⟩ ⟨hpc,fr,mem,hc,ht,_⟩
+  dsimp only [enterPC] at hpc mem hc ht
+  subst pc
+  obtain ⟨_,dst⟩ := (Control.read mem).2.2.2.1
+  sym only =>
+  kstep 2
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hc];exact dst
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨rfl,fr,?_⟩
+  simp (config := {zetaDelta := true}) [hc,ht,-BitVec.toInt_add,-BitVec.toInt_sub@{,-BitVec.toNat_add,Control.predecessor|}@]
+  exact Control.setTop (top-8) mem
+
+private theorem miss (t : MachineData) (c : W) (x : Control) (R : Region) :
+    ∀ s, Inside t c x R .seek 0 0 s →
+      Eventually (step1 code.toExecutable) (Exit t c (x.step .miss) R) s := by
+  rintro ⟨u,pc⟩ ⟨hpc,fr,mem,hc,_,he⟩
+  dsimp only [enterPC] at hpc mem hc he
+  subst pc
+  obtain ⟨_,_,_,⟨_,top⟩,_,_,⟨_,base⟩⟩ := Control.read mem
+  sym only => kstep @{2|1}@; tactic =>
+  rename_i v @FLAGS@
+  simp only [show (v == @ZERO@) = true by simp (config := {zetaDelta := true}) [he@BV@],ite_true]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hc];exact top
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hc];exact base
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i v @FLAGS@
+  have some : @NEZERO@ = true ↔ x.top ≠ x.base := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      @{BitVec.sub_eq_iff_eq_add,BitVec.zero|BitVec.xor_eq_zero_iff}@]
+  by_cases zero : x.top = x.base
+  · simp only [some,zero,ne_eq,not_true_eq_false,ite_false,ite_true,Control.step]
+    sym only => kstep 1; tactic =>
+    exact .done _ ⟨rfl,fr,mem⟩
+  simp only [some,zero,ne_eq,not_false_eq_true,ite_true,ite_false,Control.step]
+  sym only => kstep 0; tactic =>
+  apply close t c x R
+  refine ⟨rfl,fr,mem,hc,?_,he⟩
+  simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+private theorem marked (t : MachineData) (c : W) (x : Control) (R : Region)
+    (top : W) (e : Edge) (nz : e.addr ≠ 0) :
+    ∀ s, Inside t c x (e.atMem ⋆ R) .seek top e.addr s →
+      Eventually (step1 code.toExecutable)
+        (Exit t c (x.step (.marked top e nz)) (e.atMem ⋆ R)) s := by
+  rintro ⟨u,pc⟩ ⟨hpc,fr,mem,hc,ht,he⟩
+  dsimp only [enterPC] at hpc mem hc ht he
+  subst pc
+  obtain ⟨_,dst⟩ := (Control.read mem).1
+  have init := mem
+  rw [sep_comm_l] at init
+  obtain ⟨_,key⟩ := (Edge.read init).1
+  have v₁ := Control.setSrc e.dst mem
+  obtain ⟨_,endp⟩ := (Control.read v₁).2.2.2.1
+  have v₂ := Control.setTop top v₁
+  obtain ⟨_,⟨_,lo⟩,⟨_,hi⟩,_⟩ := Control.read v₂
+  have incoming := v₂
+  rw [sep_comm_l] at incoming
+  obtain ⟨_,⟨_,low⟩,⟨_,high⟩⟩ := Edge.read incoming
+  have v₃ := Control.setLow (clearWord x.low e.low) v₂
+  obtain ⟨_,next⟩ := (Control.read v₃).2.2.1
+  have v₄ := Control.setHigh (clearWord x.high e.high) v₃
+  simp [clearWord,write] at next v₄
+  sym only => kstep @{2|1}@; tactic =>
+  rename_i v @FLAGS@
+  simp only [show (v == @ZERO@) = false by
+    simp (config := {zetaDelta := true}) [he@BV@];exact nz,Bool.false_eq_true,ite_false]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [he];exact key
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hc];exact dst
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hc,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact endp
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hc,ht,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact lo
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hc,ht,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,he]
+    exact low
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hc,ht,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact hi
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hc,ht,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,he]
+    exact high
+  case h_len => exact Int.toBytes_length _ _
+  kstep 5
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hc,ht,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact lo
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hc,ht,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact next
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i v @FLAGS@
+  have back : (v == @ZERO@) = true ↔ clearWord x.low e.low ||| clearWord x.high e.high = 0 := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,clearWord@BV@]
+  by_cases zero : clearWord x.low e.low ||| clearWord x.high e.high = 0
+  all_goals
+    simp only [back,zero,Control.step,Control.take,ite_true,ite_false]
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl,fr,?_⟩
+    simp (config := {zetaDelta := true}) [hc,ht,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact v₄
+
+private theorem handle (t : MachineData) (c : W) (x : Control) (R : Region) (reply : Reply) :
+    ∀ s, Inside t c x (reply.body ⋆ R) reply.phase reply.result reply.edge s →
+      Eventually (step1 code.toExecutable) (Exit t c (x.step reply) (reply.body ⋆ R)) s := by
+  cases reply with
+  | init => exact initial t c x _
+  | first p q => exact first t c x _ p q
+  | marked p e nz => exact marked t c x R p e nz
+  | miss => exact miss t c x _
+  | link p => exact link t c x _ p
+  | back p => exact close t c x _ p
+
+private theorem finish (t : MachineData) (c : W) (x : Control) (ev : Phase) (E R : Region) (ra : Int64)
+    {body : Region} (good : @ABI@.Call 0 body ra t) :
+    ∀ s, Exit t c (x,ev) (E ⋆ @{(Eq ((Int.toBytes 8 ra.toBitVec.toInt).At t.regs.rsp.toBitVec) ⋆ R)|R}@) s →
+      Eventually (step1 code.toExecutable)
+        (fun z => z.pc = ra ∧ @ABI@.Ret 0 (x.atMem c ⋆ (E ⋆ R)) ra t z.data ∧ RetU64 z.data ev.word) s := by
+  obtain ⟨-,@{hdf|hlr}@,-⟩ := good
+  rintro ⟨u,pc⟩ ⟨hpc,hsp,mem⟩
+  dsimp only at hpc mem hsp
+  subst pc
+  obtain ⟨@{sp,df,saved|sp,lr,saved}@⟩ := hsp
+  @{rw [sep_comm_l E, sep_comm_l, ←sp] at mem|}@
+  cases ev <;> simp only [exitPC]
+  all_goals
+    sym only => kstep 2; tactic =>
+    refine .done _ ⟨?_,⟨?_,@{df.trans hdf,saved|saved}@,?_⟩,?_⟩
+    · @{rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]|simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, lr, hlr]; exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])}@
+    · @{simp (config := {zetaDelta := true}) [sp]|exact congrArg UInt64.toBitVec sp}@
+    · simp only [Owned.zero,emp_sep@{,←sp|}@]
+      @{exact Owned.intro mem (Int.toBytes_length _ _)|exact mem}@
+    · simp (config := {zetaDelta := true}) [Phase.word]
+
+end Cycle
+
+/-- After a BFS or the first-edge search, the linked controller selects
+the next operation, updates both halves of the outstanding mark set,
+and drops the repeated last vertex when the cycle ends. -/
+theorem linked_stitch (x : Control) (c : W) (reply : Reply) (R : Region) (ra : Int64) :
+    let out := x.step reply
+    encoding code = some bytes ∧
+    CallSpec code "lasso_stitch" ra
+      (fun t => @ABI@.Call 0 (x.atMem c ⋆ (reply.body ⋆ R)) ra t ∧ Cycle.args t c reply)
+      (fun t u => @ABI@.Ret 0 (out.1.atMem c ⋆ (reply.body ⋆ R)) ra t u ∧
+        RetU64 u out.2.word) (by decide) := by
+  intro out
+  refine ⟨encoded,?_⟩
+  rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro t ⟨call,hc,hn,hp,he⟩
+  have mem := call.2.2
+  simp only [Owned.zero,emp_sep] at mem
+  @{rw [sep_comm_l,sep_comm_l _ reply.body] at mem|}@
+  refine eventually_trans _ _ _ _ (Cycle.enter t c x _ _ _ _ hc hn hp he mem) ?_
+  intro u hu
+  exact eventually_trans _ _ _ _ (Cycle.handle t c x _ reply u hu)
+    (Cycle.finish t c out.1 out.2 reply.body R ra call)
+
+end GenericLasso.Interned.@ARCH@.Path

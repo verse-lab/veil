@@ -82,7 +82,30 @@ static void check_bfs(void) {
     assert(lasso_bfs(roots, 1, &ctx, 0, gen, 7) == BFS_EMPTY);
 }
 
+static void check_stitch(void) {
+    Word a[] = {0, 1}, b[] = {0, 1}, c[] = {0, 1};
+    Word *out[10];
+    PathEdge ab = {b,5,0}, bc = {c,1,UINT64_C(1)<<63};
+    Stitch s = {a,5,UINT64_C(1)<<63,out,NULL,NULL,out};
+    assert(lasso_stitch(&s, 0, NULL, NULL) == CYCLE_SEEK);
+    assert(lasso_stitch(&s, CYCLE_SEEK, NULL, NULL) == CYCLE_DONE && s.top == out);
+    assert(lasso_stitch(&s, CYCLE_SEEK, out + 1, &ab) == CYCLE_SEEK);
+    assert(s.top == out + 1 && s.low == 0 && s.high == bc.high && s.src == b);
+    Stitch miss = s;
+    assert(lasso_stitch(&miss, CYCLE_SEEK, NULL, NULL) == CYCLE_DONE && miss.top == out);
+    assert(lasso_stitch(&s, CYCLE_SEEK, out + 2, &bc) == CYCLE_BACK);
+    assert(s.top == out + 2 && s.low == 0 && s.high == 0 && s.src == c);
+    assert(lasso_stitch(&s, CYCLE_BACK, out + 4, NULL) == CYCLE_DONE && s.top == out + 3);
+    s = (Stitch){a,0,0,out,NULL,NULL,out};
+    assert(lasso_stitch(&s, 0, NULL, NULL) == CYCLE_ANY);
+    assert(lasso_stitch(&s, CYCLE_ANY, NULL, NULL) == CYCLE_DONE && s.top == out);
+    assert(lasso_stitch(&s, CYCLE_ANY, b, c) == CYCLE_LINK && s.first == b && s.second == c);
+    assert(lasso_stitch(&s, CYCLE_LINK, out + 2, NULL) == CYCLE_BACK && s.src == c);
+    assert(lasso_stitch(&s, CYCLE_BACK, out + 5, NULL) == CYCLE_DONE && s.top == out + 4);
+}
+
 int main(void) {
+    check_stitch();
     check_bfs();
     check_enqueue();
     check_pick();

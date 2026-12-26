@@ -14,4 +14,8 @@ typedef struct { PathSlot *head, *stop, *tail, *probe; } BfsCursor;
 enum { BFS_EMPTY, BFS_PROBE, BFS_EXPAND, BFS_FOUND };
 Word lasso_bfs(const PathEdge *row, Word n, BfsCursor *cursor, Word phase, Word domain, Word visited);
 
+typedef struct { Word *src; Word low, high; Word **top; Word *first, *second; Word **base; } Stitch;
+enum { CYCLE_DONE, CYCLE_ANY, CYCLE_SEEK, CYCLE_LINK, CYCLE_BACK };
+Word lasso_stitch(Stitch *ctx, Word phase, void *response, void *edge);
+
 #endif
