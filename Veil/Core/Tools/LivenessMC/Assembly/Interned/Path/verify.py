@@ -44,7 +44,10 @@ PROOFS = [*ROUTINES[:-2], ("Wrapper", "lasso_report_abi"), ("DriverShape", "lass
           ("BuilderRelease", "lasso_reconstruct_release"),
           ("BuilderAppend", "lasso_reconstruct_append"),
           ("BuilderFirst", "lasso_reconstruct_first"),
-          ("BuilderConnector", "lasso_reconstruct_connector")]
+          ("BuilderConnector", "lasso_reconstruct_connector"),
+          ("BuilderFinish", "lasso_reconstruct_finish"),
+          ("BuilderRoute", "lasso_reconstruct_route"),
+          ("BuilderComplete", "lasso_reconstruct")]
 
 
 def program(arch):
@@ -139,7 +142,7 @@ def verify_proofs(arch, out, paths):
     src.write_text(imports + f"""
 open Lean GenericLasso.Interned.{arch}.Path GenericLasso.Interned.Path in
 run_meta do
-  for decl in [{names}, ``Stitch.Snapshot.result_eq, ``Validate.check_iff, ``Validate.build_iff, ``linked_report] do
+  for decl in [{names}, ``Stitch.Snapshot.result_eq, ``Validate.check_iff, ``Validate.build_iff, ``linked_report, ``Build.linked_reconstruct_with_handler] do
     let used ← collectAxioms decl
     unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
       throwError "Unexpected axioms in {{decl}}: {{used}}"

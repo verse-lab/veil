@@ -1,0 +1,151 @@
+module
+
+public import PathBuilderFinish
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path.Build
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Stitch
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+open GenericLasso.Interned.Stack (endAt)
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
+  (d : Network σ) (req : Request σ) (stamp : W) (x : Control)
+
+theorem linked_reconstruct_route {route : Request σ} {path : List σ} (plan : d.g.Route route path)
+    (w : Scratch σ) (usable : w.Fit d) (fresh : w.stamp+route.count < 2 ^ 64)
+    (prior : W) (done : List σ) (slots : List W)
+    (first : route = .first → done = [])
+    (room : path.length ≤ slots.length) (short : done.length + slots.length < 2 ^ 60)
+    (ready : route.ready d.g d.ptr x) (valid : route.valid d.g)
+    (pos : Position d.base done.length x)
+    (a : Activation) (s : MachineState) (wait : Waiting d x prior route.phase w (output d done slots) a s) :
+    Run d.g d.ptr d.p (Completed d (done++path).dropLast) a s := by
+  induction plan generalizing x w prior done slots a s with
+  | absent no =>
+    change w.stamp+3 < 2^64 at fresh
+    have step := linked_reconstruct_launch d _ x w usable (by omega) (output d done slots)
+      prior ready valid a s wait
+    refine linked_reconstruct_run step ?_
+    intro z u endp
+    have work := linked_reconstruct_first d x w usable (output d done slots) z u endp
+    rw [chosenReply,no] at work
+    refine Run.chain work ?_
+    rintro y ⟨w',_,_,next⟩
+    rw [List.append_nil]
+    refine linked_reconstruct_finish d x w' 1 done slots ?_ z y next
+    simpa [first rfl] using pos
+  | @first v y path edge tail ih =>
+    change w.stamp+3 < 2^64 at fresh
+    have step := linked_reconstruct_launch d _ x w usable (by omega) (output d done slots)
+      prior ready valid a s wait
+    refine linked_reconstruct_run step ?_
+    intro z u endp
+    have work := linked_reconstruct_first d x w usable (output d done slots) z u endp
+    rw [chosenReply,edge] at work
+    refine Run.chain work ?_
+    rintro t ⟨w',usable',inc,next⟩
+    obtain ⟨hv,hy,_⟩ := findAnyEdge_sound _ _ _ _ edge
+    have mem := Std.HashSet.mem_iff_contains.mpr hv
+    have nz := d.nonzero v mem
+    let x' := {x with first := d.ptr v,second := d.ptr y}
+    change Waiting d (x.step (.first (d.ptr v) (d.ptr y))).1 1
+        (x.step (.first (d.ptr v) (d.ptr y))).2.word w' (output d done slots) z t at next
+    rw [Control.step,ite_eq_right nz] at next
+    refine ih x' w' usable' ?_ 1 done slots (by simp) room short ?_ ?_ pos z t next
+    · change w'.stamp+2 < 2^64;omega
+    · exact ⟨ready.1,rfl,rfl,d.marks ready⟩
+    · exact ⟨d.inside,mem,Std.HashSet.mem_iff_contains.mpr hy⟩
+  | @link v y path tail ih =>
+    change w.stamp+2 < 2^64 at fresh
+    have step := linked_reconstruct_launch d _ x w usable (by omega) (output d done slots)
+      prior ready valid a s wait
+    refine linked_reconstruct_run step ?_
+    intro z u endp
+    let part := connector d.g.scc d.g.succs d.g.anchor v
+    change (part++path).length ≤ slots.length at room
+    rw [List.length_append] at room
+    let r := Reply.link (endAt d.base (done++part).length 8)
+    have work := linked_reconstruct_connector d (.link v y) x w usable d.g.anchor v done slots
+      ready.1 pos (by simp [Request.phase]) (by simp [Request.phase]) r rfl rfl rfl z u
+      rfl (show part.length ≤ slots.length by omega) endp
+    refine Run.chain work ?_
+    rintro t ⟨w',usable',inc,next⟩
+    rw [←List.append_assoc]
+    refine ih (x.step r).1 w' usable' ?_ 3 (done++part) (slots.drop part.length)
+      (by simp) ?_ ?_ ?_ ⟨valid.2.2,d.inside⟩ ⟨pos.1,rfl⟩ z t next
+    · change w'.stamp+1 < 2^64;omega
+    · rw [List.length_drop];omega
+    · rw [List.length_append,List.length_drop];omega
+    · exact ⟨ready.2.2.1,ready.2.2.2⟩
+  | @close v =>
+    change w.stamp+1 < 2^64 at fresh
+    have step := linked_reconstruct_launch d _ x w usable (by omega) (output d done slots)
+      prior ready valid a s wait
+    refine linked_reconstruct_run step ?_
+    intro z u endp
+    let part := connector d.g.scc d.g.succs v d.g.anchor
+    let r := Reply.back (endAt d.base (done++part).length 8)
+    have work := linked_reconstruct_connector d (.close v) x w usable v d.g.anchor done slots
+      ready.1 pos (by simp [Request.phase]) (by simp [Request.phase]) r rfl rfl rfl z u
+      rfl room endp
+    refine Run.chain work ?_
+    rintro t ⟨w',_,_,next⟩
+    refine linked_reconstruct_finish d (x.step r).1 w' 4 (done++part) (slots.drop part.length) ?_ z t next
+    have ne : 0 < part.length := List.length_pos_iff.mpr (connector_ne_nil _ _ _ _)
+    refine ⟨pos.1,?_⟩
+    change endAt d.base (done++part).length 8 - 8 = _
+    rw [List.length_dropLast,discard_tail _ _ (by rw [List.length_append];omega)]
+  | @fail cur need fit no =>
+    change w.stamp+(need.size+1) < 2^64 at fresh
+    have step := linked_reconstruct_launch d _ x w usable (by omega) (output d done slots)
+      prior ready valid a s wait
+    refine linked_reconstruct_run step ?_
+    intro z u endp
+    change waitingFor d (.seek cur need) x w (d.g.bfs cur need) (output d done slots) z u at endp
+    rw [no] at endp
+    have work := missing d (.seek cur need) x w usable .miss rfl (.inr rfl)
+      rfl rfl rfl (output d done slots) z u endp
+    refine Run.chain work ?_
+    rintro t ⟨w',_,_,next⟩
+    rw [List.append_nil]
+    obtain ⟨exit,pos'⟩ := exit_miss pos (by omega)
+    rw [exit] at next
+    refine linked_reconstruct_finish d _ w' 2 done slots ?_ z t next
+    rw [List.length_dropLast]
+    exact pos'
+  | @edge cur need part v y path fit hit last choice more ih =>
+    change w.stamp+(need.size+1) < 2^64 at fresh
+    have step := linked_reconstruct_launch d _ x w usable (by omega) (output d done slots)
+      prior ready valid a s wait
+    refine linked_reconstruct_run step ?_
+    intro z u endp
+    change waitingFor d (.seek cur need) x w (d.g.bfs cur need) (output d done slots) z u at endp
+    rw [hit] at endp
+    rw [List.length_append] at room
+    refine Run.chain (marked d x w usable cur v y need done part slots last choice
+      (by omega) ready.1 pos z u endp) ?_
+    rintro t ⟨addr,nz,w',usable',inc,next⟩
+    let r := Reply.marked (endAt d.base (done++part).length 8) (edgeAt d.g d.ptr v y addr) nz
+    obtain ⟨valid',dec,mode,ready'⟩ := d.nextReady x cur v y need ready fit choice addr
+      (endAt d.base (done++part).length 8) nz
+    change (x.step r).2.word = _ at mode
+    rw [mode] at next
+    rw [←List.append_assoc]
+    refine ih (x.step r).1 w' usable' ?_ 2 (done++part) (slots.drop part.length) ?_
+      ?_ ?_ ready' valid' ⟨pos.1,rfl⟩ z t next
+    · omega
+    · rw [Graph.next];split <;> simp
+    · rw [List.length_drop];omega
+    · rw [List.length_append,List.length_drop];omega
+
+end GenericLasso.Interned.@ARCH@.Path.Build
