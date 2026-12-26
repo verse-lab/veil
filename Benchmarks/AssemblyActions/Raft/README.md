@@ -44,6 +44,8 @@ A sixth argument is for differential testing only. It limits expansions and prin
 
 [The suffix lemmas](ImageSuffix.lean.in) prove that each standalone `CallSpec` also holds in the complete machine executable with the same registers, stack, heap and return address. The generated `LinkedImage.lean` checks all thirteen symbols. The shared [snapshot wrapper](../../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Snapshots/DispatchLink.lean.in) proves the transfer from the FIFO to `model_next` and the return paths for success, failure and exhaustion of the current successor list. Its `LaceImage.connected` theorem checks the actual interner alias in this executable.
 
+[`RaftActions.<ISA>.full_transitions`](Execution.lean.in) restates the action theorem with every call using the step relation of the *whole* linked executable. The [driver](check.py) derives `FullReturns` from each kernel's existing ABI specification, then applies its embedding proof to the original action equality. The caller still supplies the documented heap views and interprets each resulting delta. This is the boundary between the axiom-checked calls and the remaining controller proof.
+
 Replace `<ISA>` by `X64` or `Arm64`. The theorem templates are linked below. The outputs are raw outcomes, including the term-3 candidate produced by a timeout from term 2 before Veil applies `TermBound`.
 
 | Linked theorem | Raft actions | Machine output |

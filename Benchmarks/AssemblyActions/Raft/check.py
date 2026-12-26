@@ -1,6 +1,7 @@
 """Verify the Raft actions against their own linked test executable."""
 
 import argparse
+import json
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
@@ -86,6 +87,46 @@ def routine(arch, module, source):
     lines = body.splitlines()
     proof = re.sub(r"@pc:([a-zA-Z0-9_]+)@", lambda m: str(lines.index(m[1] + ":")), proof)
     return body, proof
+
+
+def execution(arch, program):
+    """Reuse each leaf ABI verbatim, changing its machine program and entry proof."""
+    lifted = []
+    for module, params, argc in [
+        ("Rows", "i op", 4), ("Packets", "duplicate", 6), ("Append", "i", 4),
+        ("Elect", "i", 3), ("Vote", "i j spare", 4), ("Replicate", "i j spare", 4),
+        ("Commit", "i", 4), ("Receive", "", 8),
+    ]:
+        source = render(arch, module)
+        ns = source.split("namespace ")[1].splitlines()[0]
+        preamble = source.split("namespace ")[1].split("set_option")[0].strip()
+        returns = source.split("def Returns ")[1].split("\n\n")[0]
+        signature = returns.split(" : Prop :=")[0]
+        returns = returns.split("encoding code = some bytes ∧\n")[1]
+        returns = returns.replace("CallSpec code ", "CallSpec (prog LaceImage.code) ")
+        returns = returns.replace("(by decide)", "(by rw [LaceImage.names]; decide +kernel)")
+        args = " ".join(["th", "s", *params.split(), "expected"])
+        regs = " ".join(f"x{i}" for i in range(argc))
+        row = "same, " if module == "Rows" else ""
+        if module == "Receive":
+            signature = "{n : Nat} [NeZero n] " + signature
+        lifted.append(f'''namespace {preamble}
+attribute [local instance] {module}Image.layout
+
+def FullReturns {signature} : Prop :=
+{returns}
+
+theorem lifted {signature} (h : Returns {args}) : FullReturns {args} := by
+  obtain ⟨_, {row}out, call, eq⟩ := h
+  refine ⟨{row}out, ?_, eq⟩
+  intro {regs}
+  exact {module}Image.embedded (call {regs})
+
+end {ns}
+''')
+    labels = [x.strip()[:-1] for x in program.splitlines() if x.endswith(":")]
+    text = specialize(arch,(HERE / "Execution.lean.in").read_text())
+    return text.replace("@LIFTS@", "\n".join(lifted)).replace("@LABELS@", json.dumps(labels))
 
 
 def reference(paths):
@@ -182,6 +223,10 @@ def verify(arch, root, paths, cross, qemu, tests):
         subprocess.run(["lean", "-s", "262144", "-R", out, "-o", out / (name + ".olean"), source],
                        env={**os.environ, "LEAN_PATH":path, "LEAN_NUM_THREADS":"2"}, check=True)
     dispatch.prove_wrapper(arch, out, path)
+    proof = out / "Execution.lean"
+    proof.write_text(execution(arch, dispatch.prefix(arch)+provider))
+    subprocess.run(["lean", "-s", "262144", "-R", out, "-o", out / "Execution.olean", proof],
+                   env={**os.environ, "LEAN_PATH":path, "LEAN_NUM_THREADS":"2"}, check=True)
     print(f"Verified encoding and kernel embeddings in {exe}", flush=True)
 
 
