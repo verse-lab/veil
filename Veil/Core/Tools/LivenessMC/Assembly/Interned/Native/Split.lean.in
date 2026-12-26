@@ -66,7 +66,10 @@ inductive Issued : MachineState → Prop where
   | active {s a} (translated : ltl3ba (kept.toNNF false) = some a)
       (job : SearchCall image sys a ds roots)
       (call : job.called st s) (next : Handoff image sys recover a ds roots st k job)
-      (returned : ∀ aux mid n last z, job.returned (.empty aux mid n last) z → k last (.empty n) z) :
+      -- A return register alone cannot identify the natural-number count.
+      -- As for Handoff, use the execution proved by SearchCall.run.
+      (returned : ∀ aux mid n last z, Executes sys a ds roots st (.empty aux mid n last) →
+        job.returned (.empty aux mid n last) z → k last (.empty n) z) :
       Issued s
 
 /-- Only assembly status 0 after exhaustion can report an empty search.
@@ -107,7 +110,7 @@ theorem split (embed : Embedded PathImage.code.toExecutable image)
       | empty aux mid n last =>
         exact .done _ ⟨_,_,checkSplit_of_search translated exec .exhausted,.exhausted translated job hz,
           .checked (r := .empty aux mid n last) (y := ()) translated exec .exhausted,
-          returned _ _ _ _ _ hz⟩
+          returned _ _ _ _ _ exec hz⟩
     | some q =>
       have hand := next r exec z hz q req
       have start : Eventually (step1 image) (Building image q (k r.state)) z := by
