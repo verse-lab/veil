@@ -81,6 +81,16 @@ the result at each index agrees with the corresponding entry in
 `Paxos.enumerableTransitionSystem.tr`. An initially empty cache satisfies
 `Fresh` whenever the parent address is nonzero.
 
+[ControlLink.lean.in](ControlLink.lean.in) proves `linked_query` for one
+complete request, beginning at the Lace FIFO and returning to it. Its
+[reply](ControlDispatch.lean.in) uses the Veil invariant and the ordered
+transition at the requested index. The wrapper looks up the current
+parent from the table, executes the model, interns any successor, and
+restores the FIFO registers. The theorem preserves every disjoint caller
+frame. It assumes a valid runtime and parent, a cursor no further than
+the end of the row and sufficient storage. It includes a collision-safe
+interner lookup for both duplicate and newly discovered states.
+
 ## Full transition enumeration
 
 The same driver also checks `paxos_expand` in the `X64Expand` and `Arm64Expand`
