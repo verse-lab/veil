@@ -1,0 +1,77 @@
+module
+
+public import Kraken.@CPU@.OmniSemantics
+
+@[expose] public section
+
+namespace GenericLace.Native.Snapshots.@ISA@
+
+/-- A standalone function proof is valid at the same entry in the complete
+executable. The ABI contract, the caller's return address and the frame all
+stay unchanged. -/
+def Embedded (small big : Program) [Kraken.WellFormedLayout small]
+    [Kraken.WellFormedLayout big] (entry : Kraken.Label) : Prop :=
+  ∀ {ra : Int64} {Pre : MachineData → Prop} {Post : MachineData → MachineData → Prop}
+    {hs : entry ∈ Kraken.Program.labels small} {hb : entry ∈ Kraken.Program.labels big},
+    CallSpec small entry ra Pre Post hs → CallSpec big entry ra Pre Post hb
+
+private theorem executable_eq (p : Program) (a b : Kraken.Layout p)
+    (start : a.start = b.start)
+    (sizes : (List.range p.length).map a.instrSize =
+      (List.range p.length).map b.instrSize) :
+    Kraken.Layout.apply p a = Kraken.Layout.apply p b := by
+  have eq (i : Nat) : a.size i = b.size i := by
+    by_cases h : i < p.length
+    · have hsize := congrArg (fun l : List Nat => l[i]?) sizes
+      simp only [List.getElem?_map, List.getElem?_range, h, Option.map_some,
+        Option.some.injEq] at hsize
+      simp only [Kraken.Layout.size, hsize]
+    · simp [Kraken.Layout.size, List.getElem?_eq_none (Nat.le_of_not_lt h)]
+  simp only [Kraken.Layout.apply, start, eq]
+
+theorem embedded (before fn after : Program) [localFn : Kraken.WellFormedLayout fn]
+    [full : Kraken.WellFormedLayout (before ++ (fn ++ after))] (entry : Kraken.Label)
+    (closed : fn.usedLabels ⊆ Kraken.Program.labels fn)
+    (tailClosed : (fn ++ after).usedLabels ⊆ Kraken.Program.labels (fn ++ after))
+    (start : (full.drop before).start = localFn.start)
+    (sizes : (List.range fn.length).map (full.drop before).instrSize =
+      (List.range fn.length).map localFn.instrSize) :
+    Embedded fn (before ++ (fn ++ after)) entry := by
+  have same := executable_eq fn ((full.drop before).take fn).toLayout localFn.toLayout start sizes
+  have sub : fn.toExecutable.labels ⊆ (before ++ (fn ++ after)).toExecutable.labels := by
+    change (Kraken.Layout.apply fn localFn.toLayout).labels ⊆ _
+    rw [← same]
+    letI := full.drop before
+    exact fun l a hl => Kraken.labels_append_right_subset before (fn ++ after) l a
+      (Kraken.labels_append_left_subset fn after l a hl)
+  intro ra Pre Post hs hb call s pre
+  have entryEq : ((before ++ (fn ++ after)).toExecutable.labels.label? entry).get
+      (Kraken.label?_isSome_of_mem hb) =
+      (fn.toExecutable.labels.label? entry).get (Kraken.label?_isSome_of_mem hs) :=
+    Option.get_of_eq_some _ (sub _ _ (Option.some_get _).symm)
+  rw [entryEq]
+  apply Eventually.append_right before (fn ++ after) tailClosed
+  letI := full.drop before
+  apply Eventually.append_left fn after closed
+  change Eventually (step1 (Kraken.Layout.apply fn ((full.drop before).take fn).toLayout)) _ _
+  rw [same]
+  exact call s pre
+
+/-- State the link checks as finite comparisons. Passing the decomposition as
+an equality avoids asking the elaborator to reduce hundreds of directives
+while inferring the two dependent layout instances. -/
+theorem linked (fn big : Program) [localFn : Kraken.WellFormedLayout fn]
+    [full : Kraken.WellFormedLayout big] (entry : Kraken.Label) (before after : Program)
+    (part : big = before ++ (fn ++ after))
+    (closed : fn.usedLabels ⊆ Kraken.Program.labels fn)
+    (tailClosed : (fn ++ after).usedLabels ⊆ Kraken.Program.labels (fn ++ after))
+    {widths : List Nat} (measured : big.mapIdx (fun i _ => full.size i) = widths)
+    (start : full.start + Int64.ofNat (widths.take before.length).sum = localFn.start)
+    (sizes : (List.range fn.length).map (fun i => full.instrSize (i + before.length)) =
+      (List.range fn.length).map localFn.instrSize) :
+    Embedded fn big entry := by
+  subst big
+  rw [← measured, List.mapIdx_append, List.take_left' (by simp)] at start
+  exact embedded before fn after entry closed tailClosed start sizes
+
+end GenericLace.Native.Snapshots.@ISA@
