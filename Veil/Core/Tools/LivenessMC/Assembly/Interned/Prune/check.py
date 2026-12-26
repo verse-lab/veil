@@ -26,7 +26,19 @@ def build(arch, out, cross):
     if cross:
         flags.extend(["--target=aarch64-linux-gnu", f"--sysroot={cross}",
                       f"--gcc-toolchain={cross / 'usr'}"])
-    subprocess.run(["clang", *flags, asm, HERE / "Test.c", "-o", exe], check=True)
+    # Reuse the DFS assembly from its own driver and bind both groups at their
+    # final addresses in the executable that runs the combined rechecks.
+    base = out / "dfs"
+    base.mkdir()
+    dfs.build(arch, base, cross)
+    subprocess.run(["clang", *flags, base / "kernels.s", asm, HERE / "Test.c", HERE / "Recheck.c",
+                    "-o", exe], check=True)
+    full = (base / "pass.s").read_text()
+    image.bind(arch, exe, out, "lasso_pass", full, base / "kernels.s")
+    quote = (out / "LaceImage.lean").read_text().replace("import Encoding", "import PassEncoding")
+    quote = quote.replace("GenericLace.Native.", "GenericLasso.Interned.")
+    (out / "PassImage.lean").write_text(quote.replace("LaceImage", "PassImage"))
+    (out / "pass.s").write_text(full)
     image.bind(arch, exe, out, "lasso_offer", body, asm)
     quote = (out / "LaceImage.lean").read_text().replace("import Encoding", "import PassEncoding")
     quote = quote.replace("GenericLace.Native.", "GenericLasso.Interned.")
@@ -44,26 +56,35 @@ def render(arch, out):
         (out / f"Prune{module}.lean").write_text(dfs.render(arch, text, lines))
 
 
-def verify(arch, root, paths, cross, qemu):
+def verify(arch, root, paths, cross, qemu, expected):
     out = root / arch
     out.mkdir()
     exe = build(arch, out, cross)
-    subprocess.run([*([qemu] if cross else []), exe], check=True)
+    cmd = [*([qemu] if cross else []), exe]
+    subprocess.run(cmd, check=True)
+    actual = subprocess.check_output([*cmd, str(len(expected))], text=True).splitlines()
+    for i, (a, e) in enumerate(zip(actual, expected, strict=True)):
+        if a != e:
+            raise ValueError(f"{arch} recheck mismatch on trial {i}\nLean {e}\nAssembly {a}")
+    print(f"{arch} matched the Lean pass and pruneLoopM on {len(actual)} searches", flush=True)
     render(arch, out)
     paths = os.pathsep.join([str(root), str(out), paths])
-    library.compile_module(HERE.parent / "Encoding" / f"PassEncoding{arch}.lean", out, paths, quiet=True)
+    dfs.program(arch, root, paths)
     for name in ("PruneImage", "PruneProof", "PruneKeep", "PruneLinked"):
         library.compile_module(out / f"{name}.lean", out, paths, quiet=name not in ("PruneLinked",))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--trials", type=int, default=1024)
     parser.add_argument("--arm-sysroot", type=Path)
     parser.add_argument("--qemu", default="qemu-aarch64")
     args = parser.parse_args()
     native = {"x86_64": "X64", "aarch64": "Arm64"}.get(platform.machine())
     if not native or platform.system() != "Linux":
         parser.error("requires x86-64 or AArch64 Linux")
+    if args.trials < 1:
+        parser.error("--trials must be positive")
     targets = {native: None}
     if args.arm_sysroot and native == "X64":
         targets["Arm64"] = args.arm_sysroot.resolve()
@@ -76,8 +97,12 @@ def main():
         library.compile_module(HERE.parent / f"{module}.lean", root, common, quiet=True)
     for name in ("Options", "Queue", "Schedule", "Drain", "Keep", "KeepMemory"):
         library.compile_module(HERE / f"{name}.lean", root, common)
+    expected = subprocess.check_output(["lean", "--run", HERE / "Recheck.lean", str(args.trials)],
+        env={**os.environ, "LEAN_PATH": common}, text=True).splitlines()
+    if len(expected) != args.trials:
+        raise ValueError("unexpected number of Lean recheck traces")
     with ThreadPoolExecutor(max_workers=2) as pool:
-        jobs = [pool.submit(verify, a, root, paths[a], cross, args.qemu) for a, cross in targets.items()]
+        jobs = [pool.submit(verify, a, root, paths[a], cross, args.qemu, expected) for a, cross in targets.items()]
         for job in jobs:
             job.result()
 

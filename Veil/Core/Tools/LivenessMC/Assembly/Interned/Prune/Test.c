@@ -50,7 +50,10 @@ static void filter(void) {
     puts("2,816 candidate filter tests passed");
 }
 
-int main(void) {
+int recheck(int, char **);
+
+int main(int argc, char **argv) {
+    if (argc > 1) return recheck(argc, argv);
     filter();
     for (Word i = 0; i < 256; ++i)
         for (Word j = 0; j < 256; ++j) check(i, j);

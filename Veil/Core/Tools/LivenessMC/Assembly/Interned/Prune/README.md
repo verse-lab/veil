@@ -46,3 +46,14 @@ The tag equals the current generation exactly for members. The returned
 count and both output buffers represent the filtered successors, option
 bits and marks in their original order, including duplicates. The proof
 allows an empty option array. Untouched capacity remains available.
+
+[Recheck.c](Recheck.c) also runs the queue and filter with the assembly
+DFS in one executable. [Recheck.lean](Recheck.lean) exercises the installed
+`streettRunM` and `pruneLoopM` on the same deterministic graph family.
+Pass `--trials 4096` to compare each expansion's vertex and committed mask,
+the total number of expansions and the returned component, anchor, successor
+rows and options on 4,096 searches. The driver also binds the DFS image
+at the address used by the combined test. Run the parent proof driver
+for the individual DFS lemmas. The C harness generates one synthetic row
+at a time, saves each candidate's component and orchestrates the calls.
+These tests stop at the accepting component, before cycle reconstruction.
