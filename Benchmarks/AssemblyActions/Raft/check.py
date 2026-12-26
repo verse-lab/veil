@@ -20,26 +20,34 @@ MODULES = [
     "NetworkWord", "NetworkModel", "Packets", "PacketsModel",
     "ClientWord", "ClientModel", "Append", "AppendModel",
     "RaftElectionWord", "RaftElectionModel", "Election", "ElectionModel",
-    "Vote", "VoteModel", "Replicate", "ReplicateModel",
+    "Vote", "VoteModel", "Replicate", "ReplicateModel", "Commit", "CommitModel",
 ]
 ROUTINES = [
     ("raft_local", "Rows"), ("raft_packets", "Packets"), ("raft_append", "Append"),
     ("raft_elect", "Elect"), ("raft_vote", "Vote"), ("raft_replicate", "Replicate"),
+    ("raft_commit", "Commit"),
 ]
 
 
-def render(arch, module):
+def specialize(arch, template):
     target = ("X64", "SysV", "rsi", "rdx", "rcx", "r8", "r9") if arch == "X64" else (
         "AArch64", "AAPCS64", "X1", "X2", "X3", "X4", "X5")
-    result = (HERE / f"{module}Link.lean.in").read_text().replace("@ARCH@", arch)
+    result = template.replace("@ARCH@", arch)
+    result = re.sub(r"@\{(.*?)\|(.*?)\}@", lambda m: m[1 if arch == "X64" else 2], result)
+    result = result.replace("@REG0@", "rdi" if arch == "X64" else "X0")
     for name, value in zip(["CPU", "ABI", "REG1", "REG2", "REG3", "REG4", "REG5"], target):
         result = result.replace(f"@{name}@", value)
     return result
 
 
+def render(arch, module):
+    return specialize(arch, (HERE / f"{module}Link.lean.in").read_text())
+
+
 def routine(arch, module, source):
     body = image._actions(source, arch)
-    proof = (source.parent / f"{module}Proof.lean.in").read_text()
+    shared = HERE / f"{module}Proof.lean.in"
+    proof = specialize(arch, shared.read_text()) if shared.exists() else (source.parent / shared.name).read_text()
     if "@LOOKUP@" in proof:
         body += image._actions(source.parent / "Lookup.s", arch)
         proof = proof.replace("@LOOKUP@", (source.parent / "Lookup.lean.in").read_text())

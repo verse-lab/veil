@@ -1,6 +1,6 @@
 # Verified Raft successor routines
 
-These experiments cover eight of the ten action labels in [Examples/TLA/Raft.lean](../../../Examples/TLA/Raft.lean) on x86-64 and AArch64. Each linked theorem proves an equality with `Raft.NextAct.extracted` for an arbitrary configuration and the indicated label. The code operates on the current state and action parameters without precomputed transitions.
+These experiments cover nine of the ten action labels in [Examples/TLA/Raft.lean](../../../Examples/TLA/Raft.lean) on x86-64 and AArch64. Each linked theorem proves an equality with `Raft.NextAct.extracted` for an arbitrary configuration and the indicated label. The code operates on the current state and action parameters without precomputed transitions.
 
 ## Running the checks
 
@@ -31,6 +31,7 @@ Replace `<ISA>` by `X64` or `Arm64`. The theorem templates are linked below. The
 | [`RaftElection.<ISA>.linked_elect`](ElectLink.lean.in) | `BecomeLeader i` | New role and both initial replication indices after the quorum test |
 | [`RaftVote.<ISA>.linked_vote`](VoteLink.lean.in) | `RequestVote i j` | Complete vote-request key and new message count |
 | [`RaftReplicate.<ISA>.linked_replicate`](ReplicateLink.lean.in) | `AppendEntries i j` | Compact message key and multiplicity, disabled result or assertion failure 4 |
+| [`RaftCommit.<ISA>.linked_commit`](CommitLink.lean.in) | `AdvanceCommitIndex i` | New commit index, decrease flag, disabled result or assertion failure 10 |
 
 The assembly uses action-specific views of one immutable backing snapshot.
 
@@ -38,6 +39,8 @@ The assembly uses action-specific views of one immutable backing snapshot.
 * Each packet output describes a separate successor using an immutable key vector. Dropping the last copy leaves a zero-valued entry in the map.
 * A client append takes a contiguous private log with one spare slot. A successful election replaces a pair of vote and log counts with the new replication indices shared by all peers.
 * Both senders use the same assembly dictionary scan. The index stores active message keys from the current bag and is independent of the destination query. A vote header holds the sender's ID, term and log metadata. A replication key refers to the current source log by server ID and previous index. That index identifies the previous term and a slice of at most one entry. The code handles next index zero, clips the commit index and reports the original assertion if the previous index exceeds the log length.
+
+* The commit routine accepts the log, the previous committed log, and match indices for the other members of the server set. It scans from the end of the log, counts the leader once, stops at the highest index with a quorum and then checks its term. Index 1 commits an empty log as in the source specification. The routine compares every entry of the previously committed prefix, including the values. Its third argument points just past the leader’s log. The second argument is unused.
 
 ## Scope and bounds
 
@@ -51,5 +54,6 @@ All calls require valid disjoint memory as specified by Kraken. The source state
 | `raft_elect` | Server count below 2^63 and next index fitting 64 bits |
 | `raft_vote` | Server count, log length, last term and active dictionary size fit 64 bits |
 | `raft_replicate` | Server count and active dictionary size fit 64 bits. Log length, commit index and next index are below 2^63 |
+| `raft_commit` | Both words of every log entry fit 64 bits. Match indices, log lengths, commit index, server count and twice the number of peers plus two are below 2^63 |
 
-`AdvanceCommitIndex` and `Receive` remain in Lean. Snapshot encoding, materializing Veil structures from the compact results, choosing labels and integrating with the checker are outside these machine-code proofs. The action equalities do not establish an end-to-end binary checker or a speedup. The [parent experiment](../README.md) checks smaller arithmetic and guard routines separately.
+`Receive` remains in Lean. Snapshot encoding, materializing Veil structures from the compact results, choosing labels and integrating with the checker are outside these machine-code proofs. The action equalities do not establish an end-to-end binary checker or a speedup. The [parent experiment](../README.md) checks smaller arithmetic and guard routines separately.

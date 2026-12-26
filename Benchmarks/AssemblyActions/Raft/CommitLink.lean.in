@@ -1,0 +1,46 @@
+module
+
+public import CommitProof
+public import CommitModel
+import Lean
+
+@[expose] public section
+
+namespace RaftCommit.@ARCH@
+open Veil Raft RaftTimeout GenericLace.Native Std.ExtHashMap LaceImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@
+
+set_option synthInstance.maxSize 8192
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+/-- The two result registers of the linked machine routine determine the
+exact raw Raft action, including assertion failure 10. -/
+theorem linked_commit {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
+    (i : Server n) (bounds : inBounds th s) (fits : Fits (input th s i))
+    (logs : encodable (RaftAppend.logAt s i)) (prior : encodable (old s)) :
+    letI : LogSwitch := ⟨false⟩
+    GenericLace.Native.@ARCH@.encoding code = some bytes ∧
+    ∃ out : W × W,
+      (∀ (p : W) (a : Addresses) (R : Mem 64 → Prop) (ra : Int64),
+        let d := input th s i
+        CallSpec code "raft_commit" ra
+          (fun t => @ABI@.Call 0 R ra t ∧ ArgU64 t p ∧
+            t.regs.@REG2@.toBitVec = position a.entries d.entries.length ∧ Read t.dmem p a d)
+          (fun t u => @ABI@.Ret 0 R ra t u ∧ u.dmem = t.dmem ∧
+            RetU64 u out.1 ∧ u.regs.@{rdx|X1}@.toBitVec = out.2)
+          (by decide)) ∧
+      outcomes th s i out = Raft.NextAct.extracted (Config n) (Snapshot n) (Server n)
+        (Members n) serverStates_IndT (Messages n) (Voters n) (Elections n) Logs (.AdvanceCommitIndex i) th s := by
+  exact ⟨encoded, result (input th s i), fun p a => commit p a _ fits,
+    successors th s i bounds fits logs prior⟩
+
+open Lean in
+run_meta do
+  let used ← collectAxioms ``linked_commit
+  unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+    throwError "Unexpected axioms in linked_commit: {used}"
+  IO.println s!"RaftCommit.@ARCH@.linked_commit uses {used}"
+
+end RaftCommit.@ARCH@
