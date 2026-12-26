@@ -17,10 +17,10 @@ from check import image, library
 
 def build(arch, out, cross):
     asm, exe = out / "prune.s", out / "test"
-    body = image._actions(HERE / arch / "Prune.s", arch)
-    asm.write_text(".text\n.balign 4\n.globl lasso_offer,lasso_next\n"
-                   ".type lasso_offer,%function\n.type lasso_next,%function\n" + body +
-                   ".size lasso_next,.-lasso_next\n.size lasso_offer,.-lasso_offer\n"
+    body = image._actions(HERE / arch / "Prune.s", arch) + image._actions(HERE / arch / "Keep.s", arch)
+    asm.write_text(".text\n.balign 4\n.globl lasso_offer,lasso_next,lasso_filter\n"
+                   ".type lasso_offer,%function\n.type lasso_next,%function\n.type lasso_filter,%function\n" + body +
+                   ".size lasso_filter,.-lasso_filter\n.size lasso_next,.-lasso_next\n.size lasso_offer,.-lasso_offer\n"
                    '.section .note.GNU-stack,"",%progbits\n')
     flags = ["-O2", "-Wall", "-Wextra", "-Werror", "-fuse-ld=lld", "-static"]
     if cross:
@@ -35,8 +35,8 @@ def build(arch, out, cross):
 
 
 def render(arch, out):
-    lines = image._actions(HERE / arch / "Prune.s", arch).splitlines()
-    for module in ("Proof", "Linked"):
+    lines = (image._actions(HERE / arch / "Prune.s", arch) + image._actions(HERE / arch / "Keep.s", arch)).splitlines()
+    for module in ("Proof", "Linked", "Keep"):
         src = HERE / arch / f"{module}.lean.in"
         if not src.is_file():
             src = HERE / f"{module}.lean.in"
@@ -52,8 +52,8 @@ def verify(arch, root, paths, cross, qemu):
     render(arch, out)
     paths = os.pathsep.join([str(root), str(out), paths])
     library.compile_module(HERE.parent / "Encoding" / f"PassEncoding{arch}.lean", out, paths, quiet=True)
-    for name in ("PruneImage", "PruneProof", "PruneLinked"):
-        library.compile_module(out / f"{name}.lean", out, paths, quiet=name != "PruneLinked")
+    for name in ("PruneImage", "PruneProof", "PruneKeep", "PruneLinked"):
+        library.compile_module(out / f"{name}.lean", out, paths, quiet=name not in ("PruneLinked",))
 
 
 def main():
@@ -71,9 +71,10 @@ def main():
     root = Path(tempfile.mkdtemp(prefix="prune-", dir=library.CACHE))
     print(f"Build directory: {root}", flush=True)
     common = os.pathsep.join([str(root), paths[native]])
-    for module in ("Scan/Scan", "Scan/ScanFrame", "Select/Select", "Close", "Pass"):
+    for module in ("Scan/Scan", "Scan/ScanFrame", "Select/Select", "Close", "Pass",
+                   "Stack/Stack", "Scan/Region", "Flush/Flush", "Flush/Restore", "Scan/Retained"):
         library.compile_module(HERE.parent / f"{module}.lean", root, common, quiet=True)
-    for name in ("Options", "Queue", "Schedule", "Drain"):
+    for name in ("Options", "Queue", "Schedule", "Drain", "Keep", "KeepMemory"):
         library.compile_module(HERE / f"{name}.lean", root, common)
     with ThreadPoolExecutor(max_workers=2) as pool:
         jobs = [pool.submit(verify, a, root, paths[a], cross, args.qemu) for a, cross in targets.items()]

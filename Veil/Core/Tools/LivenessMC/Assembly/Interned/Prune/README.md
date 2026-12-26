@@ -38,3 +38,11 @@ expansion function can update an arbitrary table. Each candidate restricts
 the search to its own finite state set, and every new candidate adds a
 previously uncommitted option. This gives a finite trace of restricted
 passes with the exact returned count, witness data and final table.
+
+[Keep.lean.in](Keep.lean.in) proves that `lasso_filter` performs
+`filterExpand` on a row supplied by the region expansion. It uses a tag at
+byte 8 of each target's status record to test membership in the candidate.
+The tag equals the current generation exactly for members. The returned
+count and both output buffers represent the filtered successors, option
+bits and marks in their original order, including duplicates. The proof
+allows an empty option array. Untouched capacity remains available.
