@@ -17,7 +17,11 @@ that computes the bucket count for capture. [Receive.lean.in](Receive.lean.in)
 verifies the instructions from `drive_supply` through the jump to
 `drive_resume`. [Resume.lean.in](Resume.lean.in) proves that the call at
 that address enters the linked DFS with its required stack and arguments.
-It also verifies the branches on the returned status. The remaining
+It also verifies the branches on the returned status. [Caller.lean.in](Caller.lean.in)
+splits the controller’s 64 bytes of stack between its own saves and
+the nested DFS call. The [x86-64](X64/Shell.lean.in) and [ARM64](Arm64/Shell.lean.in)
+proofs check the prologue, phase dispatch, and epilogue at the linked addresses.
+The remaining
 controller paths and their composition still need a behavioral proof
 against `pruneLoopM`.
 

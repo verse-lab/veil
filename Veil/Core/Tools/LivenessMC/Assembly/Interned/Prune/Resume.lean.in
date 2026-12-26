@@ -76,7 +76,7 @@ theorem linked_delivery (room : n + i.xs.length ≤ c.capacity)
     (mem : (scratch u ⋆ (Reserve 32 (passStack u) ⋆ (header c.pass 1 f ⋆
       (c.request q f h n ⋆ (payload c i ⋆ R))))) u.dmem) :
     Eventually (step1 code.toExecutable) (fun s =>
-      ∃ v, passStack v = passStack u ∧ v.regs.@{r12|X20}@.toBitVec = f ∧
+      ∃ v, passStack v = passStack u ∧ @{v.df = false ∧|}@ v.regs.@{r12|X20}@.toBitVec = f ∧
         SavedRegs u {v with regs := {v.regs with @{r12 := u.regs.r12|X20 := u.regs.X20}@}} ∧
         invoked v c.pass 1 f (c.response q f h n i.output ⋆ (payload c i ⋆ R)) s)
       ⟨u, code.toExecutable.addrOf @pc:drive_supply@⟩ := by
@@ -95,7 +95,7 @@ theorem linked_delivery (room : n + i.xs.length ≤ c.capacity)
     exact align
   rw [partition c i f R,← stack] at post
   refine eventually_weaken _ _ _ _ ?_ (linked_resume _ _ _ _ v ptr valid @FWD@post)
-  exact fun _ h => ⟨v,stack,top,saved,h⟩
+  exact fun _ h => ⟨v,stack,@DF@top,saved,h⟩
 
 def destination (result : W) : Nat :=
   if result = 2 then @pc:drive_pending@

@@ -1,0 +1,118 @@
+module
+
+public import PruneCaller
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Driver
+open GenericLace.Native DriveImage GenericLasso.Interned.Loop GenericLasso.Interned.Boundary
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 1500000
+set_option maxRecDepth 16384
+attribute [local instance] DriveImage.layout
+
+private theorem off24_8 (x : W) : x - 24#64 + 8#64 = x - 16#64 := by
+  rw [BitVec.sub_eq_add_neg, BitVec.add_assoc, BitVec.sub_eq_add_neg]
+  rfl
+
+attribute [local simp] off24_8
+
+/-- The prologue reserves separate controller and DFS stack space and
+branches on the phase at the public entry of the combined binary. -/
+theorem linked_enter (t : MachineData) (ra : Int64) (p phase : W) (R : Region)
+    (arg : call t ra p (wordAt p phase ⋆ R)) :
+    Eventually (step1 code.toExecutable) (fun s =>
+      s.pc = entryPC phase ∧ running t ra p (wordAt p phase ⋆ R) s.data) (enter t) := by
+  unfold enter
+  obtain ⟨⟨align, df, mem⟩, hp⟩ := arg
+  rw [reserve64,sep_assoc,sep_comm_l _ (Reserve 32 t.regs.rsp.toBitVec),sep_comm_l _ (Reserve 32 t.regs.rsp.toBitVec)] at mem
+  obtain ⟨⟨_, _, len0, slot0⟩, ⟨_, _, len1, slot1⟩, saved⟩ :=
+    save_two t.regs.rbx.toBitVec t.regs.r12.toBitVec mem
+  have access := saved
+  repeat rw [sep_comm_l _ (wordAt p phase)] at access
+  have readPhase : Cell p phase _ := ⟨_,access⟩
+  obtain ⟨_,readPhase⟩ := readPhase
+  sym only =>
+  kstep 2
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [-BitVec.toInt_sub, -BitVec.toNat_sub]
+    exact slot0
+  case h_len => exact len0
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [-BitVec.toInt_sub, -BitVec.toNat_sub]
+    exact slot1
+  case h_len => exact len1
+  kstep 2
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hp, -BitVec.toInt_sub, -BitVec.toNat_sub]
+    exact readPhase
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  unfold entryPC
+  rename_i v _
+  have test : (v == BitVec.zero 64) = true ↔ phase = 1 := by
+    simp (config := { zetaDelta := true }) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      BitVec.zero, BitVec.sub_eq_iff_eq_add]
+  simp only [test]
+  split
+  all_goals
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl,⟨_,?_,?_,df,hp,rfl,rfl,rfl,rfl,rfl⟩,?_⟩
+    · simp (config := {zetaDelta := true})
+    · simp (config := {zetaDelta := true}) [BitVec.toNat_sub]
+      simp at align
+      omega
+    · simp (config := {zetaDelta := true}) [-BitVec.toInt_sub,-BitVec.toNat_sub]
+      rw [localFrame,sep_assoc]
+      exact saved
+
+/-- The epilogue keeps the returned phase, the complete result payload
+and the 64 bytes of stack space supplied by the caller. -/
+theorem linked_leave (t : MachineData) (ra : Int64) (p result : W) (R : Region)
+    (s : MachineData) (h : running t ra p R s) (hr : RetU64 s result) :
+    Eventually (step1 code.toExecutable) (returned t ra result R)
+      ⟨s, code.toExecutable.addrOf @pc:drive_return@⟩ := by
+  obtain ⟨⟨_,sp',align,df,hp,hf,bp,h13,h14,h15⟩,mem⟩ := h
+  rw [localFrame,sep_assoc] at mem
+  obtain ⟨⟨_,srcPass⟩,⟨_,srcTop⟩,ret⟩ := restore mem (fun _ z => z)
+  rw [sep_comm_l,sep_comm_l (Reserve 32 _),←sep_assoc (Reserve 32 _),←reserve64] at ret
+  unfold RetU64 at hr
+  sym only =>
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [sp', -BitVec.toNat_sub, -BitVec.toInt_sub]
+    exact srcPass
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [sp', -BitVec.toNat_sub, -BitVec.toInt_sub]
+    exact srcTop
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [sp', -BitVec.toNat_sub, -BitVec.toInt_sub,
+      BitVec.add_comm (24#64), BitVec.sub_add_cancel]
+    exact ret
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨?_, ⟨?_, df, ⟨?_, bp, ?_, h13, h14, h15⟩, ?_⟩, hr⟩
+  · simp only [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]
+  · simp (config := { zetaDelta := true }) [sp', -BitVec.toNat_sub, -BitVec.toInt_sub, BitVec.add_comm (24#64), BitVec.sub_add_cancel]
+  · simp (config := { zetaDelta := true }) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  · simp (config := { zetaDelta := true }) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  · exact Owned.intro ret (Int.toBytes_length _ _)
+
+end GenericLasso.Interned.@ARCH@.Driver
