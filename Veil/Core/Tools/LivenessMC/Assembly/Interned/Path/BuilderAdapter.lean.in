@@ -1,0 +1,277 @@
+module
+
+public import PathBuilderABI
+import all Lasso.SCC.StreettPrune
+import all Kraken.Separation
+import Lean
+
+/-! Composition at the public ABI. The only interactions with the model
+are complete returns from the wrapper or from lasso_report. In particular
+the adapter never runs at an internal PC of the wrapper. -/
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path.Build.Handoff
+open GenericLace.Native HandoffImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Stitch GenericLasso.Interned.Path.Validate
+open GenericLasso.Interned.Boundary (header)
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 32768
+attribute [local instance] HandoffImage.layout PathImage.layout
+
+variable {σ : Type u} {L : Type w} [BEq σ] [Hashable σ] (d : Network σ) (j : Descriptor σ L)
+    (outer direct : Caller → Prop) (image : Executable)
+
+abbrev Embedded (part whole : Executable) :=
+  ∀ post z, Eventually (step1 part) post z → Eventually (step1 whole) post z
+
+def Installed (extra : Region) :=
+  ∃ phase mode base top x ans ext, extra = j.reserved d phase mode base top x ans ⋆ ext
+
+def payload (phase mode addr : W) (len : Nat) (extra body : Region) :=
+  header d.p phase mode ⋆ (body ⋆
+    (wordAt (d.p+8) addr ⋆ (wordAt (d.p+16) (.ofNat 64 len) ⋆ extra)))
+
+def Called (c : Caller) (phase mode addr : W) (len : Nat) (row extra body : Region) :=
+  outer c ∧ Installed d j extra ∧
+  @ABI@.Call 64 (payload d phase mode addr len (row ⋆ extra) body) c.ra c.orig ∧
+  ArgU64 c.orig d.p ∧ c.orig.regs.@LEN@.toBitVec = j.addr
+
+def Admitted (a : Activation) :=
+  a.ra = builderPC ∧ EntryAligned a.orig ∧
+  a.orig.regs.@CTX@.toBitVec = d.p ∧ a.orig.regs.@{r12|X20}@.toBitVec = j.addr ∧
+  ∃ c : Caller, outer c ∧ c.Parked (sp a.orig) a.orig ∧
+    ∃ extra, Installed d j extra ∧ a.extra = c.saved ⋆ extra
+
+def active (c : Caller) (phase mode addr : W) (len : Nat) (row extra : Region) (t : MachineData) :
+    Activation := ⟨t,builderPC,phase,mode,addr,len,row ⋆ (c.saved ⋆ extra)⟩
+
+def Running (phase : W) (body : Region) (s : MachineState) :=
+  s = Build.entry s.data ∧ ∃ a, Admitted d j outer a ∧
+    a.orig = s.data ∧ a.phase = phase ∧ a.Called d.p body
+
+variable {outer image}
+
+theorem nested {c : Caller} {phase mode addr : W} {len : Nat} {row extra body : Region}
+    (call : Called d j outer c phase mode addr len row extra body)
+    {s : MachineState} (inside : Nested c d.p j.addr
+      (payload d phase mode addr len (row ⋆ extra) body) s) :
+    let a := active c phase mode addr len row extra s.data
+    Admitted d j outer a ∧ a.Called d.p body := by
+  obtain ⟨ok,⟨ph,tag,base,top,x,ans,R,eq⟩,_⟩ := call
+  obtain ⟨_,park,builder,report,⟨align,h,mem⟩,arg⟩ := inside
+  refine ⟨⟨rfl,align,builder,report,c,ok,park,row ⋆ extra,?_,sep_comm_l _ _ _⟩,
+    ⟨align,h,?_⟩,arg⟩
+  · exact ⟨ph,tag,base,top,x,ans,row ⋆ R,by rw [eq,sep_comm_l]⟩
+  refine Eq.mp ?_ mem
+  apply congrArg (fun T : Region => T s.data.dmem)
+  unfold payload Activation.dataAt input
+  dsimp only [active,Activation.caller]
+  ac_rfl
+
+theorem initial {c : Caller} {phase mode addr : W} {len : Nat} {row extra body : Region}
+    (call : Called d j outer c phase mode addr len row extra body) :
+    Eventually (step1 code.toExecutable) (Running d j outer phase body) (start c.orig) := by
+  refine eventually_weaken _ _ _ _ ?_ (enter c call.2.2.1 call.2.2.2.1 call.2.2.2.2)
+  intro z inside
+  have work := nested d j call inside
+  exact ⟨inside.entry,_,work.1,rfl,rfl,work.2⟩
+
+variable (outer image)
+
+def source (v : σ) (body : Region) := wordAt (d.p+24) (d.ptr v) ⋆ body
+
+def Response (out mode : W) (v : σ) (body : Region) (s : MachineState) :=
+  ∃ c addr extra, s = start c.orig ∧ rowAddresses d.g v addr ∧
+    Called d j outer c out mode addr (d.g.succs v).toList.length
+      (orderedRow d.g d.ptr v addr) extra (source d v body)
+
+/-- A row request returns to the external caller. Its `source` points
+to the requested vertex. Reply by calling the same wrapper again. -/
+def Rows :=
+  ∀ {c out mode addr len extra body s} (v : σ), v ∈ d.g.scc →
+    (out = 1 ∨ out = 2) → outer c → Installed d j extra →
+    c.Returned out (payload d out mode addr len extra (source d v body)) s →
+    Cell (d.p+24) (d.ptr v) s.data.dmem →
+    Eventually (step1 image) (Response d j outer out mode v body) s
+
+variable {outer image}
+
+theorem reenter (embed : Embedded code.toExecutable image) {out mode : W} {v : σ} {body : Region}
+    (s : MachineState) (reply : Response d j outer out mode v body s) :
+    Eventually (step1 image) (Reentry d (Admitted d j outer) out mode v body) s := by
+  obtain ⟨c,addr,extra,rfl,addresses,call⟩ := reply
+  refine embed _ _ (eventually_weaken _ _ _ _ ?_ (enter c call.2.2.1 call.2.2.2.1 call.2.2.2.2))
+  intro z inside
+  have work := nested d j call inside
+  exact ⟨inside.entry,addr,c.saved ⋆ extra,builderPC,addresses,work⟩
+
+theorem row_handler (embed : Embedded code.toExecutable image) (rows : Rows d j outer image) :
+    Handler d (Admitted d j outer) image := by
+  intro a s mode out body v inside which ok ret cell
+  obtain ⟨pc,_,_,_,c,allowed,park,extra,installed,eq⟩ := ok
+  have request : Leaving c builderPC out
+      (payload d out mode a.addr a.len extra (source d v body)) s := by
+    obtain ⟨target,⟨hs,@DF@ regs,mem⟩,r⟩ := ret
+    refine ⟨target.trans pc,a.orig,park,⟨hs,@DF@ regs,?_⟩,r⟩
+    refine Eq.mp ?_ mem
+    apply congrArg (fun T : Region => T s.data.dmem)
+    unfold payload source Activation.dataAt input
+    rw [eq]
+    dsimp only [Activation.caller]
+    ac_rfl
+  have ne : out ≠ 4 := by rcases which with rfl | rfl <;> decide
+  refine eventually_trans _ _ _ _ (embed _ _ (skip c ne s request)) ?_
+  rintro y ⟨exit,mem⟩
+  refine eventually_trans _ _ _ _ (embed _ _ (leave c _ exit)) ?_
+  rintro z ⟨external,unchanged⟩
+  rw [←mem,←unchanged] at cell
+  exact eventually_trans _ _ _ _ (rows v inside which allowed installed external cell)
+    (reenter d j embed)
+
+def held (outer : Caller → Prop) : Keep := fun R p t => ∃ c, outer c ∧ c.keep R p t
+
+theorem held_stable : Stable (held outer) := by
+  constructor
+  · rintro R p t u ⟨c,allowed,k⟩ reg
+    exact ⟨c,allowed,c.stable.regs k reg⟩
+  · rintro R p t S ⟨c,allowed,k⟩
+    exact ⟨c,allowed,c.stable.more S k⟩
+
+theorem protect (a : Activation) (admit : Admitted d j outer a) :
+    Protected d j (held outer) a := by
+  obtain ⟨pc,align,builder,report,c,allowed,park,ext,⟨ph,mode,b,t,x,ans,R,he⟩,eq⟩ := admit
+  rw [he,sep_comm_l] at eq
+  exact ⟨⟨pc,align,builder,report,ph,mode,b,t,x,ans,c.saved ⋆ R,eq⟩,
+    ph,mode,b,t,x,ans,c.saved ⋆ R,eq,c,allowed,park,R,rfl⟩
+
+variable (outer image)
+
+def Allowed (R : Region) (t : MachineData) (ra : Int64) :=
+  (ra = reportPC ∧ held outer R (sp t) t) ∨ direct ⟨t,ra⟩
+
+variable (r : Job σ L) (p : W)
+
+/-- The first report returns through the wrapper's 64-byte frame.
+A resumed report returns directly through its 32-byte frame. -/
+def Exited (out : Validate.Output) (a : Answer) (z : MachineState) :=
+  ∃ (c : Caller) (extra : Region),
+    (outer c ∧ c.Returned out.code
+      (header p out.code out.phase ⋆ r.body p out.x a extra) z) ∨
+    (direct c ∧ Driver.Returned r p out a extra c.orig c.ra z)
+
+def Reported (verdict : Bool) (z : MachineState) :=
+  ∃ out a, Exited outer direct r p out a z ∧ out.code = if verdict then 4 else 0
+
+def Answered (phase : W) (x : Walker) (src dst : σ) (s : MachineState) :=
+  s = Driver.entry s.data ∧ ∃ ext ra, direct ⟨s.data,ra⟩ ∧
+    Driver.Called r p phase x (Validate.answer r.s (r.closing phase) (src,dst)) ext s.data ra
+
+/-- Only edge membership and labels are supplied at report returns.
+The source and target addresses survive both kinds of return. -/
+def Edges :=
+  ∀ {s x a phase} (src dst : σ), (phase = 1 ∨ phase = 2) →
+    Exited outer direct r p ⟨phase,phase,x⟩ a s →
+    Cell (p+104) x.cur.head s.data.dmem →
+    Cell (x.cur.head-8) (r.ptr src) s.data.dmem →
+    Cell (p+128) (r.ptr dst) s.data.dmem →
+    Eventually (step1 image) (Answered direct r p phase x src dst) s
+
+variable {outer direct image r p}
+
+omit [BEq σ] [Hashable σ] in
+theorem exit_report (embed : Embedded code.toExecutable image) {ext t ra u out a}
+    (ok : Allowed outer direct ext t ra) (ret : Driver.Returned r p out a ext t ra u) :
+    Eventually (step1 image)
+      (fun z => Exited outer direct r p out a z ∧ z.data.dmem = u.data.dmem) u := by
+  rcases ok with ⟨rfl,c,allowed,park,extra,rfl⟩ | ok
+  · have exit : Leaving c reportPC out.code
+        (header p out.code out.phase ⋆ r.body p out.x a extra) u := by
+      obtain ⟨pc,⟨hs,@DF@ regs,mem⟩,result⟩ := ret
+      refine ⟨pc,t,park,⟨hs,@DF@ regs,?_⟩,result⟩
+      refine Eq.mp ?_ mem
+      apply congrArg (fun T : Region => T u.data.dmem)
+      unfold Job.body
+      ac_rfl
+    refine embed _ _ (eventually_weaken _ _ _ _ ?_ (leave c _ exit))
+    rintro z ⟨done,mem⟩
+    exact ⟨⟨c,extra,.inl ⟨allowed,done⟩⟩,mem⟩
+  exact .done _ ⟨⟨⟨t,ra⟩,ext,.inr ⟨ok,ret⟩⟩,rfl⟩
+
+omit [Hashable σ] in
+theorem edge_handler (embed : Embedded code.toExecutable image)
+    (edges : Edges outer direct image r p) :
+    Driver.Handler r p (Allowed outer direct) image := by
+  intro ext t ra u x a phase src dst which ok ret head left right
+  refine eventually_trans _ _ _ _ (exit_report embed ok ret) ?_
+  rintro z ⟨done,mem⟩
+  rw [←mem] at head left right
+  refine eventually_weaken _ _ _ _ ?_ (edges src dst which done head left right)
+  rintro y ⟨pc,extra,link,valid,call⟩
+  exact ⟨pc,extra,link,.inr valid,call⟩
+
+omit [BEq σ] [Hashable σ] in
+theorem finish_report (embed : Embedded code.toExecutable image) {verdict : Bool} :
+    ∀ z, Driver.Observed r p (Allowed outer direct) verdict z →
+      Eventually (step1 image) (Reported outer direct r p verdict) z := by
+  rintro z ⟨ext,t,ra,out,a,ok,ret,eq⟩
+  refine eventually_weaken _ _ _ _ ?_ (exit_report embed ok ret)
+  exact fun _ h => ⟨out,a,h.1,eq⟩
+
+variable [LawfulBEq σ] [LawfulHashable σ] [Inhabited σ]
+
+/-- At the public entry, reconstruction and validation run in the same
+image. Model steps are needed only at row or edge requests. Their code
+may be arbitrary as long as it implements the two external interfaces.
+At the public return the physical witness and verdict determine the
+same result as Lean's buildResult, including the anchor and count. -/
+theorem linked_begin_report
+    (embed : Embedded code.toExecutable image)
+    (embed_path : Embedded PathImage.code.toExecutable image)
+    (valid : j.Valid d) (graph : d.g = j.s.graph) (fit : j.s.count ≤ 128)
+    (w : Scratch σ) (capacity : w.Fit d) (fresh : w.stamp+j.s.count+3 < 2^64)
+    (slots : List W) (room : (j.s.count+2)*(d.keys.length+1) ≤ slots.length)
+    (short : slots.length < 2^60)
+    (rows : Rows d j outer image)
+    (edges : Edges outer direct image (j.job d j.s.cycle) j.addr)
+    (c : Caller) {extra : Region}
+    (call : Called d j outer c 0 0 0 0 emp extra
+      (layoutAt d (init (d.ptr d.g.anchor) d.base j.s.count) w (wordsAt d.base slots)))
+    (explored : Nat) :
+    encoding code = some bytes ∧
+    ∃ verdict : Bool,
+      Eventually (step1 image) (Reported outer direct (j.job d j.s.cycle) j.addr verdict)
+        (start c.orig) ∧
+      buildResult j.s.cs j.s.cycGraph j.s.succs j.s.edgeMarks j.s.starts j.s.wit j.s.options
+          j.s.anchor j.stem explored =
+        if verdict then .nonEmpty j.stem (j.s.anchor :: j.s.cycle) else .empty explored := by
+  have fits := validCycle d j valid graph fit (Nat.lt_of_le_of_lt room short)
+  obtain ⟨_,verdict,run,result⟩ :=
+    linked_buildResult (j.job d j.s.cycle) fits j.addr rfl explored
+  refine ⟨encoded,verdict,?_,result⟩
+  refine eventually_trans _ _ _ _ (embed _ _ (initial d j call)) ?_
+  rintro z ⟨pc,a,ok,orig,phase,arg⟩
+  rw [pc,←orig]
+  have cycle := (linked_reconstruct_with_handler d j.s.count fit w capacity fresh slots room short
+    a phase arg image embed_path (Admitted d j outer) (row_handler d j embed rows) ok).2
+  rw [graph] at cycle
+  refine eventually_trans _ _ _ _ cycle ?_
+  intro y delivered
+  have invoke := transfer d j (held outer) held_stable (protect d j) delivered
+  refine eventually_trans _ _ _ _ (embed _ _ invoke) ?_
+  rintro u ⟨entry,x,ans,R,reserved,call⟩
+  rw [entry]
+  have work := (run x ans R u.data reportPC call).compose (edge_handler embed edges) embed_path
+    (.inl ⟨rfl,reserved⟩)
+  exact eventually_trans _ _ _ _ work (finish_report embed)
+
+open Lean in
+run_meta do
+  let used ← collectAxioms ``linked_begin_report
+  unless used.all (#[``propext,``Classical.choice,``Quot.sound].contains ·) do
+    throwError "Unexpected axioms in linked_begin_report: {used}"
+  IO.println s!"linked_begin_report uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Path.Build.Handoff

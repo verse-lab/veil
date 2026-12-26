@@ -210,7 +210,7 @@ def Leaving (pc : Int64) (n : W) (R : Region) (z : MachineState) :=
 
 theorem skip {n : W} {R : Region} (more : n ≠ 4) :
     ∀ z, Leaving c builderPC n R z →
-      Eventually (step1 code.toExecutable) (Leaving c reportPC n R) z := by
+      Eventually (step1 code.toExecutable) (fun u => Leaving c reportPC n R u ∧ u.data.dmem = z.data.dmem) z := by
   rintro ⟨s,pc⟩ ⟨hpc,t,park,ret,r⟩
   dsimp only at hpc ret r
   subst pc
@@ -223,11 +223,11 @@ theorem skip {n : W} {R : Region} (more : n ≠ 4) :
     exact more
   simp only [branch,ite_true]
   sym only => kstep 0; tactic =>
-  exact .done _ ⟨rfl,t,park,ret,r⟩
+  exact .done _ ⟨⟨rfl,t,park,ret,r⟩,rfl⟩
 
 theorem leave {n : W} {R : Region} :
     ∀ z, Leaving c reportPC n R z →
-      Eventually (step1 code.toExecutable) (c.Returned n R) z := by
+      Eventually (step1 code.toExecutable) (fun u => c.Returned n R u ∧ u.data.dmem = z.data.dmem) z := by
   rintro ⟨s,pc⟩ ⟨hpc,t,park,⟨hs,@DF@ regs,mem⟩,hr⟩
   dsimp only at hpc hs @{df|}@ regs mem hr
   subst pc
@@ -273,7 +273,7 @@ theorem leave {n : W} {R : Region} :
   case h_len => exact Int.toBytes_length _ _
   kstep 0
   tactic =>
-  refine .done _ ⟨?_,⟨?_,df,⟨?_,bp.trans rbp,?_,h13.trans r13,h14.trans r14,h15.trans r15⟩,?_⟩,hr⟩
+  refine .done _ ⟨⟨?_,⟨?_,df,⟨?_,bp.trans rbp,?_,h13.trans r13,h14.trans r14,h15.trans r15⟩,?_⟩,hr⟩,rfl⟩
   · simp only [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]
   · simp (config := {zetaDelta := true}) [hs,-BitVec.toNat_sub,-BitVec.toInt_sub,
       BitVec.add_comm (24#64),BitVec.sub_add_cancel]
@@ -327,8 +327,8 @@ theorem leave {n : W} {R : Region} :
   case h_len => exact Int.toBytes_length _ _
   kstep 2
   tactic =>
-  refine .done _ ⟨?_,⟨?_,⟨?_,?_,u21.trans r21,u22.trans r22,u23.trans r23,u24.trans r24,
-    u25.trans r25,u26.trans r26,u27.trans r27,u28.trans r28,u29.trans r29⟩,?_⟩,hr⟩
+  refine .done _ ⟨⟨?_,⟨?_,⟨?_,?_,u21.trans r21,u22.trans r22,u23.trans r23,u24.trans r24,
+    u25.trans r25,u26.trans r26,u27.trans r27,u28.trans r28,u29.trans r29⟩,?_⟩,hr⟩,rfl⟩
   · simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
     rw [park.link]
     apply Int64.toBitVec_inj.mp

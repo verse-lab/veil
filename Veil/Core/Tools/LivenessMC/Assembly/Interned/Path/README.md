@@ -25,6 +25,8 @@ outside the proof. [Path.h](Path.h) defines the call arguments.
 | Recover a forward path from physical parent links | [linked_emit](Emit.lean.in) |
 | Order the searches, consume marks, drop the duplicate endpoint | [linked_stitchCycleAt](Route.lean.in) |
 | Run the entire cycle construction on demand | [linked_reconstruct_with_handler](BuilderComplete.lean.in) |
+| Run from the wrapper entry through the final public return | [linked_begin_report](BuilderAdapter.lean.in) |
+| Save and restore the caller's stack and registers | [enter and leave](BuilderABI.lean.in) |
 | Read back the anchor and loop in memory | [readback](BuilderTransfer.lean.in) |
 | Transfer the loop to validation in the combined ELF | [linked_handoff](BuilderHandoff.lean.in) |
 | Interpret the retained component and selected options | [Snapshot.result_eq](WitnessResult.lean) |
@@ -106,6 +108,15 @@ than `2^60` pointers. [Descriptor.Valid](WitnessTransfer.lean) describes
 the pointer equality and size requirements across these ranges.
 [linked_handoff](BuilderHandoff.lean.in) starts at the builder's return
 into the wrapper and follows the four stores and call into validation.
+[linked_begin_report](BuilderAdapter.lean.in) covers the entire wrapper,
+starting at its public entry. The wrapper reserves 64 bytes on the stack,
+including space for the nested calls. Direct report calls reserve 32 bytes.
+The `Rows` and `Edges` contracts require an executable handler at the
+external caller's return address. Each request supplies memory containing
+the actual source or endpoint pointers. For the final verdict the proof
+restores the original caller's registers and exposes the physical stem
+and cycle as well as equality to Lean's `buildResult`.
+
 The [combined test suite](Test.c) exercises this path for acceptance,
 rejection on a stem or loop edge and an empty loop.
 
