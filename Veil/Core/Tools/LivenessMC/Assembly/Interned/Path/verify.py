@@ -14,8 +14,8 @@ sys.path.insert(0, str(HERE.parent))
 import check as dfs
 from check import image, library
 
-ROUTINES = [("Pick", "lasso_pick")]
-COMMON = ["WitnessPick"]
+ROUTINES = [("Pick", "lasso_pick"), ("Enqueue", "lasso_enqueue")]
+COMMON = ["WitnessPick", "WitnessQueue", "WitnessAppend"]
 
 
 def build(arch, out, cross):
@@ -54,7 +54,7 @@ def verify(arch, root, paths, cross, qemu):
     library.compile_module(HERE.parent / "Encoding" / f"PassEncoding{arch}.lean", out, paths, quiet=True)
     library.compile_module(out / "PathImage.lean", out, paths, quiet=True)
     for stem, _ in ROUTINES:
-        library.compile_module(out / f"Path{stem}.lean", out, paths)
+        library.compile_module(out / f"Path{stem}.lean", out, paths, quiet=True)
     names = ", ".join(f"``linked_{name.removeprefix('lasso_')}" for _, name in ROUTINES)
     imports = "".join(f"import Path{stem}\n" for stem, _ in ROUTINES)
     src = out / "AuditPath.lean"
@@ -86,6 +86,7 @@ def main():
     print(f"Build directory: {root}", flush=True)
     common = os.pathsep.join([str(root), paths[native]])
     library.compile_module(HERE.parent / "Scan/Scan.lean", root, common, quiet=True)
+    library.compile_module(HERE.parent / "Stack/Stack.lean", root, common, quiet=True)
     for module in COMMON:
         library.compile_module(HERE / f"{module}.lean", root, common)
     with ThreadPoolExecutor(max_workers=2) as pool:

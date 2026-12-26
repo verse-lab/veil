@@ -17,7 +17,27 @@ static void check_pick(void) {
     assert(!lasso_pick(row, 4, 0, 0));
 }
 
+static void check_enqueue(void) {
+    const Word gen = UINT64_MAX - 2, stamp = UINT64_MAX - 1;
+    Word a[] = {0, gen}, b[] = {0, gen}, c[] = {0, 0}, d[] = {0, gen};
+    PathEdge row[] = {{a,0,1},{c,1,1},{a,0,1},{b,1,1},{c,0,0},{d,0,0},{d,0,0}};
+    PathSlot q[6] = {0};
+    assert(lasso_enqueue(NULL, 0, q, NULL, gen, stamp) == q);
+    PathSlot *next = lasso_enqueue(row, 3, q, NULL, gen, stamp);
+    assert(next == q + 2 && q[0].target == a && q[1].target == a);
+    assert(!q[0].parent && !q[1].parent && a[0] == stamp && !c[0]);
+    next = lasso_enqueue(row, 7, next, q, gen, stamp);
+    assert(next == q + 4 && q[2].target == b && q[3].target == d);
+    assert(q[2].parent == q && q[3].parent == q && b[0] == stamp && d[0] == stamp);
+    assert(lasso_enqueue(row, 7, next, q + 1, gen, stamp) == next);
+    assert(!q[4].target && !q[4].parent && !c[0]);
+    next = lasso_enqueue(row + 5, 2, next, q + 3, gen, 0);
+    assert(next == q + 5 && q[4].target == d && q[4].parent == q + 3 && !d[0]);
+    assert(!q[5].target && !q[5].parent);
+}
+
 int main(void) {
+    check_enqueue();
     check_pick();
     puts("Lasso witness path tests passed");
     return 0;
