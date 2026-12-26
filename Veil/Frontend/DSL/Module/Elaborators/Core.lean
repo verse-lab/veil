@@ -767,14 +767,13 @@ private def mkSimulateCall (em : ExecutableModule) (instantiation theoryTerm : T
     (cfg : ModelChecker.Simulation.SimulateConfig) : CommandElabM Term := do
   let cfgTerm ← `($(mkIdent ``Veil.ModelChecker.Simulation.SimulateConfig.mk)
       $(quote cfg.numTraces) $(quote cfg.maxSteps) $(quote cfg.seed))
-  let runtimeCallExpr ← mkExecutionCall em instantiation theoryTerm fun ectx =>
-    `(($(mkIdent ``Veil.ModelChecker.Simulation.simulateWithProgress)
-        $(ectx.sysWithoutLog) $(ectx.searchParams) $(ectx.theoryArg) $cfgTerm : _ → _ → IO _))
   let resultIdent := mkVeilImplementationDetailIdent `simulateRuntimeResult
-  `(fun (_ : Option Lace.ParallelConfig)
-      (progressInstanceId : Nat) (cancelToken : IO.CancelToken) (finish : Lean.Json → IO _) => do
-    let $resultIdent ← ($runtimeCallExpr progressInstanceId cancelToken)
-    finish ($(mkIdent ``Veil.ModelChecker.Simulation.SimulateResult.toDisplayJson) $resultIdent))
+  mkExecutionCall em instantiation theoryTerm fun ectx =>
+    `(fun (_ : Option Lace.ParallelConfig)
+        (progressInstanceId : Nat) (cancelToken : IO.CancelToken) (finish : Lean.Json → IO _) => do
+      let $resultIdent ← ($(mkIdent ``Veil.ModelChecker.Simulation.simulateWithProgress)
+        $(ectx.sysWithoutLog) $(ectx.searchParams) $(ectx.theoryArg) $cfgTerm progressInstanceId cancelToken)
+      finish ($(mkIdent ``Veil.ModelChecker.Simulation.SimulateResult.toDisplayJson) $resultIdent $(ectx.theoryArg)))
 
 private structure ExecutionCallCommandContext (Config : Type) where
   executable : ExecutableModule
