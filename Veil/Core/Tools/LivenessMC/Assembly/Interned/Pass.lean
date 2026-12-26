@@ -17,10 +17,10 @@ open Lasso Lasso.InternNat
 variable {σ : Type u} {L : Type w} {μ : Type x}
   [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ] [Inhabited σ]
 
-private def fresh (idx : Std.HashMap σ Nat) (dead : Std.HashSet σ) (v : σ) : Bool :=
+@[expose] public def fresh (idx : Std.HashMap σ Nat) (dead : Std.HashSet σ) (v : σ) : Bool :=
   idx[v]?.isNone && !dead.contains v
 
-private def remaining (keys : List σ) (a : StreettAuxF σ) :=
+@[expose] public def remaining (keys : List σ) (a : StreettAuxF σ) :=
   (keys.filter (fresh a.liveIndex a.dead)).length
 
 omit [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ] [Inhabited σ] in
@@ -91,7 +91,7 @@ private theorem pop_le (keys : List σ) (cs : CompiledSpec σ L) (cr : Nat)
     split <;> exact monotone
   split <;> exact Nat.le_refl _
 
-private def work : List (Frame σ Nat) → Nat
+@[expose] public def work : List (Frame σ Nat) → Nat
   | [] => 0
   | f :: fs => (f.val.succ.size - f.val.idx) + 1 + work fs
 

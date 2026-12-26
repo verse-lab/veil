@@ -245,7 +245,8 @@ def main():
         for name in ("Pass", "Close", "Counts", "Recorded", "Scan/Retained", "Boundary/StartMemory",
                      "Boundary/ResumeMemory", "Boundary/Reuse", "Boundary/ChildMemory",
                      "Boundary/ExpansionMemory", "Flush/Component", "RecordedInv", "Boundary/Slices",
-                     "Boundary/Cut", "Boundary/Witness", "Boundary/Stem", "Boundary/RootList", "Boundary/ParentMemory"):
+                     "Boundary/Cut", "Boundary/Witness", "Boundary/Stem", "Boundary/RootList", "Boundary/ParentMemory",
+                     "Loop/Trace", "Loop/History", "Loop/Buffer", "Loop/Invariant"):
             library.compile_module(HERE / f"{name}.lean", root, shared, quiet=True)
         library.compile_module(HERE / "AuditPass.lean", root, shared)
         jobs = [pool.submit(check, arch, f, root, paths[arch]) for f in PROOFS for arch in targets]
