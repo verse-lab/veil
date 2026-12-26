@@ -98,7 +98,7 @@ private theorem pick_scratch (ptr : σ → W) {k : σ} {keys : List σ} (hk : k 
     rw [Capture.scratch,List.erase_cons_tail (by simpa using h),Capture.scratch]
     rw [ih ((List.mem_cons.mp hk).resolve_left (Ne.symm h)),sep_comm_l]
 
-private theorem take_scratch (ptr : σ → W) {keys part : List σ}
+theorem take_scratch (ptr : σ → W) {keys part : List σ}
     (nd : part.Nodup) (sub : part ⊆ keys) :
     ∃ G, Capture.scratch ptr keys = Capture.scratch ptr part ⋆ G := by
   induction part generalizing keys with
