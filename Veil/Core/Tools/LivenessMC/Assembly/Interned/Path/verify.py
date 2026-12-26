@@ -20,7 +20,7 @@ ROUTINES = [("Pick", "lasso_pick"), ("Enqueue", "lasso_enqueue"), ("Restore", "l
             ("Validate", "lasso_validate"), ("Driver", "lasso_report"), ("Builder", "lasso_reconstruct")]
 COMMON = ["WitnessPick", "WitnessQueue", "WitnessAppend", "WitnessRestore", "WitnessCursor",
           "WitnessWindow", "WitnessSearch", "WitnessReuse", "WitnessStitch", "WitnessControl", "WitnessCapacity", "WitnessSteps", "WitnessProbe", "WitnessEmit",
-          "WitnessResult", "WitnessFair", "WitnessValidate", "WitnessShape", "WitnessSummary", "WitnessWalker", "WitnessReport", "WitnessVerdict", "WitnessDriver", "WitnessRun", "WitnessPlan", "WitnessBuilder", "WitnessMatch", "WitnessRoute"]
+          "WitnessResult", "WitnessFair", "WitnessValidate", "WitnessShape", "WitnessSummary", "WitnessWalker", "WitnessReport", "WitnessVerdict", "WitnessDriver", "WitnessRun", "WitnessPlan", "WitnessBuilder", "WitnessMatch", "WitnessRoute", "WitnessTransfer"]
 PROOFS = [*ROUTINES[:-2], ("Wrapper", "lasso_report_abi"), ("DriverShape", "lasso_report_shape"), ("Search", "lasso_bfsFindPath"), ("Compose", "lasso_bfs_with_handlers"),
           ("Route", "lasso_stitchCycleAt"), ("Report", "lasso_validationWalk"),
           ("DriverSend", "lasso_report_accept"), ("DriverStart", "lasso_report_start"), ("DriverRoute", "lasso_report_route"),
@@ -47,7 +47,8 @@ PROOFS = [*ROUTINES[:-2], ("Wrapper", "lasso_report_abi"), ("DriverShape", "lass
           ("BuilderConnector", "lasso_reconstruct_connector"),
           ("BuilderFinish", "lasso_reconstruct_finish"),
           ("BuilderRoute", "lasso_reconstruct_route"),
-          ("BuilderComplete", "lasso_reconstruct")]
+          ("BuilderComplete", "lasso_reconstruct"),
+          ("BuilderTransfer", "lasso_reconstruct_transfer")]
 
 
 def program(arch):
