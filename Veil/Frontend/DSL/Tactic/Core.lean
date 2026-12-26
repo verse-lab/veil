@@ -17,6 +17,8 @@ public meta section
 open Lean Elab Tactic Meta Simp Tactic.TryThis Parser.Tactic
 namespace Veil
 
+open Lace (IteratedProd)
+
 abbrev AccumulatedTacticKinds := [``Lean.Parser.Tactic.tacticSeq, `tactic, `tactic.seq]
 
 /-- State for accumulating tactic syntax. Essentially an array of `tacticSeq`

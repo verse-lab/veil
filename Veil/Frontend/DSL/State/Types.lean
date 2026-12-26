@@ -2,6 +2,7 @@ module
 
 public import Veil.Util.DecidableQuantifiers
 public import Veil.Util.Equiv
+public import Veil.Util.IteratedProd
 public import Veil.Util.List
 public meta import Veil.Frontend.DSL.Module.Names
 public import Veil.Util.Deriving
@@ -17,6 +18,7 @@ public import Std.Data.ExtTreeSet.Lemmas
 
 namespace Veil
 
+open Lace (IteratedProd)
 open scoped Veil.TermReduce
 
 section EfficientIteratedProd
@@ -66,13 +68,6 @@ end EfficientIteratedProd
 
 section IteratedArrow
 
-/-- An iterated function type. This is explicitly recursive and reducible so
-low-transparency elaboration can expose its arrow structure without unfolding
-`List.foldr`. -/
-@[reducible] def IteratedArrow (codomain : Type) : List Type → Type
-  | [] => codomain
-  | t :: ts => t → IteratedArrow codomain ts
-
 def IteratedArrow.curry {codomain : Type} {ts : List Type}
   (k : (IteratedProd ts) → codomain) : IteratedArrow codomain ts :=
   match ts with
@@ -110,19 +105,6 @@ end IteratedArrow
 
 section IteratedProd
 
--- NOTE: this should have some effect like deforestation, compared to using
--- `cartesianProduct` directly
--- TODO this might be too ... specific? or for monad?
-def IteratedProd.foldMap {α : Type} {ts : List Type}
-  (init : α) (f : IteratedArrow (α → α) ts)
-  (elements : IteratedProd <| ts.map (Unit → List ·)) : α :=
-  match ts, elements with
-  | [], _ => f init
-  | _ :: _, (lis, elements) =>
-    let liss := lis ()
-    liss.foldl (init := init) fun a b =>
-      IteratedProd.foldMap a (f b) elements
-
 theorem IteratedProd.foldMap_eq_cartesianProduct {α : Type} {ts : List Type}
   (init : α) (f : IteratedArrow (α → α) ts) (g : α → IteratedProd ts → α)
   (eq : ∀ a p, f.uncurry p a = g a p)
@@ -134,7 +116,7 @@ theorem IteratedProd.foldMap_eq_cartesianProduct {α : Type} {ts : List Type}
   | cons t ts ih =>
     rcases elements with ⟨lis, elements⟩
     simp [IteratedProd.foldMap, IteratedProd.cartesianProduct, IteratedProd.fold, ih]
-    generalize (fold [()] (fun {tya tyb} x => (x ()).product) elements) = subprods
+    generalize (IteratedProd.fold [()] (fun {tya tyb} x => (x ()).product) elements) = subprods
     generalize (lis ()) = lis'
     induction lis' generalizing init with
     | nil => rfl
@@ -145,9 +127,6 @@ theorem IteratedProd.foldMap_eq_cartesianProduct {α : Type} {ts : List Type}
       rw [ih]
       congr 1
       exact congrArg (fun h => List.foldl h init subprods) (funext fun a => funext fun p => eq a (x, p))
-
-def IteratedProd.allComplete {ts : List Type} (elements : IteratedProd (ts.map (Unit → List ·))) : Prop :=
-  elements.fold True (fun lis acc => (∀ a, a ∈ lis ()) ∧ acc)
 
 theorem IteratedProd.cartesianProduct_complete {ts : List Type}
     {elements : IteratedProd (ts.map (Unit → List ·))}

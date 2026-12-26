@@ -33,6 +33,8 @@ representations.
 
 namespace Veil
 
+open Lace (IteratedProd)
+
 section Interface
 
 variable (FieldDomain : List Type) (FieldCodomain : Type)
