@@ -7,7 +7,6 @@
 #include "../Path/Path.h"
 #include "Api.h"
 #endif
-#include <stdlib.h>
 
 typedef struct {
     Word *slots, **roots, **stem, **cycle;

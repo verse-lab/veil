@@ -4,8 +4,6 @@
 #include "../Prune/Drive.h"
 #include "Api.h"
 #endif
-#include <stdlib.h>
-#include <string.h>
 
 Word lasso_cross(Pass *);
 

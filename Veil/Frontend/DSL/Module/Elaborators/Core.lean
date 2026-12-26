@@ -1035,7 +1035,7 @@ def elabTemporalCheckAssembly : CommandElab := fun stx => withStreamingInfo stx 
   let theoryTermOpt : Option Term := if stx[4].isNone then none else some ⟨stx[4][0]⟩
   let name := if stx[5].isNone then mkIdent `temporalAssemblyModel else ⟨stx[5][1]⟩
   unless (Lean.Parser.Tactic.getConfigItems stx[6]).isEmpty do
-    throwErrorAt stx[6] "Temporal assembly uses the linear-space SCC checker. Omit the checker options."
+    throwErrorAt stx[6] "Temporal assembly uses Lasso's fairness router. Omit the checker options."
   let mod ← getCurrentModule (errMsg := "Use #temporal_check assembly inside a Veil module.")
   mod.throwIfSpecNotFinalized
   let properties ← selectLivenessProperties mod selection
@@ -1057,14 +1057,14 @@ def elabTemporalCheckAssembly : CommandElab := fun stx => withStreamingInfo stx 
   let props := String.intercalate ", " (properties.map fun p => p.name.toString).toList
   let cycle := script.replace "Assembly/lace.py" "LivenessMC/Assembly/Cycle/cycle.py"
   let mode := if veil.assembly.proofOnly.get (← getOptions) then "Proof target only."
-    else "Running experimental SCC search with the trusted compiled model. The proof task uses verified cycle search."
+    else "Running the verified Lasso routines with a trusted compiled model and adapter."
   let folder := (System.FilePath.mk script).parent.get!
   let setup ← Assembly.workspace folder decl true
     s!"python3 {cycle} init {source} {assemblyArg decl.toString} --product"
   logInfo m!"Temporal assembly proof task for {decl}. {mode}\n\
     Properties in declaration order: {props}\nActions: {String.intercalate ", " em.actionLabels.toList}\n\n\
     {setup}\n\
-    The linked function must return a decoded answer satisfying model.Sound for every selected property.\n\
+    The separate cycle proof task requires a decoded answer satisfying model.Sound for every selected property.\n\
     Implement the indexed product edges on demand \
     in optimized x86-64 or ARM64 assembly. Prove linked_correct against the selected Veil \
     properties, including the acceptance marks. Keep the generic FIFO and cycle monitor unchanged."

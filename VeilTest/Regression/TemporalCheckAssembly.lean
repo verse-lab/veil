@@ -60,7 +60,7 @@ temporal [trivial] □ ⊤
 #guard_msgs (substring := true) in
 #temporal_check assembly { node := Fin 2 } { allowed := true } as rejected
 
-/-- error: Temporal assembly uses the linear-space SCC checker. -/
+/-- error: Temporal assembly uses Lasso's fairness router. -/
 #guard_msgs (substring := true) in
 #temporal_check assembly { node := Fin 2 } { allowed := true } (route := .prune)
 end TemporalAssembly
