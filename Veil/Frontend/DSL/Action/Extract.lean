@@ -3,6 +3,7 @@ module
 public meta import Veil.Frontend.DSL.Module.Util
 public meta import Veil.Frontend.DSL.Module.Names
 public import Veil.Core.Tools.ModelChecker.ExecutionOutcome
+public import Veil.Core.Tools.ModelChecker.Concrete.Picks
 public import Veil.Frontend.DSL.Action.Semantics.WP
 
 public import Veil.Frontend.DSL.State.Types
@@ -431,7 +432,7 @@ private def bindersToInjectForExecution [AddMessageContext m] [MonadOptions m] [
     ConcreteRepConfig.domainLawfulFieldRepInstances ConcreteRepConfig.codomainLawfulFieldRepInstances
     #[``Repr, ``Display, ``Enumeration] #[``Inhabited, ``DecidableEq] false
   -- Whether picks are logged is up to the caller: the model checker searches with the log off,
-  -- and recovers traces with it on
+  -- and looks up the picks of a trace with it on
   return binders.push (← `(bracketedBinder| [$(mkCIdent ``LogSwitch)]))
 
 def runGenExtractCommand (mod : Veil.Module) (cfg : ExecutableConfig := {}) : CommandElabM Unit := do
@@ -824,8 +825,8 @@ end RuntimeExtraction
 
 /-- The executable model of the module, as two definitions that take the same arguments:
 `enumerableTransitionSystem`, which labels each transition with its label alone, and `pickSource`,
-the same initial states and transitions with the picks that led to them, from which recovery takes
-the picks of a counterexample trace. -/
+the same initial states and transitions with the picks that led to them, where the picks of a
+counterexample trace are looked up. -/
 meta def Module.assembleEnumerableTransitionSystem [Monad m] [MonadQuotation m] [MonadExceptOf Exception m] [AddErrorMessageContext m] [MonadTrace m] [MonadEnv m] [MonadOptions m] [AddMessageContext m] (mod : Module) : m (Array Command) := do
   mod.throwIfAlreadyDeclared enumerableTransitionSystemName
   mod.throwIfAlreadyDeclared pickSourceName

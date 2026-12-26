@@ -43,7 +43,7 @@ def searchResult [fp : StateFingerprint σ σₕ]
     -- No violation found within depth bound; report number of states explored
     .reachedDepthBound ctx.completedDepth distinctCount
   | some .cancelled =>
-    -- Search was cancelled by the user
+    -- The monitor stopped the search
     .cancelled
   | some .normal => .normal distinctCount
   | none => absurd h_fin (by simp [hf])

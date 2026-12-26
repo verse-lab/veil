@@ -317,9 +317,8 @@ theorem keptMarks_spec (items : Array (MapReduceQueueItem σₕ σ κ)) (kept : 
         List.mem_cons, exists_eq_or_imp]
       rw [ih'] ; grind only
 
-/-- The kept items in front of `q`, in the reverse of the order of their numbers: as a fold over
-`lists.flatten` that puts each kept item in front leaves them, and as the original serial merge did.
-`kept` has the numbers of the kept items of each shard. -/
+/-- The items marked 1 in `marks`, in front of `init`, in the reverse of the order of their numbers:
+as a fold over `lists.flatten` that puts each kept item in front leaves them. -/
 @[inline]
 def keptInOrder (items : Array (MapReduceQueueItem σₕ σ κ))
     (marks : {marks : ByteArray // marks.size = items.size})
@@ -329,8 +328,7 @@ def keptInOrder (items : Array (MapReduceQueueItem σₕ σ κ))
     if marks.val.get i (marks.property.symm ▸ h) == (1 : UInt8) then items[i] :: acc else acc
 
 omit fp in
-/-- The frontier that `keptInOrder` builds: the items of the numbers in `kept`, last number first, in front
-of `q`. -/
+/-- The frontier that `keptInOrder` builds: the marked items, last number first, in front of `init`. -/
 theorem keptInOrder_eq (items : Array (MapReduceQueueItem σₕ σ κ))
     (marks : {marks : ByteArray // marks.size = items.size})
     (init : List (MapReduceQueueItem σₕ σ κ)) :

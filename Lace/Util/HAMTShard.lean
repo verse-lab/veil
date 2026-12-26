@@ -9,7 +9,7 @@ public import VerifiedHAMT.SetWithoutValArray
 /-! # HAMT shards
 
 `HAMTShard` and `HAMTKeysShard` are verified set shards. They share a hash adaptation with
-`HAMTMapShard`, the map backend available through `#model_check`'s `seenSet` option. -/
+`HAMTMapShard`, a map type for the shards of the parallel search's seen set. -/
 
 open Std
 

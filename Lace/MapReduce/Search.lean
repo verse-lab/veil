@@ -459,10 +459,10 @@ def breadthFirstSearchParallel.loop {m : Type → Type}
         -- Update progress on every diameter change
         updateProgressDuringBFS (κ := κ) base'
           (LabelTable.zipWith (κ := κ) ActionStat.mk statesGenerated' distinctStates') tovisitLen' globalSeen'.size
-        -- Prove invariants are preserved using local invariants from `lawfulResults`
+        -- The merge preserves the invariants (`h_mctx'`)
         let mctx : LawfulMapReduceSearchContextMain (fp := fp) (Shard := Shard) (numShards := parallelCfg.numShards)
             sys := Subtype.mk ⟨base', statesGenerated', distinctStates', tovisitLen', tovisit', globalSeen'⟩ (heq.symm ▸ h_mctx')
-        -- Check for cancellation/handoff at most once per second
+        -- Check for cancellation at most once per second
         let newtime? ← checkCancellationWithoutPeriodicUpdate (κ := κ) lastUpdateTime 1000
         match newtime? with
         | .updateTime t => breadthFirstSearchParallel.loop sys parallelCfg mctx t

@@ -80,7 +80,7 @@ section PickLog
 
 The model checker's search and `#simulate` never read the log, yet would pay for it on every state:
 converting each candidate that has results to JSON, and prepending the entry to those results. They
-run with the log off; recovering a counterexample trace runs with it on.
+run with the log off; the picks of a counterexample trace are looked up with it on.
 
 `@[nospecialize]`: both are reachable from the model checker's `main`. Specializing on this instance
 would compile every action once per value; this way there is one copy, which takes the switch as a

@@ -302,7 +302,7 @@ def buildTraceFromModel (model : Model) (mod : Module) (numTransitions : Nat)
 
 /-! ## JSON Serialization -/
 
-/-- Convert a VeilTrace to JSON matching the `Trace.toJsonWithPicks` format:
+/-- Convert a VeilTrace to JSON matching the `Concrete.traceToJson` format:
     ```json
     {
       "theory": {...},

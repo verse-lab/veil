@@ -292,7 +292,7 @@ def breadthFirstSearchSequential.loop {m : Type → Type}
         SequentialSearchContext.bfsStep_log_sound h_sctx.2⟩
     match heq : sctx' with
     | ⟨ctx', stats', log', sq'⟩ =>
-      -- If we found a violation, mark it so handoff is prevented
+      -- If we found a violation, tell the monitor
       trySetViolationFound (κ := κ) ctx'
       tryUpdateProgressWithNewFrontierDepth (κ := κ) oldFrontierDepth ctx' stats' sq'.size log'.size
       let newtime? ← checkCancellationWithPeriodicUpdate (κ := κ) lastUpdateTime updateTimeInterval ctx' stats' sq'.size log'.size
