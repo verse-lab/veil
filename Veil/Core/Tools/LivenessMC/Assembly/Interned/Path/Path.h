@@ -23,4 +23,6 @@ Word lasso_stitch(Stitch *ctx, Word phase, void *response, void *edge);
 typedef struct { Word **first, **end; } PathResult;
 PathResult lasso_emit(const PathSlot *tip, Word **tail, Word *fallback);
 
+Word lasso_shape(Word **roots, Word n, Word **stem, Word **stem_end, Word **loop, Word **loop_end);
+
 #endif

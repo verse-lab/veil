@@ -149,6 +149,13 @@ static void check_cycle(Word marked) {
         }
     }
     assert(s.top == out + 3 && out[0] == anchor && out[1] == v[0] && out[2] == v[1]);
+    Word *stem[] = {v[0],v[1],v[2]}, *roots[] = {v[2],v[0]};
+    assert(lasso_shape(roots,2,stem,stem+3,out,s.top));
+    assert(!lasso_shape(roots,1,stem,stem+3,out,s.top));
+    assert(!lasso_shape(roots,0,stem,stem+3,out,s.top));
+    assert(!lasso_shape(roots,2,stem,stem+2,out,s.top));
+    assert(!lasso_shape(roots,2,stem,stem,out,s.top));
+    assert(!lasso_shape(roots,2,stem,stem+3,out,out));
     PathResult missing = lasso_emit(NULL, s.top, anchor);
     assert(missing.first == out + 3 && missing.end == out + 4 && out[3] == anchor);
 }
