@@ -117,3 +117,11 @@ rows and options on 4,096 searches. The entire code region from `lasso_pass` thr
 `lasso_drive` appears in the generated `DriveImage.lean`. The C harness generates one synthetic row
 at a time and supplies the hashes and buffer sizes.
 These tests stop at the accepting component, before cycle reconstruction.
+
+[Outcome.lean.in](Outcome.lean.in) follows EXPAND and FOUND through the
+public return. On FOUND, the first-pass count is written only at generation
+zero. The witness readback and the walk through the frames hold in the
+returned memory, after this write and stack restoration. The
+[dequeue proof](Dequeue/Candidate.lean.in) connects the other terminal
+pass status to the next restricted search. [Raw.lean](Dequeue/Raw.lean)
+checks how model rows, including missing option words, are represented.

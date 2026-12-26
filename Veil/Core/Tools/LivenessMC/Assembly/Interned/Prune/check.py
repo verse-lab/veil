@@ -72,18 +72,38 @@ def build(arch, out, cross):
     return exe
 
 
+# Controller proofs are checked only after the nested pass. Every instruction
+# address in these modules is relative to the complete linked search image.
+CONTROLLER = (
+    ("", ("Receive", "Resume", "Caller", "Shell", "Launch")),
+    ("Dequeue", ("Record", "Pop", "Generation", "Restart", "Finish", "Candidate")),
+    ("", ("Outcome",)),
+)
+
+
+def controller_modules():
+    for folder, names in CONTROLLER:
+        for name in names:
+            yield HERE / folder, name, (folder or "Prune") + name
+
+
 def render(arch, out):
     lines = program(arch).splitlines()
     drive = (out / "drive.s").read_text()
     linked = (out / "pass.s").read_text().splitlines() + lines + drive.splitlines()
-    for module in ("Proof", "Linked", "Keep", "Restart", "Capture", "Embedded", "Width", "Receive", "Resume", "Caller", "Shell", "Launch"):
-        src = HERE / arch / f"{module}.lean.in"
+
+    def emit(directory, name, module, labels):
+        src = directory / arch / f"{name}.lean.in"
         if not src.is_file():
-            src = HERE / f"{module}.lean.in"
+            src = directory / f"{name}.lean.in"
         text = re.sub(r"@\{(.*?)\|(.*?)\}@", lambda m: m[1] if arch == "X64" else m[2], src.read_text())
         text = text.replace("@DRIVER@", drive)
-        labels = linked if module in ("Width", "Receive", "Resume", "Caller", "Shell", "Launch") else lines
-        (out / f"Prune{module}.lean").write_text(dfs.render(arch, text, labels))
+        (out / f"{module}.lean").write_text(dfs.render(arch, text, labels))
+
+    for name in ("Proof", "Linked", "Keep", "Restart", "Capture", "Embedded", "Width"):
+        emit(HERE, name, "Prune" + name, linked if name == "Width" else lines)
+    for directory, name, module in controller_modules():
+        emit(directory, name, module, linked)
 
 
 def verify(arch, root, paths, cross, qemu, expected):
@@ -105,20 +125,20 @@ def verify(arch, root, paths, cross, qemu, expected):
         library.compile_module(out / f"{name}.lean", out, paths, quiet=name not in ("PruneLinked", "PruneWidth"))
 
 
-def verify_supply(root, targets, paths, native):
-    """Check that the controller supplies precisely the response required by DFS."""
+def verify_controller(root, targets, paths, native):
+    """Check the linked controller against the ABI and DFS proofs."""
     common = os.pathsep.join([str(root), paths[native]])
-    library.compile_module(HERE / "Supply.lean", root, common)
+    for module in ("Supply", "Dequeue/Partition", "Dequeue/Tags", "Dequeue/Raw"):
+        library.compile_module(HERE / f"{module}.lean", root, common, quiet=True)
 
-    def receive(arch):
+    def verify_arch(arch):
         out = root / arch
         path = os.pathsep.join([str(root), str(out), paths[arch]])
-        library.compile_module(out / "PruneReceive.lean", out, path, quiet=True)
-        for module in ("Resume", "Caller", "Shell", "Launch"):
-            library.compile_module(out / f"Prune{module}.lean", out, path)
+        for _, _, module in controller_modules():
+            library.compile_module(out / f"{module}.lean", out, path, quiet=True)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        list(pool.map(receive, targets))
+        list(pool.map(verify_arch, targets))
 
 
 def main():
@@ -156,7 +176,7 @@ def main():
             job.result()
     if args.with_pass:
         dfs.verify_pass(root, targets, paths, native, quoted=True)
-        verify_supply(root, targets, paths, native)
+        verify_controller(root, targets, paths, native)
 
 
 if __name__ == "__main__":
