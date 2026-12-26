@@ -1,14 +1,59 @@
-# The interned Lasso pass in assembly
+# Lasso in assembly
 
-This directory contains an experimental port of the depth-first Streett pass in
-`Lasso.InternNat.streettRunM`. It runs on x86-64 and ARM64 Linux. [The whole-pass
-theorem](Loop/Verified.lean.in) covers both architectures. Veil's default temporal checker and
-`#temporal_check assembly {}` do not invoke this experiment.
+Start with [`Complete.binary_veil`](Outer/Binary.lean.in). Given a finite
+reachable system, a property, and a model implementation meeting the
+[machine interface](Outer/README.md), execution reaches the caller's
+exit PC. Decoding the machine state gives the **same answer as
+`checkFairInterned sys p`**. This includes the count for an empty search
+and the ordered stem and loop for a counterexample. The theorem also gives
+[`Native.Correct`](Native/Fair.lean.in) for the returned answer. This
+states that every run satisfies the property, or that a violating run
+follows the returned lasso at every index.
 
-## Run and inspect
+## Check the entire linked program
 
-Start in the repository root with the [Kraken dependencies](../../../Assembly/README.md),
-Clang and LLD installed. To check the host architecture, run
+From the repository root with the [Kraken dependencies](../../../Assembly/README.md),
+Clang and LLD installed, run the following command on Linux. For both
+architectures on x86-64, put `qemu-aarch64` on PATH and point `SYSROOT`
+at the AArch64 Linux sysroot. Omit the option for the native CPU alone.
+
+```sh
+python3 -B Veil/Core/Tools/LivenessMC/Assembly/Interned/Linked/check.py \
+  --arm-sysroot "$SYSROOT"
+```
+
+In the printed build directory, inspect `X64/` or `Arm64/`. The checker
+symbol `lasso_single` in `test` corresponds to `combined.s` and
+`SingleImage.lean`. The top theorem is in `OuterBinary.lean`. The build
+checks the encodings at the linked addresses, lifts the component proofs
+to the same executable, and audits the theorem's axioms. The ELF reader,
+ISA encoders and Kraken semantics are part of the trust boundary.
+The C test harness exercises components of the checker separately.
+
+| What to inspect | Instructions and proof |
+| --- | --- |
+| Formula determines which search to use | [Entry contract and both routes](Outer/Complete.lean.in) |
+| Seed the interner with all initial states | [Initial calls and target insertion](Native/Seed.lean.in) |
+| Interned Streett DFS and fairness rechecks | [Pass](Pass.txt), [queue controller](Prune/Drive.txt), [search theorem](Prune/Binary.lean.in) |
+| Latched Dijkstra DFS for feasibility and product searches | [Controller](Cross/Driver.txt), [reference trace](Cross/Trace.lean), [machine execution](Cross/Verified.lean.in) |
+| Stem recovery, cycle construction and validation | [Path routines](Path/README.md), [handoff](Native/Bridge.lean.in) |
+| Disjunct order and counters | [Pruning](Native/Branches.lean.in), [crossing](Outer/CrossRun.lean.in) |
+| Returned registers, state IDs, frames and witness buffers | [Pruning](Native/Decode.lean.in), [crossing](Outer/CrossRead.lean.in) |
+
+The model supplies initial data, translated property descriptors,
+on-demand expansion and ABI transfers. The hypotheses constrain these
+transfers using Kraken steps in the combined program. A new model must
+prove these obligations for its own code and allocate sufficient storage.
+The checker theorem binds the checker bytes. It does not certify the C
+test harness or any separately supplied model binary. The existing
+`#temporal_check assembly {}` command still uses a separate backend.
+
+## Inspect just the Streett pass
+
+The [whole-pass theorem](Loop/Verified.lean.in) covers the depth-first
+Streett pass in `Lasso.InternNat.streettRunM` on both architectures.
+
+To check the host architecture, run
 
 ```sh
 python3 Veil/Core/Tools/LivenessMC/Assembly/Interned/check.py

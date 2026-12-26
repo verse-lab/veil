@@ -1,13 +1,24 @@
 # Lasso assembly
 
-Start with the [theorem for the linked binary](Cycle/Packed/templates/Check.lean.in).
+## Lasso's interned DFS and fairness algorithms
+
+The [linked Lasso theorem](Interned/Outer/Binary.lean.in) proves equality to
+`checkFairInterned sys p` and the semantic result for the original Veil
+system. It covers both choices of Lasso's fairness router on x86-64 and
+ARM64. Start with the [proof map](Interned/README.md) and the [model
+interface](Interned/Outer/README.md). The build uses a separate proof
+driver. The existing `#temporal_check assembly {}` command still targets
+the other backends described below.
+
+## FIFO with an accepting-cycle monitor
+
+The [theorem for the linked FIFO binary](Cycle/Packed/templates/Check.lean.in)
+covers a different algorithm.
 For every selected property, the assembly call returns and its log decodes
 to an answer satisfying [`m.Sound`](Cycle/TemporalResult.lean). This is the
 same predicate that `interned_sound` establishes for Lean Lasso. Success
 means every run satisfies the property. Failure means the reported stem
 and loop describe a violating run at every time index.
-
-## Verified accepting-cycle search
 
 The generic search uses Lace's FIFO. It first explores prefixes. At each
 edge it can also save the source as the start of a candidate cycle. From
