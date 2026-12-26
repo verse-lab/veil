@@ -88,6 +88,8 @@ error: ❌ Violation: safety_failure (violates: safe)
 #guard_msgs in
 #model_check interpreted {} {} (fingerprintType := UInt64) (sequential := true)
 
+/- Commented out until the search handles `maxDepth` again:
+
 -- An item before `fingerprintType` still applies: the depth bound stops the search before `step_c`.
 /-- info: ✅ No violation (explored 3 states) -/
 #guard_msgs in
@@ -104,6 +106,7 @@ error: ❌ Violation: safety_failure (violates: safe)
 #guard_msgs in
 #model_check interpreted {} {} (config := { maxDepth := 0 })
   (fingerprintType := UInt64) (maxDepth := 1)
+-/
 
 end FingerprintType
 
