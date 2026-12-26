@@ -101,7 +101,8 @@ def render(isa, module):
 
 
 def prove_wrapper(isa, out, paths):
-    for module in ['DispatchRestore','DispatchSave','DispatchEntry']:
+    for module in ['DispatchRestore','DispatchSave','DispatchEntry','DispatchInvoke',
+                   'DispatchAdopt','DispatchEmit','DispatchLink','DispatchImage','CallSite']:
         source = out / (module + '.lean')
         source.write_text(render(isa, module))
-        library.compile_module(source, out, paths, quiet=True)
+        library.compile_module(source, out, paths, quiet=module not in {'DispatchLink','DispatchImage'})

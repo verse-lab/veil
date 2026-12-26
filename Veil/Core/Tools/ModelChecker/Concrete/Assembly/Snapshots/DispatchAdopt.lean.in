@@ -1,0 +1,150 @@
+module
+
+public import DispatchInvoke
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLace.Native.Snapshots.@ISA@.Dispatch
+open GenericLace.Native.@ISA@
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+variable (model : Program) [Kraken.WellFormedLayout (prog (bridge ++ model))]
+local notation "image" => prog (bridge ++ model)
+
+def Returning (orig : MachineData) (p result : W) (m : Mem 64) (s : MachineState) : Prop :=
+  s.pc = (image).toExecutable.addrOf @pc:model_restore@ ∧ s.data.dmem = m ∧
+  Active orig s.data p ∧ s.data.regs.@{rax|X7}@.toBitVec = result
+
+def Fresh (orig : MachineData) (r : Runtime) (result : W) (m : Mem 64)
+    (s : MachineState) : Prop :=
+  s.pc = (image).toExecutable.addrOf (@pc:model_emit@ + 12) ∧ s.data.dmem = m ∧
+  Active orig s.data r.ptr ∧ s.data.regs.@{rax|X7}@.toBitVec = result ∧
+  s.data.regs.@{rdi|X1}@.toBitVec = r.candidate ∧ s.data.regs.@{rsi|X2}@.toBitVec = r.candidate
+
+theorem checked {orig t : MachineData} {r : Runtime} {idx found result : W}
+    (active : Active orig t r.ptr)
+    (ret : RetU64 t result) (nz : result ≠ 0)
+    (ht : Cell (r.ptr+72) r.table t.dmem) (hq : Cell (r.ptr+80) r.candidate t.dmem)
+    (hi : Cell (r.table+16) idx t.dmem) (hx : Cell (idx+result) found t.dmem) :
+    Eventually (step1 (image).toExecutable)
+      (if found = r.candidate then Fresh model orig r result t.dmem
+       else Returning model orig r.ptr result t.dmem)
+      ⟨t,(image).toExecutable.addrOf (@pc:model_emit@ + 4)⟩ := by
+  obtain ⟨_,table⟩ := ht
+  obtain ⟨_,candidate⟩ := hq
+  obtain ⟨_,index⟩ := hi
+  obtain ⟨_,slot⟩ := hx
+  have hp : t.regs.@{r15|X28}@.toBitVec = r.ptr := by
+    obtain ⟨@{_,_,_,_,_,_,_,hp|_,_,_,_,_,_,_,_,_,_,_,hp}@⟩ := active
+    exact hp
+  unfold RetU64 at ret
+  sym => kstep @{2|1}@; tactic =>
+  rename_i chk@{ _|}@
+  simp only [show (chk == @{BitVec.zero 64|0}@) = false by
+    simp (config := {zetaDelta := true}) [ret@{,BitVec.zero|}@]; exact nz,
+    Bool.false_eq_true,ite_false]
+  sym only =>
+  kstep @{1|2}@
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact table
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact index
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [ret,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact slot
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact candidate
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i x@{ _|}@
+  have mismatch : @{(!(x == BitVec.zero 64))|(x != 0)}@ = true ↔ found ≠ r.candidate := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      @{BitVec.zero,BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@]
+  by_cases same : found = r.candidate
+  · have eq := Bool.eq_false_iff.mpr (mt mismatch.mp (fun h => h same))
+    simp only [same,ite_true,eq,Bool.false_eq_true,ite_false]
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl,rfl,active,?_,?_,?_⟩
+    all_goals simp (config := {zetaDelta := true}) [ret,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  · simp only [same,ite_false,mismatch.mpr same,ite_true]
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl,rfl,active,?_⟩
+    @{exact ret|simp (config := {zetaDelta := true}) [ret]}@
+
+def Runtime.advance (r : Runtime) (size : W) : Runtime :=
+  {r with candidate := r.candidate + (size+24), remaining := r.remaining - (size+24)}
+
+def Runtime.update (r : Runtime) (size : W) (m : Mem 64) :=
+  let u := write m (r.ptr+80) (r.advance size).candidate
+  write u (r.ptr+88) (r.advance size).remaining
+
+theorem Runtime.write_cursor {r : Runtime} {parent : W} {m : Mem 64} {F : Heap}
+    (mem : (r.heap parent ⋆ F) m) (size : W) :
+    Cell (r.ptr+80) r.candidate m ∧
+    Cell (r.ptr+88) r.remaining (write m (r.ptr+80) (r.advance size).candidate) ∧
+    ((r.advance size).heap parent ⋆ F) (r.update size m) := by
+  simp only [heap,sep_assoc] at mem
+  rw [sep_comm_l] at mem
+  have next := Mem.storeInt_sep _ 8 _ _ _ ⟨mem,Int.toBytes_length _ _⟩ (r.advance size).candidate.toInt
+  repeat rw [sep_comm_l _ (wordAt (r.ptr+88) _)] at next
+  have wrote := Mem.storeInt_sep _ 8 _ _ _ ⟨next,Int.toBytes_length _ _⟩ (r.advance size).remaining.toInt
+  refine ⟨⟨_,mem⟩,⟨_,next⟩,?_⟩
+  simpa only [heap,advance,update,write,sep_assoc,sep_comm,sep_comm_l] using wrote
+
+theorem advance {orig : MachineData} {r : Runtime} {result size parent : W} {m : Mem 64}
+    {s : MachineState} {F : Heap} (fresh : Fresh model orig r result m s)
+    (mem : (r.heap parent ⋆ F) m) (len : Cell r.candidate size m) :
+    Eventually (step1 (image).toExecutable)
+      (Returning model orig r.ptr result (r.update size m)) s := by
+  rcases s with ⟨t,pc⟩
+  rcases fresh with ⟨here,hm,active,ret,hx,hy⟩
+  dsimp only at here hm ret hx hy
+  subst pc m
+  have hp : t.regs.@{r15|X28}@.toBitVec = r.ptr := by
+    obtain ⟨@{_,_,_,_,_,_,_,hp|_,_,_,_,_,_,_,_,_,_,_,hp}@⟩ := active
+    exact hp
+  @{have norm : BitVec.ofNat 64 ((r.candidate.toNat + (size.toNat + 24)) %
+      18446744073709551616) = r.candidate + (size + 24) := by
+    apply BitVec.eq_of_toNat_eq; simp|}@
+  @{have remain : BitVec.ofNat 64 ((18446744073709551616 -
+      (size.toNat + 24) % 18446744073709551616 + r.remaining.toNat) %
+        18446744073709551616) = r.remaining - (size + 24) := by
+    apply BitVec.eq_of_toNat_eq; simp [Nat.add_comm]|}@
+  obtain ⟨_,n⟩ := len
+  obtain ⟨⟨_,p⟩,⟨_,q⟩,_⟩ := Runtime.write_cursor mem size
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hx]; exact n
+  case h_len => exact Int.toBytes_length _ _
+  kstep 3
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact p
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hp,hy,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,-BitVec.toInt_add,-BitVec.toInt_sub,@{norm,|}@BitVec.add_comm]
+    simpa [Runtime.advance,write,-BitVec.toInt_add,BitVec.add_comm] using q
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hp,hy,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,-BitVec.toInt_add,-BitVec.toInt_sub,@{norm,|}@BitVec.add_comm]
+    simpa [Runtime.advance,write,-BitVec.toInt_add,BitVec.add_comm] using q
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨rfl,?_,active,ret⟩
+  simp (config := {zetaDelta := true}) [hp,hy,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,-BitVec.toInt_add,-BitVec.toInt_sub,@{norm,|}@BitVec.add_comm,
+    @{remain,|}@Runtime.advance,Runtime.update,write]
+
+end GenericLace.Native.Snapshots.@ISA@.Dispatch
