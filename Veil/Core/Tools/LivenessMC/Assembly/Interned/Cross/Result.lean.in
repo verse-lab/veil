@@ -1,0 +1,79 @@
+module
+
+public import CrossApi
+public import Readback
+import all Kraken.Separation
+import Kraken.@CPU@.Sep
+import Lean
+
+/-! The two terminal returns expose the actual count and, on a hit,
+the ordered stack and open range. The compact frame carried into the
+builder excludes both the model's memory and unused root input. -/
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Cross
+open GenericLace.Native Lasso GenericLasso.Interned.Cross Boundary Loop
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [Inhabited σ]
+    {port : Port σ} {a : DijkstraAux σ} {s : MachineState}
+
+def retained (c : Search σ) (n : Nat) (a : DijkstraAux σ) (f : Step σ) (fs : List (Step σ)) :=
+  header c.pass 3 (c.cursor (f::fs)) ⋆ c.loop n a (f::fs) emp
+
+theorem returned.empty (h : returned port (none,a) s) :
+    let c := port.arena
+    ∃ ext orig link n tail, port.admit ext orig link ∧ n < 64 ∧
+      Returned orig link c.pass 0 c.dfs (c.loop n a [] (tail ⋆ ext)) s ∧
+      Cell (c.pass+152) (.ofNat 64 (a.live.size+a.dead.size)) s.data.dmem ∧
+      a.live.size + a.dead.size < 2 ^ 64 := by
+  intro c
+  obtain ⟨ext,orig,link,n,tail,admit,fit,inv,ret⟩ := h
+  refine ⟨ext,orig,link,n,tail,admit,fit,ret,?_,inv.count⟩
+  obtain ⟨_,⟨_,@DF@ _,mem⟩,_⟩ := ret
+  repeat rw [←sep_assoc] at mem
+  rw [sep_comm] at mem
+  exact Search.explored mem
+
+variable [LawfulBEq σ]
+
+theorem retained.read {c : Search σ} {n : Nat} {f : Step σ} {fs : List (Step σ)}
+    (inv : Invariant c a (f::fs)) {F : Region} {m : Mem 64} (h : (F ⋆ retained c n a f fs) m) :
+    Cell (c.pass+32) (c.cursor (f::fs)) m ∧ Readback c a f fs m := by
+  rw [retained,sep_comm_l] at h
+  refine ⟨(read_header h).1,?_⟩
+  rw [←sep_assoc,sep_comm] at h
+  exact Search.readback inv h
+
+theorem returned.found {anchor : σ} {stem : List σ} (h : returned port (some (anchor,stem),a) s) :
+    let c := port.arena
+    ∃ ext orig link n tail, ∃ (f : Step σ) (fs : List (Step σ)), port.admit ext orig link ∧ n < 64 ∧
+      f.state = anchor ∧ ((f::fs).map (·.state)).reverse = stem ∧ Invariant c a (f::fs) ∧
+      Returned orig link c.pass 3 (c.cursor (f::fs))
+        (c.loop n a (f::fs) emp ⋆ (tail ⋆ ext)) s ∧
+      Cell (c.pass+32) (c.cursor (f::fs)) s.data.dmem ∧ Readback c a f fs s.data.dmem ∧
+      ∃ extra, (extra ⋆ retained c n a f fs) s.data.dmem := by
+  intro c
+  obtain ⟨ext,orig,link,n,tail,admit,fit,f,fs,anchorEq,stemEq,inv,ret⟩ := h
+  rw [Search.loop_frame] at ret
+  refine ⟨ext,orig,link,n,tail,f,fs,admit,fit,anchorEq,stemEq,inv,ret,?_⟩
+  obtain ⟨_,⟨_,@DF@ _,mem⟩,_⟩ := ret
+  rw [←sep_assoc (header _ _ _) (Search.loop _ _ _ _ _) _,sep_comm (header _ _ _ ⋆ Search.loop _ _ _ _ _) _] at mem
+  repeat rw [←sep_assoc] at mem
+  rw [sep_assoc _ (header _ _ _) _] at mem
+  obtain ⟨top,read⟩ := retained.read inv mem
+  exact ⟨top,read,_,mem⟩
+
+open Lean in
+run_meta do
+  for decl in [``returned.empty,``returned.found,``retained.read] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Cross
