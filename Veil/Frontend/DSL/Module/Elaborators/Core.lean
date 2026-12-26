@@ -525,7 +525,7 @@ declare_command_config_elab elabModelCheckerConfig ModelCheckerConfig
 /-- Frontend configuration for `#model_check`, retaining the fingerprint type and the seen set's
 shard type as syntax. -/
 structure ModelCheckCommandConfig extends ModelCheckerConfig where
-  /-- Elaborated with the generated checker call; defaults to `Nat` (`StateFingerprint.ofHashNat`). -/
+  /-- Elaborated with the generated checker call; defaults to `Nat` (`Lace.StateFingerprint.ofHashNat`). -/
   fingerprintType : Term := mkCIdent ``Nat
   /-- Applied to the fingerprint type, the map type of the shards of the parallel search's seen set,
   as a function of the type of its values; defaults to `TreeMapShard` (`Std.TreeMap`). -/
@@ -656,8 +656,8 @@ private def mkTransitionSystemTerm (em : ExecutableModule) (instSortArgs : Array
   `(letI : $(mkIdent ``LogSwitch) := ⟨false⟩
     $(mkIdentWithModName em `enumerableTransitionSystem) $instSortArgs* $th)
 
-/-- The module's `pickSource`, which logs picks (`LogSwitch`): recovering a counterexample trace
-takes the picks of its states from it. -/
+/-- The module's `pickSource`, which logs picks (`LogSwitch`): the picks of a counterexample trace
+are looked up in it. -/
 private def mkPickSourceTerm (em : ExecutableModule) (instSortArgs : Array Term) (th : Ident) :
     CommandElabM Term :=
   `(letI : $(mkIdent ``LogSwitch) := ⟨true⟩
