@@ -10,6 +10,19 @@ and the ordered stem and loop for a counterexample. The theorem also gives
 states that every run satisfies the property, or that a violating run
 follows the returned lasso at every index.
 
+## Run a Veil model
+
+Use [`#temporal_check assembly {}`](../../../../../../docs/TemporalChecker-Guide.md#generating-an-assembly-proof-task)
+after `#gen_spec`. The [emitter](Compiled/emit.py) uses the linked proof
+driver's assembly generator for both targets. The host compiler selects
+the x86-64 or ARM64 image. [Veil](../Rows.lean) supplies the initial
+states, fairness descriptors and ordered successors as the checker asks
+for them. It interns states and decodes the final IDs. The [adapter](Compiled/Bridge.c)
+manages storage and invokes the assembly routines for branch dispatch,
+search, fairness rechecks and witness construction. This default run
+trusts the compiled Lean and C code. The proof below describes the
+obligations of an independently verified model implementation.
+
 ## Check the entire linked program
 
 From the repository root with the [Kraken dependencies](../../../Assembly/README.md),
@@ -45,8 +58,7 @@ on-demand expansion and ABI transfers. The hypotheses constrain these
 transfers using Kraken steps in the combined program. A new model must
 prove these obligations for its own code and allocate sufficient storage.
 The checker theorem binds the checker bytes. It does not certify the C
-test harness or any separately supplied model binary. The existing
-`#temporal_check assembly {}` command still uses a separate backend.
+test harness or any separately supplied model binary.
 
 ## Inspect just the Streett pass
 

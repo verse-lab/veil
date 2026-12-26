@@ -21,23 +21,27 @@ word. Pages are populated on demand. If reservation fails, it tries smaller
 capacities before starting. Exceeding capacity is an error. Root counts
 and each row length must be below 2²⁴.
 
-**Lasso.** The [compiled product](../../../../LivenessMC/Assembly.lean)
-combines the model and the automaton for each negated property. The
-[SCC adapter](../../../../LivenessMC/Assembly/SCC/Compiled/Bridge.c) caches the latest row and
-can regenerate it after a DFS backtrack. All roots for one property share
-a 1 GiB node table with 2²⁴ − 1 usable IDs. Four marks fit directly on
-an edge. For more acceptance sets, the product vertex tracks the next
-required mark. A violating run is recovered as a stem and a closed walk.
+**Lasso.** [Veil](../../../../LivenessMC/Assembly.lean) applies state
+constraints and checks properties in declaration order. The [compiled
+model](../../../../LivenessMC/Assembly/Rows.lean) selects the fairness
+route, interns states and supplies rows on demand. The [C adapter](../../../../LivenessMC/Assembly/Interned/Compiled/Bridge.c)
+grows the search buffers and invokes Lasso's [assembly routines](../../../../LivenessMC/Assembly/Interned/README.md).
+These perform branch dispatch, Streett DFS and fairness rechecks or
+Dijkstra DFS for feasibility and product searches. They also build
+the counterexample. Veil decodes the ordered stem and loop and projects
+them onto the model states.
+
+Each search can use up to 63 marks, including the latch mark on the
+Dijkstra route. Fairness options and their marks together must fit in
+64 bits on the Streett route. The adapter reports an error if either
+bound is exceeded.
 
 **Trust boundary.** The default commands trust the compiled model, C
-adapters, memory allocation and trace recovery. Kraken proofs for the
-generic loops assume a conforming plug-in. They do not prove these C
-callbacks or certify the default run. The proofs permit private memory
-for a model stack or cache, as long as every request restores its
-invariant and preserves the checker and caller data. The Lean theorem
-`reportedLoop_correct` proves the conversion from a projected closed walk
-to Lasso's trace format at every time index. Correct recovery of the walk
-itself remains a separate obligation in this path.
+adapters, memory management and host trace conversion. The Kraken proofs
+assume a conforming plug-in. For example, [Lasso's theorem](../../../../LivenessMC/Assembly/Interned/Outer/README.md)
+requires machine proofs for the callbacks and transfers between routines.
+It gives the exact answer of `checkFairInterned` under those conditions.
+The default command does not prove these obligations for compiled C.
 
 ## Checks
 

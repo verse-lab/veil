@@ -2,13 +2,23 @@
 
 ## Lasso's interned DFS and fairness algorithms
 
+[`#temporal_check assembly {}`](../../../../../docs/TemporalChecker-Guide.md#generating-an-assembly-proof-task)
+runs the interned checker on the host. [Veil](../Assembly.lean) checks
+the selected properties in order. The [compiled model](Rows.lean) selects
+the fairness route, interns states and supplies labelled rows on demand.
+The [C adapter](Interned/Compiled/Bridge.c) calls the assembly routines
+from [Search.c](Interned/Compiled/Search.c) and [Witness.c](Interned/Compiled/Witness.c).
+These calls use the same [assembly source](Interned/Linked/check.py)
+as the Kraken proof build.
+
 The [linked Lasso theorem](Interned/Outer/Binary.lean.in) proves equality to
 `checkFairInterned sys p` and the semantic result for the original Veil
 system. It covers both choices of Lasso's fairness router on x86-64 and
 ARM64. Start with the [proof map](Interned/README.md) and the [model
-interface](Interned/Outer/README.md). The build uses a separate proof
-driver. The existing `#temporal_check assembly {}` command still targets
-the other backends described below.
+interface](Interned/Outer/README.md). The default command trusts the
+compiled model and C adapter, including storage management, transfers
+between routines and result conversion. The theorem requires a proof of
+these operations for a particular model program.
 
 ## FIFO with an accepting-cycle monitor
 
@@ -57,9 +67,7 @@ python3 Veil/Core/Tools/LivenessMC/Assembly/Cycle/test.py
 
 ## Experimental linear-space search
 
-The default native run uses [Tarjan SCC search](SCC/README.md) with the
-[compiled product](../Assembly.lean) and [C bridge](SCC/Compiled/Bridge.c).
-This path has a separate, conditional machine proof. The default run
-does not independently validate certificates. The `--scc` proof task uses
-the same edge interface. General termination and successful certificate
-production for Tarjan remain open. See the [shared tools](../../Assembly/README.md).
+The `--scc` proof task runs [Tarjan SCC search](SCC/README.md) with the
+same edge interface as the FIFO monitor. This experimental algorithm has
+a separate, conditional machine proof. General termination and successful
+certificate production for Tarjan remain open. See the [shared tools](../../Assembly/README.md).

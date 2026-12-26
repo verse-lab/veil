@@ -7,11 +7,10 @@ negated property. No graph, reachable set, property table, or answer
 is computed ahead of time. The engine is identical across properties,
 numbers of roots, and models.
 
-[`#temporal_check assembly {}`](../../../../../../docs/TemporalChecker-Guide.md#generating-an-assembly-proof-task)
-runs this engine with a [trusted compiled model](../../../ModelChecker/Concrete/Assembly/Compiled/README.md)
-and generates a workspace for the [verified FIFO cycle search](../README.md).
-Use the explicit `--scc` flag below for the conditional Tarjan proof.
-The example uses the smaller state-eventuality interface for Rotor.
+Use the explicit `--scc` flag below to experiment with Tarjan and its
+conditional proof. The example uses the state-eventuality interface for
+Rotor. The [`#temporal_check assembly {}`](../../../../../../docs/TemporalChecker-Guide.md#generating-an-assembly-proof-task)
+command runs [Lasso's interned DFS and fairness algorithms](../Interned/README.md).
 
 ## Use an existing plug-in
 

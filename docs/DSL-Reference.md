@@ -663,9 +663,10 @@ It explores every infinite run of the instance, including runs that never take
 an enabled action, so liveness properties usually need fairness assumptions, as
 in `electsLeader`. See the [Temporal Checker Guide](TemporalChecker-Guide.md).
 
-Use `#temporal_check assembly` to run the assembly SCC checker with the
-compiled model and selected temporal properties. It generates a proof
-workspace for the verified accepting-cycle checker and the full Lasso product. For either checker,
+Use `#temporal_check assembly` to run Lasso's interned DFS and fairness
+algorithms in x86-64 or ARM64 assembly. Veil compiles the model and
+evaluates the selected properties on demand. The command also generates
+a proof workspace for model-specific assembly. For either checker,
 `set_option veil.assembly.proofOnly true` skips the run and
 `set_option veil.assembly.workspaceDir ""` suppresses file generation.
 Default runs trust the compiled model and C bridge. The separate proof
