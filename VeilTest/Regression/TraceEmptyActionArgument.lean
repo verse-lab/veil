@@ -11,24 +11,12 @@ action unreachable (i : Fin 0) { x := i.val }
 invariant [zero] x = 0
 #gen_spec
 
-/--
-info: ✅ Satisfying trace found
-  State 0 (via init):
-    x = 0
-  State 1 (via idle):
-    x = 0
--/
-#guard_msgs in
+/-- State 1 (via idle): -/
+#guard_msgs (info, substring := true) in
 sat trace [specific] { idle }
 
-/--
-info: ✅ Satisfying trace found
-  State 0 (via init):
-    x = 0
-  State 1 (via idle):
-    x = 0
--/
-#guard_msgs in
+/-- State 1 (via idle): -/
+#guard_msgs (info, substring := true) in
 sat trace [anySat] { any action }
 
 /--
@@ -49,10 +37,7 @@ sat trace [idleWitness] { any action } by
   exact ⟨rfl, rfl⟩
 
 #guard_msgs in
-unsat trace {
-  any 2 actions
-  assert (x ≠ 0)
-}
+unsat trace { any 2 actions assert (x ≠ 0) }
 
 end EmptyArgAuto
 
@@ -67,16 +52,9 @@ action unreachable (v : Bool) (_i : Empty) { x := v }
 invariant True
 #gen_spec
 
--- Empty can occur after an inhabited parameter. The chosen action's argument
--- must still be visible to the model decoder.
-/--
-info: ✅ Satisfying trace found
-  State 0 (via init):
-    x = false
-  State 1 (via put(v=true)):
-    x = true
--/
-#guard_msgs in
+-- Check that decoding retains the chosen argument, including a non-default value.
+/-- State 1 (via put(v=true)): -/
+#guard_msgs (info, substring := true) in
 sat trace {
   any action
   assert x

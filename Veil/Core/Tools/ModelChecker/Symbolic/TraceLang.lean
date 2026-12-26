@@ -134,37 +134,21 @@ private def mkTransitionExpr (rtsExpr theoryId currState nextState : TSyntax `te
   let trExpr ← `(term| (($rtsExpr).$(mkIdent `tr) $theoryId $currState $labelExpr $nextState))
   `(term| ($tagId = $actionTagMember ∧ $trExpr))
 
-/-- The model decoder reads action arguments from outer binders. Moving an argument
-out of a disjunction requires an inhabitant even when a different action is chosen.
-Check the label constructors once per query, under the module's sort assumptions. -/
-private def actionsWithLocalArgs (mod : Module) (sorts : Array Ident)
-    (moduleBinders : Array BinderPair) : TermElabM NameSet := do
-  -- Section-local instances are not hypotheses of the generated query.
-  withLCtx {} {} <| Term.elabBinders (moduleBinders.map (·.1)) fun _ => do
-    let mut localArgs : NameSet := {}
-    for act in mod.actions do
-      if act.params.isEmpty then continue
-      let ctor ← elabTerm (← `(@$(mkIdent (labelTypeName ++ act.name)) $sorts*)) none
-      let mut ty ← inferType ctor
-      for _ in act.params do
-        let .forallE _ domain body _ ← whnf ty | throwError "missing parameter in {ctor}"
-        let some inhabited ← synthInstance? (← mkAppM ``Nonempty #[domain])
-          | localArgs := localArgs.insert act.name
-            break
-        ty := body.instantiate1 (← mkAppM ``Classical.choice #[inhabited])
-    return localArgs
-
 /-- Build a disjunction representing any action transition with ActionTag constraint -/
-private def mkAnyActionDisjunction (mod : Module) (localArgs : NameSet)
-    (rtsExpr theoryId currState nextState : TSyntax `term)
+private def mkAnyActionDisjunction (mod : Module) (rtsExpr theoryId currState nextState : TSyntax `term)
     (tagId : Ident) (trIdx : Nat) : TermElabM (TSyntax `term × Array BinderPair) := do
+  let moduleInstances ← getLocalInstances
   let results ← mod.actions.mapM fun act => do
-    let (_, specificParams) ← mod.declarationAllParams act.name act.declarationKind
-    let (argIdents, binders) ← mkParamBinders specificParams s!"_tr{trIdx}_act_{act.name}"
+    let (argIdents, binders) ← mkParamBinders act.params s!"_tr{trIdx}_act_{act.name}"
     let edge ← mkTransitionExpr rtsExpr theoryId currState nextState tagId act.name argIdents
-    if localArgs.contains act.name then
-      return (← `(∃ $[$argIdents:ident]*, $edge), #[])
-    return (edge, binders)
+    -- Keep arguments visible to the decoder only if the module can supply them
+    -- even when another action is chosen.
+    let canHoist ← Term.elabBinders (← act.binders) fun args => do
+      withLCtx (← getLCtx) moduleInstances <| args.allM fun arg => do
+        let nonempty ← mkAppM ``Nonempty #[← inferType arg]
+        return (← synthInstance? nonempty).isSome
+    if canHoist then return (edge, binders)
+    return (← `(∃ $[$argIdents:ident]*, $edge), #[])
   return (← repeatedOr (results.map (·.1)), results.flatMap (·.2))
 
 /-- Collect module-level binders (sorts, user parameters, sort assumptions, user-defined typeclasses) -/
@@ -211,7 +195,6 @@ structure TraceElabCtx where
   theoryT : TSyntax `term
   stateT : TSyntax `term
   sorts : Array Ident
-  localArgs : NameSet := {}
 
 /-- Process a transition (specific or any action), returning assertion and binders -/
 private def processTransition (ctx : TraceElabCtx) (curr next : Ident) (trIdx : Nat)
@@ -227,8 +210,7 @@ private def processTransition (ctx : TraceElabCtx) (curr next : Ident) (trIdx : 
             { params := paramPairs, tags := #[tagPair] })
   | .anyAction => do
     let (tagId, tagPair) ← mkTagBinder trIdx
-    let (disjunction, paramBinders) ← mkAnyActionDisjunction ctx.mod ctx.localArgs
-      ctx.rtsExpr ctx.theoryId curr next tagId trIdx
+    let (disjunction, paramBinders) ← mkAnyActionDisjunction ctx.mod ctx.rtsExpr ctx.theoryId curr next tagId trIdx
     return (disjunction, { params := paramBinders, tags := #[tagPair] })
   | _ => unreachable!
 
@@ -380,7 +362,8 @@ def elabTraceSpec (r : TSyntax `expected_smt_result) (name : Option (TSyntax `id
   let isExpectedSat := r.raw.isOfKind ``expected_sat
 
   -- Build the trace specification
-  let (assertion, smtQuery, numTransitions, vcName) ← Command.runTermElabM fun _ => do
+  let moduleBinders ← Command.liftTermElabM (collectModuleBinders mod)
+  let (assertion, smtQuery, numTransitions, vcName) ← liftTermElabMWithBinders (moduleBinders.map (·.1)) fun _ => do
     let expandedSpec := (← parseTraceSpec spec).flatMap expandTraceLine
     let numTransitions := expandedSpec.filter (!· matches .assertion _) |>.length
     let stateIds := (List.range (numTransitions + 1)).map fun i => mkIdent (Name.mkSimple s!"st{i}")
@@ -390,11 +373,7 @@ def elabTraceSpec (r : TSyntax `expected_smt_result) (name : Option (TSyntax `id
     let theoryT ← mod.theoryStx
     let stateT ← `(term| $(mkIdent stateName) ($fieldAbstractDispatcher $sorts*))
     let rtsExpr ← `(term| @$assembledRTS $sorts*)
-    let moduleBinders ← collectModuleBinders mod
-    let localArgs ← if expandedSpec.any (· matches .anyAction) then
-      actionsWithLocalArgs mod sorts moduleBinders
-    else pure {}
-    let ctx : TraceElabCtx := { mod, rtsExpr, theoryId, theoryT, stateT, sorts, localArgs }
+    let ctx : TraceElabCtx := { mod, rtsExpr, theoryId, theoryT, stateT, sorts }
 
     let initAssertion ← `(term|
       ($rtsExpr).$(mkIdent `assumptions) $theoryId ∧
