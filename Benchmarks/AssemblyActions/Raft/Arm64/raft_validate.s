@@ -1,4 +1,6 @@
 raft_validate:
+  ldr x2, [x0, #16]
+  add x0, x0, #64
   mov x3, #0
   mov x4, #0
   mov x5, #0

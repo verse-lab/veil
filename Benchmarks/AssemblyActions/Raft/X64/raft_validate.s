@@ -1,4 +1,6 @@
 raft_validate:
+  movq 16(%rdi), %rdx
+  addq $64, %rdi
   movq $0, %rcx
   movq $0, %r8
   movq $0, %r9

@@ -8,7 +8,7 @@
 typedef uint64_t W;
 typedef struct { W slots[8]; } Row;
 extern void raft_init(Row *, size_t);
-extern W raft_validate(const Row *, W, W);
+extern W raft_validate(const Row *, W);
 
 void test_raft_init(size_t n) {
     Row *rows = malloc((n+3)*sizeof(Row));
@@ -20,7 +20,7 @@ void test_raft_init(size_t n) {
         for (size_t i = 1; i < n+2; ++i)
             assert(rows[i].slots[j] == (j == 1));
     }
-    assert(raft_validate(rows+2, n, rows[1].slots[2]) == 0);
+    assert(raft_validate(rows+1, n) == 0);
     // A single bucket forces a collision when one server changes.
     LaceSnapshot *heads[1] = {NULL}, *keys[3] = {NULL};
     LaceTable table = {heads,0,keys,8,24};

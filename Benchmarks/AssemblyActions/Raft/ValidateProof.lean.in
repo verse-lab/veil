@@ -168,16 +168,24 @@ theorem validate (p : W) (xs : List Row) (bad : Bool) (fit : xs.length < 2 ^ 64)
     (R : Mem 64 → Prop) (ra : Int64) :
     CallSpec code "raft_validate" ra
       (fun t => @ABI@.Call 0 R ra t ∧ ArgU64 t p ∧
-        t.regs.@REG1@.toBitVec = word xs.length ∧ t.regs.@REG2@.toBitVec = flag bad ∧
-        Read t.dmem p xs)
+        t.regs.@REG1@.toBitVec = word xs.length ∧ Cell (p+16) (flag bad) t.dmem ∧
+        Read t.dmem (p+64) xs)
       (fun t u => @ABI@.Ret 0 R ra t u ∧ u.dmem = t.dmem ∧
         RetU64 u (scan (fun _ => false) bad xs)) (by decide) := by
   rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
   rintro t ⟨⟨-, hl, mem⟩, hp, hn, hb, read⟩
   have fr : frame t t := by simp [frame, GenericLace.Native.@ARCH@.frame, SavedRegs]
-  sym only => kstep 3; tactic =>
+  obtain ⟨_, value⟩ := hb
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact value
+  case h_len => exact Int.toBytes_length _ _
+  kstep 4
+  tactic =>
   refine eventually_trans _ _ _ _
-    (loop (seen := fun _ => false) (bad := bad) xs fit read _ ⟨rfl, rfl, fr, hp, hn, hb, rfl, rfl, rfl⟩) ?_
+    (loop (seen := fun _ => false) (bad := bad) xs fit read _ ⟨rfl, rfl, fr, ?_, hn, ?_, rfl, rfl, rfl⟩) ?_
+  · simp (config := {zetaDelta := true}) [hp@{, BitVec.add_comm|}@]
+  · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
   rintro ⟨u,pc⟩ ⟨hpc, hm, ⟨sp, ret, regs⟩, result⟩
   dsimp only at hpc hm sp ret result
   subst pc

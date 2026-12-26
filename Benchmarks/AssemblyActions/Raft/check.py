@@ -28,7 +28,7 @@ MODULES = [
     "Vote", "VoteModel", "Replicate", "ReplicateModel", "Commit", "CommitModel",
     "Receive", "ReceiveBatch", "ReceiveModel", "ReceiveEffects", "ReceiveDecode", "Actions",
     "InvariantWord", "InvariantModel", "Validate", "ValidateModel",
-    "Initialize", "InitializeModel", "StateWords", "StateModel", "StateInit", "StateStorage",
+    "Initialize", "InitializeModel", "StateWords", "StateModel", "StateInit", "StateStorage", "StateRead",
 ]
 ROUTINES = [
     ("raft_local", "Rows"), ("raft_packets", "Packets"), ("raft_append", "Append"),

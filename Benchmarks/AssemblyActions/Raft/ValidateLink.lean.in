@@ -2,13 +2,15 @@ module
 
 public import ValidateProof
 public import ValidateModel
+public import StateRead
+import all Kraken.Separation
 import Lean
 
 @[expose] public section
 
 namespace RaftValidate.@ARCH@
 open Veil Raft RaftTimeout GenericLace.Native Std.ExtHashMap LaceImage
-open Kraken.@CPU@ Kraken.@CPU@.@ABI@
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack
 open RaftCommit (word)
 
 set_option synthInstance.maxSize 8192
@@ -20,24 +22,32 @@ attribute [local instance] layout
 excludes the state. Zero accepts a retained state exactly when both original
 invariants hold. -/
 theorem linked_validate {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
-    (size : n < 2 ^ 64) (fits : ∀ i, term s i < 2^64) :
+    (size : n < 2 ^ 64) (fit : RaftWords.Compact s) :
     GenericLace.Native.@ARCH@.encoding code = some bytes ∧
     ∃ out : W,
       (∀ (p : W) (R : Mem 64 → Prop) (ra : Int64),
         CallSpec code "raft_validate" ra
-          (fun t => @ABI@.Call 0 R ra t ∧ ArgU64 t p ∧
-            t.regs.@REG1@.toBitVec = word n ∧ t.regs.@REG2@.toBitVec = flag (decrease s) ∧
-            Read t.dmem p (rows s))
-          (fun t u => @ABI@.Ret 0 R ra t u ∧ u.dmem = t.dmem ∧ RetU64 u out)
+          (fun t => @ABI@.Call 0 (Snapshots.dataAt p (RaftWords.key s) ⋆ R) ra t ∧
+            ArgU64 t (p+24) ∧ t.regs.@REG1@.toBitVec = word n)
+          (fun t u => @ABI@.Ret 0 (Snapshots.dataAt p (RaftWords.key s) ⋆ R) ra t u ∧
+            u.dmem = t.dmem ∧ RetU64 u out)
           (by decide)) ∧
       (out ≠ 2 ↔ inBounds th s) ∧
       (out = 0 ↔ inBounds th s ∧ oneLeader th s ∧ noDecrease th s) := by
-  refine ⟨encoded, result s, ?_, checks th s fits⟩
-  intro p
+  refine ⟨encoded, result s, ?_, checks th s (fun i => Nat.lt_trans (fit.terms i) (by decide))⟩
+  intro p R ra
   have len : (rows s).length = n := by simp [rows]
-  have h := validate p (rows s) (decrease s) (by rwa [len])
-  rw [len] at h
-  exact h
+  have h := validate (p+24) (rows s) (decrease s) (by rwa [len])
+    (Snapshots.dataAt p (RaftWords.key s) ⋆ R) ra
+  rw [len, CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at h
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro t ⟨call, hp, hn⟩
+  refine h t ⟨call, hp, hn, ?_⟩
+  obtain ⟨-, -, mem⟩ := call
+  simp only [Owned.zero, emp_sep] at mem
+  @{rw [sep_comm_l] at mem|skip}@
+  rw [Snapshots.dataAt, sep_assoc, sep_comm_l] at mem
+  exact RaftWords.readKey s fit mem
 
 open Lean in
 run_meta do

@@ -25,7 +25,7 @@ The driver uses Veil's Lake environment, Lean, the shared Kraken build, Clang an
 
 [`RaftActions.<ISA>.linked_transitions`](ActionsLink.lean.in) connects all ten actions to their linked entry points. It proves equality with the full raw transition list of `Raft.enumerableTransitionSystem`, preserving order, duplicate outcomes and assertion failures. The [dispatcher](Actions.lean) uses decoded machine results for every label.
 
-[`RaftValidate.<ISA>.linked_validate`](ValidateLink.lean.in) checks the original state constraint and both invariants in one pass over the same server rows. The [scan](Validate.lean) keeps one flag for each term allowed by `TermBound`. The return value is 2 for an excluded state, 0 for an accepted state, and 1 for a violation. Exclusion takes priority even when a violation has already been found.
+[`RaftValidate.<ISA>.linked_validate`](ValidateLink.lean.in) checks the original state constraint and both invariants by reading [the normalized snapshot](StateRead.lean) directly. It loads the decrease bit from the header and visits each server row once. The [scan](Validate.lean) keeps one flag for each term allowed by `TermBound`. The return value is 2 for an excluded state, 0 for an accepted state, and 1 for a violation. Exclusion takes priority even when a violation has already been found.
 
 Replace `<ISA>` by `X64` or `Arm64`. The theorem templates are linked below. The outputs are raw outcomes, including the term-3 candidate produced by a timeout from term 2 before Veil applies `TermBound`.
 
@@ -71,7 +71,7 @@ All calls require valid disjoint memory as specified by Kraken. The source state
 | `raft_replicate` | Server count and active dictionary size fit 64 bits. Log length, commit index and next index are below 2^63 |
 | `raft_commit` | Both words of every log entry fit 64 bits. Match indices, log lengths, commit index, server count and twice the number of peers plus two are below 2^63 |
 | `raft_receive` | The packet count fits 64 bits. Provide one output slot per input descriptor. Each [message or recipient field](Receive.lean), including the accessed log terms, is below 2^63 |
-| `raft_validate` | Server count and all current terms fit 64 bits |
+| `raft_validate` | The server count fits 64 bits. The [compact layout](StateRead.lean) uses one word per header or row field. The request counter and all current terms must be below 2^64 − 1. Escapes in the variable-length payload are permitted |
 | `raft_init` | Server count plus one fits 64 bits. Provide one header block and one block per server |
 
 Snapshot encoding, materializing Veil structures from the compact results, enumerating and dispatching labels and integrating with the checker still use Lean or remain outside these machine-code proofs. The action equalities do not establish an end-to-end binary checker or a speedup. The [parent experiment](../README.md) checks smaller arithmetic and guard routines separately.

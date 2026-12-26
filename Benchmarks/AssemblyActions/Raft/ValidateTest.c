@@ -5,7 +5,7 @@
 
 typedef uint64_t W;
 typedef struct { W role, term, unused[6]; } Row;
-extern W raft_validate(const Row *, W, W);
+extern W raft_validate(const Row *, W);
 
 static W reference(const Row *rows, size_t n, W decrease) {
     for (size_t i = 0; i < n; ++i)
@@ -19,8 +19,9 @@ static W reference(const Row *rows, size_t n, W decrease) {
 }
 
 void test_raft_validate(size_t n) {
-    Row *rows = calloc(n, sizeof(Row));
-    assert(n && rows);
+    Row *snapshot = calloc(n+1, sizeof(Row));
+    assert(n && snapshot);
+    Row *rows = snapshot+1;
     W seed = 7;
     for (size_t k = 0; k < 8000; ++k) {
         for (size_t i = 0; i < n; ++i) {
@@ -29,8 +30,9 @@ void test_raft_validate(size_t n) {
             rows[i].role = (seed >> 40) % (k % 7 ? 3 : 2);
         }
         if (k % 5 == 0) rows[n-1].term = k % 10 == 0 ? 3 : UINT64_MAX;
-        assert(raft_validate(rows, n, k%2) == reference(rows, n, k%2));
+        snapshot[0].unused[0] = k%2;
+        assert(raft_validate(snapshot, n) == reference(rows, n, k%2));
     }
     printf("%zu servers, 8000 property scans\n", n);
-    free(rows);
+    free(snapshot);
 }
