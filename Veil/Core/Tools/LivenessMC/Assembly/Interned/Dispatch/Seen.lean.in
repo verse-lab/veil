@@ -1,0 +1,133 @@
+module
+
+public import DispatchEdges
+public import RecordedInv
+public import Slices
+import all Lasso.InternNat.Check
+import all Lasso.SCC.StreettPruneFastP
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@
+open GenericLace.Native PassImage Lasso Lasso.InternNat Boundary Stack
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {σ : Type u} {L : Type w} {μ : Type x}
+  [BEq σ] [Hashable σ] [Inhabited σ] [LawfulBEq σ] [LawfulHashable σ]
+
+/-- Every already discovered successor, including repeated targets.
+The input owns the complete packed arrays and status table. At the next
+dispatch the caller has both back, with the advanced cursor, lowlink
+and acceptance mask that resume the same reference search. -/
+theorem linked_seen (cs : CompiledSpec σ L) (cr : Nat)
+    (succs : σ → Array σ) (edgeMarks : σ → σ → Std.HashSet Nat)
+    (expand : μ → σ → Expansion σ × μ) (m : μ)
+    (a : StreettAuxF σ) (f : Frame σ Nat) (rest : List (Frame σ Nat))
+    (low mask : Nat) (top : a.dstack.back? = some (low,mask))
+    (index : f.val.idx < f.val.succ.size)
+    (known : (streettOpsP cs cr).getStatus a f.val.succ[f.val.idx] ≠ .unknown)
+    {graph : σ → Array σ} {rows : σ → Array σ × Array (Std.HashSet Nat) × Array Nat}
+    (invF : InvF graph rows (f.val :: rest.map (·.val)) a)
+    (keys : List σ) (nd : keys.Nodup) (key : f.val.succ[f.val.idx] ∈ keys)
+    (size : f.val.succ.size < 2^60) (capacity : a.live.size < 2^63)
+    (hl : low < 2^63) (hm : mask < 2^64) (hn : cs.numMarks < 64)
+    (he : marksToBitmask (f.val.succMarks[f.val.idx]'(by rw [f.property]; exact index)) < 2^64)
+    (ptr : σ → W) (frame pass edges labels : W) (bits : List W)
+    (t s : MachineData) (ra : Int64) (phase initial : W) (R : Mem 64 → Prop) :
+    let b := Recorded.materialize a (f :: rest)
+    let offset := Slices.offset b.liveSuccs b.liveOpts f.val.pos
+    let atFrame := fun idx l k =>
+      (Slices.frameAt frame pass (endAt edges offset 16) (endAt labels offset 8)
+          (.ofNat 64 f.val.succ.size) (.ofNat 64 f.val.pos) (.ofNat 64 (fullAccMask cs.numMarks))
+          idx l k ⋆ (Slices.memory ptr edges labels b.liveSuccs b.liveOpts bits ⋆
+          statusAt ptr (status a.liveIndex a.dead) keys)) ⋆
+        (wordAt (pass+96) (.ofNat 64 (1 <<< cs.numMarks)) ⋆ R)
+    bits.length = (Scan.buffer b.liveSuccs b.liveOpts 0).length →
+    (bits.drop offset).take f.val.succ.size = Slices.masks f →
+    Active t ra pass phase initial frame
+      (atFrame (.ofNat 64 f.val.idx) (.ofNat 64 low) (.ofNat 64 mask)) s →
+    GenericLasso.Interned.@ARCH@.encoding code = some bytes ∧
+    ∃ l k : W,
+      dfsGoM (streettOpsP cs cr) succs edgeMarks expand m a (f :: rest) =
+        dfsGoM (streettOpsP cs cr) succs edgeMarks expand m
+          {a with dstack := a.dstack.pop.push (l.toNat, k.toNat)}
+          (⟨{f.val with idx := f.val.idx + 1},f.property⟩ :: rest) ∧
+      Eventually (step1 code.toExecutable) (fun u =>
+        u.pc = code.toExecutable.addrOf @pc:pass_dispatch@ ∧
+        Active t ra pass phase initial frame
+          (atFrame (.ofNat 64 (f.val.idx+1)) l k) u.data)
+        ⟨s, code.toExecutable.addrOf @pc:pass_dispatch@⟩ := by
+  intro b offset atFrame aligned marks active
+  have pos := (invF.frames f.val List.mem_cons_self).1
+  have pos64 : f.val.pos < 2^64 := by omega
+  have sizes : b.liveOpts.size = b.liveSuccs.size := by
+    obtain ⟨_,_,_,_,ss,os⟩ := Recorded.preserved a (f::rest)
+    exact os.trans (invF.size2.trans (invF.size1.symm.trans ss.symm))
+  have inRow : f.val.pos < b.liveSuccs.size := by
+    rw [show b.liveSuccs.size = a.liveSuccs.size from (Recorded.preserved a _).2.2.2.2.1, invF.size1]
+    exact pos
+  have home : b.liveSuccs[f.val.pos] = f.val.succ :=
+    Array.getElem_setIfInBounds_self inRow
+  obtain ⟨F, eq⟩ := Slices.dispatch (ss := b.liveSuccs) (os := b.liveOpts) cs cr a f low mask ptr frame pass edges labels bits keys
+    nd sizes inRow aligned home marks size index key
+  let es := endAt edges offset 16
+  let ls := endAt labels offset 8
+  let target := ptr f.val.succ[f.val.idx]
+  let i := Dispatch.input cs cr a f low mask (frame+16) es target
+  let label := BitVec.ofNat 64
+    (marksToBitmask (f.val.succMarks[f.val.idx]'(by rw [f.property]; exact index)))
+  let cycle := wordAt (pass+96) (.ofNat 64 (1 <<< cs.numMarks))
+  let save := saveArea t ra pass phase initial
+  let extra := F ⋆ (save ⋆ R)
+  have layoutAt (idx l k : W) (u : MachineData) :
+      Active t ra pass phase initial frame (atFrame idx l k) u ↔ Inside t ra pass frame u ∧
+        (spill u ⋆ (i.memory idx ⋆ (({i with low := l,mask := k} : Dispatch.Input).header
+          frame pass ls label ⋆ (cycle ⋆ extra)))) u.dmem := by
+    have splitMem : atFrame idx l k = (i.memory idx ⋆
+        (({i with low := l,mask := k} : Dispatch.Input).header frame pass ls label ⋆ F)) ⋆
+          (cycle ⋆ R) := congrArg (fun x => x ⋆ (cycle ⋆ R)) (eq idx l k)
+    rw [inside_iff, splitMem]
+    have regroup (A B : Mem 64 → Prop) :
+        save ⋆ ((A ⋆ (B ⋆ F)) ⋆ (cycle ⋆ R)) = A ⋆ (B ⋆ (cycle ⋆ extra)) := by
+      unfold extra
+      ac_rfl
+    rw [show saveArea t ra pass phase initial = save from rfl, regroup]
+  obtain ⟨inside, mem⟩ := (layoutAt _ _ _ _).mp active
+  refine ⟨encoded, ?_⟩
+  cases h : (streettOpsP cs cr).getStatus a f.val.succ[f.val.idx] with
+  | unknown => exact absurd h known
+  | live p =>
+    have bound := (invF.wf.bwd _ p (by
+      change liveStatusOfP a.liveIndex a.dead _ = .live p at h
+      unfold liveStatusOfP at h
+      split at h
+      · rename_i j e
+        cases h
+        exact e
+      · split at h <;> contradiction)).1
+    obtain ⟨_, l,k,eqGo,run⟩ := linked_live cs cr succs edgeMarks expand m a f.val f.property
+      rest p low mask index h top size pos64 hl (by omega) hn hm he frame pass es target ls extra
+    refine ⟨l,k,eqGo,?_⟩
+    refine eventually_weaken _ _ _ _ ?_ (run t ra s inside mem)
+    rintro u ⟨pc, inv, after⟩
+    exact ⟨pc, (layoutAt _ _ _ _).mpr ⟨inv,after⟩⟩
+  | dead =>
+    obtain ⟨_, eqGo, run⟩ := linked_skip cs cr succs edgeMarks expand m a f.val f.property
+      rest low mask index h top size pos64 (by omega) hm hn frame pass es target ls label
+      (cycle ⋆ extra)
+    have back : a.dstack.pop.push (low,mask) = a.dstack := by
+      obtain ⟨prior, eq⟩ := Array.back?_eq_some_iff.mp top
+      rw [eq, Array.pop_push]
+    refine ⟨.ofNat 64 low, .ofNat 64 mask, ?_, ?_⟩
+    · simp only [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hm, Nat.mod_eq_of_lt (by omega : low < 2^64), back]
+      exact eqGo
+    refine eventually_weaken _ _ _ _ ?_ (run t ra s inside mem)
+    rintro u ⟨pc, inv, after⟩
+    exact ⟨pc, (layoutAt _ _ _ _).mpr ⟨inv,after⟩⟩
+
+end GenericLasso.Interned.@ARCH@

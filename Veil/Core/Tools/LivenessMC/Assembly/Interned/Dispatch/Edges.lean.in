@@ -1,0 +1,233 @@
+module
+
+public import DispatchRun
+public import UpdateCombine
+import all Lasso.InternNat.Check
+import all Lasso.SCC.StreettPruneFastP
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@
+open GenericLasso.Interned.Dispatch GenericLace.Native PassImage UpdateBlock
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Lasso Lasso.InternNat
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+/-- Dispatch and merge use the same lowlink and mask. Take those two
+words out of the header for the call, preserving all other fields. -/
+private theorem unpack (i : Input) (frame pass marks bits cycle : W) (R : Mem 64 → Prop) :
+    ∃ rest, ∀ low mask,
+      (i.memory i.next ⋆ (({i with low, mask} : Input).header frame pass marks bits ⋆
+        (wordAt (pass+96) cycle ⋆ R))) = Merge.frameAt frame pass low mask cycle ⋆ rest := by
+  refine ⟨i.memory i.next ⋆ (wordAt (frame+32) i.edges ⋆
+    (wordAt (frame+64) i.pos ⋆ (wordAt (pass+104) i.full ⋆ (wordAt (frame+40) marks ⋆
+      ((if i.idx = i.size then emp else wordAt (marks + (i.idx <<< 3)) bits) ⋆ R))))), ?_⟩
+  intro low mask
+  simp only [Input.header, Merge.frameAt]
+  have regroup (a b c d e f g h j k : Mem 64 → Prop) :
+      a ⋆ ((b ⋆ (c ⋆ (d ⋆ (e ⋆ (f ⋆ (g ⋆ h)))))) ⋆ (j ⋆ k)) =
+        (c ⋆ e ⋆ j) ⋆ (a ⋆ (b ⋆ (d ⋆ (f ⋆ (g ⋆ (h ⋆ k)))))) := by ac_rfl
+  exact regroup _ _ _ _ _ _ _ _ _ _
+
+variable {σ : Type u} {L : Type w} {μ : Type x}
+  [BEq σ] [Hashable σ] [Inhabited σ] [LawfulBEq σ] [LawfulHashable σ]
+  (cs : CompiledSpec σ L) (cr : Nat)
+  (succs : σ → Array σ) (edgeMarks : σ → σ → Std.HashSet Nat)
+  (expand : μ → σ → Expansion σ × μ) (m : μ)
+  (aux : StreettAuxF σ) (step : DFSStep σ Nat) (hs : step.succMarks.size = step.succ.size)
+  (rest : List (Frame σ Nat))
+
+/-- The complete live-edge iteration, from the dispatch instruction
+back to the dispatch instruction. The lowlink and mask actually stored in
+the parent are the pair used to resume the reference search. -/
+theorem linked_live (target low mask : Nat)
+    (index : step.idx < step.succ.size)
+    (live : (streettOpsP cs cr).getStatus aux step.succ[step.idx] = .live target)
+    (top : aux.dstack.back? = some (low, mask))
+    (size : step.succ.size < 2^60) (pos : step.pos < 2^64)
+    (hl : low < 2^63) (ht : target < 2^63) (hn : cs.numMarks < 64)
+    (hm : mask < 2^64) (he : marksToBitmask (step.succMarks[step.idx]'(by omega)) < 2^64)
+    (frame pass edges ptr marks : W) (R : Mem 64 → Prop) :
+    let i := input cs cr aux ⟨step,hs⟩ low mask (frame+16) edges ptr
+    let bits := BitVec.ofNat 64 (marksToBitmask (step.succMarks[step.idx]'(by omega)))
+    let cycle := BitVec.ofNat 64 (1 <<< cs.numMarks)
+    let atFrame := fun idx l k => i.memory idx ⋆ (({i with low := l, mask := k} : Input).header
+      frame pass marks bits ⋆ (wordAt (pass+96) cycle ⋆ R))
+    GenericLasso.Interned.@ARCH@.encoding code = some bytes ∧
+    ∃ l k : W,
+      dfsGoM (streettOpsP cs cr) succs edgeMarks expand m aux (⟨step,hs⟩ :: rest) =
+        dfsGoM (streettOpsP cs cr) succs edgeMarks expand m
+          {aux with dstack := aux.dstack.pop.push (l.toNat, k.toNat)}
+          (⟨{step with idx := step.idx + 1},hs⟩ :: rest) ∧
+      ∀ t ra s, Inside t ra pass frame s →
+        (spill s ⋆ atFrame i.idx i.low i.mask) s.dmem →
+        Eventually (step1 code.toExecutable) (fun v =>
+          v.pc = code.toExecutable.addrOf @pc:pass_dispatch@ ∧
+          Inside t ra pass frame v.data ∧
+          (spill v.data ⋆ atFrame (.ofNat 64 (step.idx + 1)) l k) v.data.dmem)
+          ⟨s, code.toExecutable.addrOf @pc:pass_dispatch@⟩ := by
+  intro i bits cycle atFrame
+  obtain ⟨l, k, upd, eq⟩ := Merge.dfs_update cs cr succs edgeMarks expand m aux step hs rest
+    linked_update_entry.2 target low mask index live top hl ht hn hm he
+  refine ⟨encoded, l, k, eq, ?_⟩
+  intro t ra s inv mem
+  have statusEq : Dispatch.status cs cr aux ⟨step,hs⟩ = .live target := by
+    simp only [Dispatch.status, index, dite_true, live]
+  obtain ⟨route, next, _⟩ := linked_routes.2 cs cr succs edgeMarks expand m aux ⟨step,hs⟩
+    rest low mask (frame+16) edges ptr top (Nat.le_of_lt index) size (by omega) pos hm hn
+    (by intro p h; rw [statusEq] at h; cases h; exact ht)
+  have pick : select cs cr aux ⟨step,hs⟩ low mask =
+      .update target (step.succMarks[step.idx]'(by omega)) := by
+    simp only [select, index, dite_true, statusEq]
+  rw [pick] at route
+  refine eventually_trans _ _ _ _ (route t ra frame pass marks bits
+    (wordAt (pass+96) cycle ⋆ R) rfl s inv mem) ?_
+  rintro ⟨u,pc⟩ ⟨hpc, inside, after, _, args⟩
+  change pc = code.toExecutable.addrOf @pc:pass_update@ at hpc
+  subst pc
+  change Inside t ra pass frame u at inside
+  obtain ⟨tag, label⟩ := args rfl
+  change u.regs.@SND@.toBitVec = BitVec.ofNat 64 (target+1) at tag
+  rw [BitVec.ofNat_add] at tag
+  obtain ⟨extra, splitMem⟩ := unpack i frame pass marks bits cycle R
+  change (spill u ⋆ atFrame i.next i.low i.mask) u.dmem at after
+  unfold atFrame at after
+  rw [splitMem] at after
+  have call := upd.2 frame pass extra
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at call
+  refine eventually_weaken _ _ _ _ ?_ (call u (inside.ready ⟨inside.top, inside.ctx,
+    tag, label, by simpa only [spill, emp_sep] using! after⟩))
+  rintro ⟨v, pc⟩ ⟨hpc, out⟩
+  obtain ⟨final, stored⟩ := inside.afterCall (u := v) out
+  refine ⟨hpc, final, ?_⟩
+  have advanced : i.next = BitVec.ofNat 64 (step.idx+1) := by
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+    simpa only [index, ite_true] using next
+  change (spill v ⋆ atFrame _ l k) v.dmem
+  unfold atFrame
+  rw [← advanced, inside.spill_eq final, splitMem]
+  simpa only [spill, emp_sep] using! stored
+
+/-- A completed non-root frame merges into its parent. The child's
+cursor and edge rows are untouched and only the parent's lowlink and
+acceptance bits change in memory. -/
+theorem linked_nonroot (low mask childLow childMask : Nat)
+    (done : step.idx = step.succ.size)
+    (top : aux.dstack.back? = some (childLow, childMask))
+    (parent : aux.dstack.pop.back? = some (low, mask)) (nonroot : childLow ≠ step.pos)
+    (size : step.succ.size < 2^60) (pos : step.pos < 2^64)
+    (hl : low < 2^63) (ht : childLow < 2^63) (hn : cs.numMarks < 64)
+    (hm : mask < 2^64) (he : step.acc < 2^64) (hc : childMask < 2^64)
+    (frame pass edges marks : W) (R : Mem 64 → Prop) :
+    let i := input cs cr aux ⟨step,hs⟩ childLow childMask (frame+80+16) edges 0
+    let bits := BitVec.ofNat 64 step.acc
+    let cycle := BitVec.ofNat 64 (1 <<< cs.numMarks)
+    let atFrame := fun l k => i.memory i.idx ⋆ (i.header (frame+80) pass marks 0 ⋆
+      (wordAt (frame+80+56) bits ⋆ (Merge.frameAt frame pass l k cycle ⋆ R)))
+    GenericLasso.Interned.@ARCH@.encoding code = some bytes ∧
+    ∃ l k : W,
+      dfsGoM (streettOpsP cs cr) succs edgeMarks expand m aux (⟨step,hs⟩ :: rest) =
+        dfsGoM (streettOpsP cs cr) succs edgeMarks expand m
+          {aux with
+            dstack := aux.dstack.pop.pop.push (l.toNat, k.toNat)
+            liveSuccs := aux.liveSuccs.setIfInBounds step.pos step.succ
+            liveOpts := aux.liveOpts.setIfInBounds step.pos step.succOpts} rest ∧
+      ∀ t ra s, Inside t ra pass (frame+80) s →
+        (spill s ⋆ atFrame (.ofNat 64 low) (.ofNat 64 mask)) s.dmem →
+        Eventually (step1 code.toExecutable) (fun v =>
+          v.pc = code.toExecutable.addrOf @pc:pass_dispatch@ ∧
+          Inside t ra pass frame v.data ∧ (spill v.data ⋆ atFrame l k) v.data.dmem)
+          ⟨s, code.toExecutable.addrOf @pc:pass_dispatch@⟩ := by
+  intro i bits cycle atFrame
+  have exhausted : ¬step.idx < step.succ.size := by omega
+  obtain ⟨l, k, merge, eq⟩ := Merge.dfs_pop cs cr succs edgeMarks expand m aux step hs rest
+    linked_merge_entry.2 low mask childLow childMask exhausted top parent nonroot hl ht hn hm he hc
+  refine ⟨encoded, l, k, eq, ?_⟩
+  intro t ra s inv mem
+  obtain ⟨route, _, _⟩ := linked_routes.2 cs cr succs edgeMarks expand m aux ⟨step,hs⟩
+    rest childLow childMask (frame+80+16) edges 0 top (Nat.le_of_eq done) size (by omega) pos hc hn
+    (by intro p h; simp only [Dispatch.status, exhausted, dite_false] at h; contradiction)
+  have pick : select cs cr aux ⟨step,hs⟩ childLow childMask = .merge := by
+    simp only [select, exhausted, dite_false, nonroot, ne_eq, not_false_eq_true, ite_true]
+  rw [pick] at route
+  let parentAt := Merge.frameAt frame pass (.ofNat 64 low) (.ofNat 64 mask) cycle
+  let incoming := wordAt (frame+80+56) bits
+  let extra := i.memory i.idx ⋆ (i.header (frame+80) pass marks 0 ⋆ (incoming ⋆ R))
+  refine eventually_trans _ _ _ _ (route t ra (frame+80) pass marks 0
+    (incoming ⋆ (parentAt ⋆ R)) rfl s inv mem) ?_
+  rintro ⟨u,pc⟩ ⟨hpc, inside, after, _⟩
+  change pc = code.toExecutable.addrOf @pc:pass_merge@ at hpc
+  subst pc
+  change Inside t ra pass (frame+80) u at inside
+  change (spill u ⋆ (i.memory i.next ⋆ (i.header (frame+80) pass marks 0 ⋆
+    (incoming ⋆ (parentAt ⋆ R))))) u.dmem at after
+  have last : i.next = i.idx := by
+    have same : i.idx = i.size := congrArg (BitVec.ofNat 64) done
+    rw [Input.next, ite_eq_left same]
+  rw [last, sep_comm_l (spill u), sep_comm_l (spill u)] at after
+  obtain ⟨_, lowCell, _, maskCell, _⟩ := Input.fields after
+  have edgeCell : Cell (frame+80+56) bits u.dmem := by
+    rw [sep_comm_l _ incoming, sep_comm_l _ incoming, sep_comm_l _ incoming] at after
+    exact ⟨_, after⟩
+  have call := merge frame pass extra
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at call
+  refine eventually_weaken _ _ _ _ ?_ (call u (inside.ready ⟨inside.top, inside.ctx,
+    lowCell, edgeCell, maskCell, ?_⟩))
+  · rintro ⟨v, pc⟩ ⟨hpc, next, _, regs, sp, @DF@ stored⟩
+    have final := inside.reframe (u := v) (UInt64.toBitVec_inj.mp sp) @RESTORED@regs next
+    refine ⟨hpc, final, ?_⟩
+    dsimp only
+    rw [inside.spill_eq final]
+    unfold atFrame
+    rw [sep_comm_l _ (Merge.frameAt _ _ _ _ _), sep_comm_l _ (Merge.frameAt _ _ _ _ _),
+      sep_comm_l _ (Merge.frameAt _ _ _ _ _)]
+    simpa only [spill, emp_sep] using! stored
+  · rw [sep_comm_l _ (spill u), sep_comm_l _ (spill u), sep_comm_l _ parentAt,
+      sep_comm_l _ parentAt, sep_comm_l _ parentAt] at after
+    simpa only [spill, emp_sep] using! after
+
+/-- A dead successor advances just the cursor, preserving the entire
+auxiliary state and the threaded intern table. -/
+theorem linked_skip (low mask : Nat)
+    (index : step.idx < step.succ.size)
+    (dead : (streettOpsP cs cr).getStatus aux step.succ[step.idx] = .dead)
+    (top : aux.dstack.back? = some (low, mask))
+    (size : step.succ.size < 2^60) (pos : step.pos < 2^64)
+    (hl : low < 2^64) (hm : mask < 2^64) (hn : cs.numMarks < 64)
+    (frame pass edges ptr marks bits : W) (R : Mem 64 → Prop) :
+    let i := input cs cr aux ⟨step,hs⟩ low mask (frame+16) edges ptr
+    let atFrame := fun idx => i.memory idx ⋆ (i.header frame pass marks bits ⋆ R)
+    GenericLasso.Interned.@ARCH@.encoding code = some bytes ∧
+    dfsGoM (streettOpsP cs cr) succs edgeMarks expand m aux (⟨step,hs⟩ :: rest) =
+      dfsGoM (streettOpsP cs cr) succs edgeMarks expand m aux
+        (⟨{step with idx := step.idx + 1},hs⟩ :: rest) ∧
+    ∀ t ra s, Inside t ra pass frame s → (spill s ⋆ atFrame i.idx) s.dmem →
+      Eventually (step1 code.toExecutable) (fun v =>
+        v.pc = code.toExecutable.addrOf @pc:pass_dispatch@ ∧ Inside t ra pass frame v.data ∧
+        (spill v.data ⋆ atFrame (.ofNat 64 (step.idx + 1))) v.data.dmem)
+        ⟨s, code.toExecutable.addrOf @pc:pass_dispatch@⟩ := by
+  intro i atFrame
+  have statusEq : Dispatch.status cs cr aux ⟨step,hs⟩ = .dead := by
+    simp only [Dispatch.status, index, dite_true, dead]
+  obtain ⟨route, next, eq⟩ := linked_routes.2 cs cr succs edgeMarks expand m aux ⟨step,hs⟩
+    rest low mask (frame+16) edges ptr top (Nat.le_of_lt index) size hl pos hm hn
+    (by intro p h; rw [statusEq] at h; contradiction)
+  have pick : select cs cr aux ⟨step,hs⟩ low mask = .skip := by
+    simp only [select, index, dite_true, statusEq]
+  rw [pick] at route eq
+  refine ⟨encoded, eq, ?_⟩
+  intro t ra s inside mem
+  have advanced : i.next = BitVec.ofNat 64 (step.idx+1) := by
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+    simpa only [index, ite_true] using next
+  rw [← advanced]
+  refine eventually_weaken _ _ _ _ ?_ (route t ra frame pass marks bits R rfl s inside mem)
+  rintro z ⟨pc, inv, after, _⟩
+  exact ⟨pc, inv, after⟩
+
+end GenericLasso.Interned.@ARCH@

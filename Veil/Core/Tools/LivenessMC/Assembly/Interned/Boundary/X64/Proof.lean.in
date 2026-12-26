@@ -1,0 +1,271 @@
+module
+
+public import PassImage
+public import Boundary
+import Kraken.X64.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.X64
+open GenericLasso.Interned.Boundary GenericLace.Native PassImage
+open Kraken.X64 Kraken.X64.SysV Kraken.X64.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+
+/-- EXPAND resumes by retaining the model's expansion. PENDING resumes
+by flushing the previously reported candidate. Other phases take a root. -/
+def resumePC (phase : W) : Int64 :=
+  letI := layout
+  if phase = 1 then code.toExecutable.addrOf (code.findIdx (·.isLabel "pass_retain"))
+  else if phase = 2 then code.toExecutable.addrOf (code.findIdx (·.isLabel "pass_flush"))
+  else code.toExecutable.addrOf (code.findIdx (·.isLabel "pass_root"))
+
+/-- The body may change its current frame and payload. The pass pointer,
+ABI register saves, return address, and header remain available at exit. -/
+def Active (t : MachineData) (ra : Int64) (pass phase storedTop frame : W)
+    (R : Mem 64 → Prop) (s : MachineData) : Prop :=
+  s.regs.rsp.toBitVec = t.regs.rsp.toBitVec - 24 ∧
+  s.regs.rsp.toBitVec.toNat % 16 = 0 ∧
+  s.df = false ∧
+  s.regs.rbx.toBitVec = pass ∧ s.regs.r12.toBitVec = frame ∧
+  s.regs.rbp = t.regs.rbp ∧ s.regs.r13 = t.regs.r13 ∧
+  s.regs.r14 = t.regs.r14 ∧ s.regs.r15 = t.regs.r15 ∧
+  (stack t.regs.rsp.toBitVec (Owned 8 (t.regs.rsp.toBitVec - 32))
+      t.regs.rbx.toBitVec t.regs.r12.toBitVec ⋆
+      (RetCell ra t.regs.rsp.toBitVec ⋆ (header pass phase storedTop ⋆ R))) s.dmem
+
+private theorem off24_8 (x : W) : x - 24#64 + 8#64 = x - 16#64 := by
+  rw [BitVec.sub_eq_add_neg, BitVec.add_assoc, BitVec.sub_eq_add_neg]
+  rfl
+
+attribute [local simp] off24_8
+
+theorem linked_entry (ra : Int64) (pass phase top : W) (R : Mem 64 → Prop) :
+    letI := layout
+    encoding code = some bytes ∧
+    CallSpec code "lasso_pass" (resumePC phase)
+      (fun t => SysV.Call 32 (header pass phase top ⋆ R) ra t ∧ ArgU64 t pass)
+      (fun t s => Active t ra pass phase top top R s) (by decide) := by
+  letI := layout
+  refine ⟨encoded, ?_⟩
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro t ⟨⟨align, df, mem⟩, hp⟩
+  rw [sep_comm_l] at mem
+  obtain ⟨⟨_, _, len0, slot0⟩, ⟨_, _, len1, slot1⟩, saved⟩ :=
+    save_two t.regs.rbx.toBitVec t.regs.r12.toBitVec mem
+  have access := saved
+  rw [sep_comm_l _ (header _ _ _), sep_comm_l _ (header _ _ _)] at access
+  obtain ⟨⟨_, readTop⟩, ⟨_, readPhase⟩⟩ := read_header access
+  sym only =>
+  kstep 2
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [-BitVec.toInt_sub, -BitVec.toNat_sub]
+    exact slot0
+  case h_len => exact len0
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [-BitVec.toInt_sub, -BitVec.toNat_sub]
+    exact slot1
+  case h_len => exact len1
+  kstep 2
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hp, -BitVec.toInt_sub, -BitVec.toNat_sub]
+    exact readTop
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hp, -BitVec.toInt_sub, -BitVec.toNat_sub]
+    exact readPhase
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  unfold resumePC
+  rename_i v _
+  have test : (v == BitVec.zero 64) = true ↔ phase = 1 := by
+    simp (config := { zetaDelta := true }) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      BitVec.zero, BitVec.sub_eq_iff_eq_add]
+  simp only [test]
+  split
+  · sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl, ?_, ?_, df, hp, ?_, rfl, rfl, rfl, rfl, ?_⟩
+    · simp (config := { zetaDelta := true })
+    · simp (config := { zetaDelta := true }) [BitVec.toNat_sub]
+      simp at align
+      omega
+    · simp (config := { zetaDelta := true }) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    · simp (config := { zetaDelta := true }) [-BitVec.toInt_sub, -BitVec.toNat_sub]
+      exact saved
+
+  sym only => kstep 2; tactic =>
+  rename_i v _
+  have test : (v == BitVec.zero 64) = true ↔ phase = 2 := by
+    simp (config := { zetaDelta := true }) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      BitVec.zero, BitVec.sub_eq_iff_eq_add]
+  simp only [test]
+  split
+  all_goals
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl, ?_, ?_, df, hp, ?_, rfl, rfl, rfl, rfl, ?_⟩
+    · simp (config := { zetaDelta := true })
+    · simp (config := { zetaDelta := true }) [BitVec.toNat_sub]
+      simp at align
+      omega
+    · simp (config := { zetaDelta := true }) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    · simp (config := { zetaDelta := true }) [-BitVec.toInt_sub, -BitVec.toNat_sub]
+      exact saved
+
+/-- Commit the top pointer and phase, restore the original caller's
+registers and stack, and return the very same phase as the ABI result. -/
+theorem linked_return (t : MachineData) (ra : Int64) (pass phase top frame result : W)
+    (R : Mem 64 → Prop) :
+    letI := layout
+    encoding code = some bytes ∧
+    CallSpec code "pass_return" ra
+      (fun s => Active t ra pass phase top frame R s ∧ RetU64 s result)
+      (fun _ s => SysV.Ret 32 (header pass result frame ⋆ R) ra t s ∧ RetU64 s result)
+      (by decide) := by
+  letI := layout
+  refine ⟨encoded, ?_⟩
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro s ⟨⟨sp, align, df, hp, hf, bp, h13, h14, h15, mem⟩, hr⟩
+  rw [sep_comm_l _ (header _ _ _), sep_comm_l _ (header _ _ _)] at mem
+  obtain ⟨⟨_, dstTop⟩, ⟨_, dstPhase⟩, post⟩ := write_header result frame mem
+  rw [sep_comm_l, sep_comm_l _ (RetCell _ _)] at post
+  obtain ⟨⟨_, srcPass⟩, ⟨_, srcTop⟩, ret⟩ := restore post (fun _ h => h)
+  rw [sep_comm_l] at ret
+  unfold RetU64 at hr
+  sym only =>
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hp]
+    exact dstTop
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hp, hf]
+    exact dstPhase
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hp, hf, hr, sp, -BitVec.toNat_sub, -BitVec.toInt_sub]
+    exact srcPass
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hp, hf, hr, sp, -BitVec.toNat_sub, -BitVec.toInt_sub]
+    exact srcTop
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hp, hf, hr, sp, -BitVec.toNat_sub, -BitVec.toInt_sub,
+      BitVec.add_comm (24#64), BitVec.sub_add_cancel]
+    exact ret
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨?_, ⟨?_, df, ⟨?_, bp, ?_, h13, h14, h15⟩, ?_⟩, hr⟩
+  · simp only [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]
+  · simp (config := { zetaDelta := true }) [sp, -BitVec.toNat_sub, -BitVec.toInt_sub, BitVec.add_comm (24#64), BitVec.sub_add_cancel]
+  · simp (config := { zetaDelta := true }) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  · simp (config := { zetaDelta := true }) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  · simp (config := { zetaDelta := true }) [hp, hf, hr]
+    exact Owned.intro ret (Int.toBytes_length _ _)
+
+theorem linked_empty (t : MachineData) (ra : Int64) (pass phase top frame : W)
+    (R : Mem 64 → Prop) :
+    letI := layout
+    encoding code = some bytes ∧
+    CallSpec code "pass_empty" ra
+      (Active t ra pass phase top frame R)
+      (fun _ s => SysV.Ret 32 (header pass 0 frame ⋆ R) ra t s ∧ RetU64 s 0)
+      (by decide) := by
+  letI := layout
+  refine ⟨encoded, ?_⟩
+  have leave := (linked_return t ra pass phase top frame 0 R).2
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at leave ⊢
+  intro s active
+  sym only => kstep 1; tactic =>
+  exact leave _ ⟨active, rfl⟩
+
+theorem linked_full (t : MachineData) (ra : Int64) (pass phase top frame : W)
+    (R : Mem 64 → Prop) :
+    letI := layout
+    encoding code = some bytes ∧
+    CallSpec code "pass_full" ra
+      (Active t ra pass phase top frame R)
+      (fun _ s => SysV.Ret 32 (header pass 4 frame ⋆ R) ra t s ∧ RetU64 s 4)
+      (by decide) := by
+  letI := layout
+  refine ⟨encoded, ?_⟩
+  have leave := (linked_return t ra pass phase top frame 4 R).2
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at leave ⊢
+  intro s active
+  sym only => kstep 2; tactic =>
+  exact leave _ ⟨active, rfl⟩
+
+/-- Pending return sites for lasso_pass. The common epilogue may also
+be reached with a model expansion, pending candidate or witness. -/
+def Exit (t : MachineData) (ra : Int64) (pass phase top frame result : W)
+    (R : Mem 64 → Prop) (s : MachineState) : Prop :=
+  letI := layout
+  Active t ra pass phase top frame R s.data ∧
+    ((s.pc = code.toExecutable.addrOf (code.findIdx (·.isLabel "pass_return")) ∧
+       RetU64 s.data result) ∨
+     (s.pc = code.toExecutable.addrOf (code.findIdx (·.isLabel "pass_empty")) ∧ result = 0) ∨
+     (s.pc = code.toExecutable.addrOf (code.findIdx (·.isLabel "pass_full")) ∧ result = 4))
+
+/-- Compose a proof of the body with ABI entry, resume selection and all
+three returns. The payload and current frame may change in the body. -/
+theorem linked_pass (ra : Int64) (pass phase top frame result : W)
+    (before after : Mem 64 → Prop)
+    (body : letI := layout
+            ∀ t s, Active t ra pass phase top top before s →
+            Eventually (step1 code.toExecutable)
+              (Exit t ra pass phase top frame result after) ⟨s, resumePC phase⟩) :
+    letI := layout
+    encoding code = some bytes ∧
+    CallSpec code "lasso_pass" ra
+      (fun t => SysV.Call 32 (header pass phase top ⋆ before) ra t ∧ ArgU64 t pass)
+      (fun t s => SysV.Ret 32 (header pass result frame ⋆ after) ra t s ∧ RetU64 s result)
+      (by decide) := by
+  letI := layout
+  refine ⟨encoded, ?_⟩
+  have enter := (linked_entry ra pass phase top before).2
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at enter ⊢
+  intro t initial
+  refine eventually_trans _ _ _ _ (enter t initial) ?_
+  rintro ⟨s, pc⟩ ⟨pc_eq, active⟩
+  dsimp only at pc_eq active
+  subst pc
+  refine eventually_trans _ _ _ _ (body t s active) ?_
+  rintro ⟨u, pc⟩ ⟨done, ⟨hpc, hr⟩ | ⟨hpc, rfl⟩ | ⟨hpc, rfl⟩⟩
+  · have leave := (linked_return t ra pass phase top frame result after).2
+    rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at leave
+    dsimp only at hpc
+    subst pc
+    exact leave u ⟨done, hr⟩
+  · have leave := (linked_empty t ra pass phase top frame after).2
+    rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at leave
+    dsimp only at hpc
+    subst pc
+    exact leave u done
+  · have leave := (linked_full t ra pass phase top frame after).2
+    rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at leave
+    dsimp only at hpc
+    subst pc
+    exact leave u done
+
+#print axioms linked_pass
+end GenericLasso.Interned.X64

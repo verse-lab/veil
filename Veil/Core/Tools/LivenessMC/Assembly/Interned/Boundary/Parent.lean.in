@@ -1,0 +1,95 @@
+module
+
+public import DispatchEdges
+public import ParentMemory
+import all Lasso.InternNat.Check
+import all Lasso.SCC.StreettPruneFastP
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@
+open GenericLace.Native PassImage Lasso Lasso.InternNat Boundary
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {σ : Type u} {L : Type w} {μ : Type x}
+  [BEq σ] [Hashable σ] [Inhabited σ] [LawfulBEq σ] [LawfulHashable σ]
+
+/-- Merge a completed non-root frame and restore the parent's exact
+cursor for the next dispatch. The status table, packed rows, labels
+and child frame storage are all preserved, including the row that
+Lean has just committed on pop. -/
+theorem linked_parent (cs : CompiledSpec σ L) (cr : Nat)
+    (succs : σ → Array σ) (edgeMarks : σ → σ → Std.HashSet Nat)
+    (expand : μ → σ → Expansion σ × μ) (m : μ)
+    (a : StreettAuxF σ) (child parent : Frame σ Nat) (rest : List (Frame σ Nat))
+    (low mask childLow childMask : Nat)
+    (done : child.val.idx = child.val.succ.size)
+    (top : a.dstack.back? = some (childLow, childMask))
+    (previous : a.dstack.pop.back? = some (low, mask))
+    (nonroot : childLow ≠ child.val.pos)
+    {graph : σ → Array σ} {rows : σ → Array σ × Array (Std.HashSet Nat) × Array Nat}
+    (inv : InvF graph rows (child.val :: parent.val :: rest.map (·.val)) a)
+    (size : child.val.succ.size < 2^60) (capacity : a.live.size < 2^63)
+    (hl : low < 2^63) (ht : childLow < 2^63) (hn : cs.numMarks < 64)
+    (hm : mask < 2^64) (he : child.val.acc < 2^64) (hc : childMask < 2^64)
+    (p : Parent σ) (t s : MachineData) (ra : Int64) (phase initial : W) (R : Mem 64 → Prop) :
+    let resident := Recorded.materialize a (child :: parent :: rest)
+    Active t ra p.pass phase initial (p.frame + 80)
+      (p.memory resident parent child cs.numMarks childLow childMask
+        (.ofNat 64 low) (.ofNat 64 mask) R) s →
+    encoding code = some bytes ∧
+    ∃ l k : W,
+      let next := Parent.pop a child l k
+      let stored := Recorded.materialize next (parent :: rest)
+      dfsGoM (streettOpsP cs cr) succs edgeMarks expand m a (child :: parent :: rest) =
+        dfsGoM (streettOpsP cs cr) succs edgeMarks expand m next (parent :: rest) ∧
+      Eventually (step1 code.toExecutable) (fun u =>
+        u.pc = code.toExecutable.addrOf @pc:pass_dispatch@ ∧
+        Active t ra p.pass phase initial p.frame
+          (p.ready stored parent cs.numMarks l k
+            (p.childAt stored child childLow childMask ⋆ R)) u.data)
+        ⟨s, code.toExecutable.addrOf @pc:pass_dispatch@⟩ := by
+  intro resident active
+  have pos := (inv.frames child.val List.mem_cons_self).1
+  have earlier : ∀ f ∈ parent :: rest, f.val.pos < child.val.pos := by
+    intro f h
+    exact (List.pairwise_cons.mp inv.sorted).1 _ (List.mem_map_of_mem h)
+  let es := p.edgeBase resident child
+  let ls := p.markBase resident child
+  let save := saveArea t ra p.pass phase initial
+  let i := Dispatch.input cs cr a child childLow childMask (p.frame+80+16) es 0
+  let incoming := wordAt (p.frame+80+56) (.ofNat 64 child.val.acc)
+  let cycle := BitVec.ofNat 64 (1 <<< cs.numMarks)
+  obtain ⟨F, separate⟩ := p.expose cs cr a resident child parent childLow childMask done R
+  have layoutAt (f l k : W) (u : MachineData) :
+      Active t ra p.pass phase initial f
+          (p.memory resident parent child cs.numMarks childLow childMask l k R) u ↔
+      Inside t ra p.pass f u ∧
+        (spill u ⋆ (i.memory i.idx ⋆ (i.header (p.frame+80) p.pass ls 0 ⋆
+          (incoming ⋆ (Merge.frameAt p.frame p.pass l k cycle ⋆ (save ⋆ F)))))) u.dmem := by
+    rw [inside_iff, separate]
+    rw [sep_comm_l (saveArea t ra p.pass phase initial),
+        sep_comm_l (saveArea t ra p.pass phase initial),
+        sep_comm_l (saveArea t ra p.pass phase initial),
+        sep_comm_l (saveArea t ra p.pass phase initial)]
+  obtain ⟨inside, mem⟩ := (layoutAt _ _ _ _).mp active
+  obtain ⟨encoded, l, k, equation, run⟩ := linked_nonroot cs cr succs edgeMarks expand m a
+    child.val child.property (parent :: rest) low mask childLow childMask done top previous nonroot
+    size (by omega) hl ht hn hm he hc p.frame p.pass es ls (save ⋆ F)
+  refine ⟨encoded, l, k, equation, ?_⟩
+  refine eventually_weaken _ _ _ _ ?_ (run t ra s inside mem)
+  rintro u ⟨pc, active, stored⟩
+  refine ⟨pc, ?_⟩
+  change Active t ra p.pass phase initial p.frame
+    (p.memory (Recorded.materialize (Parent.pop a child l k) (parent :: rest))
+      parent child cs.numMarks childLow childMask l k R) u.data
+  rw [p.reuse a child parent rest earlier]
+  exact (layoutAt _ _ _ _).mpr ⟨active, stored⟩
+
+#print axioms linked_parent
+end GenericLasso.Interned.@ARCH@

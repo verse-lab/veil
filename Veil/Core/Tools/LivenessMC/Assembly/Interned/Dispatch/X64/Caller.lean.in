@@ -1,0 +1,249 @@
+module
+
+public import Proof
+import Kraken.X64.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+open GenericLasso.Interned.Dispatch GenericLace.Native PassImage
+open Kraken.X64 Kraken.X64.SysV Kraken.X64.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+
+/-- The first four comparisons branch directly to the next dispatch,
+merge, scan, or flush. Push and update fall through to the edge-mark load. -/
+def destination (action : W) : Int64 :=
+  letI := layout
+  let addr := fun label => code.toExecutable.addrOf (code.findIdx (·.isLabel label))
+  if action = 1 then addr "pass_dispatch"
+  else if action = 3 then addr "pass_merge"
+  else if action = 4 then addr "pass_scan"
+  else if action = 5 then addr "pass_flush"
+  else code.toExecutable.addrOf (code.findIdx (·.isLabel "pass_dispatch") + 17)
+
+/-- The controller fetches its arguments from the pass and frame, calls
+the dispatcher, and performs the four direct branches. -/
+def dispatchEntry (i : Input) (action status : W) : Prop :=
+  letI := layout
+  ∀ (frame pass : W) (R : Mem 64 → Prop), i.cursor = frame + 16 →
+    CallSpec code "pass_dispatch" (destination action)
+      (fun t => t.regs.rsp.toBitVec.toNat % 16 = 0 ∧ t.df = false ∧
+        t.regs.r12.toBitVec = frame ∧ t.regs.rbx.toBitVec = pass ∧
+        Cell (frame + 32) i.edges t.dmem ∧ Cell frame i.low t.dmem ∧
+        Cell (frame + 64) i.pos t.dmem ∧ Cell (frame + 8) i.mask t.dmem ∧
+        Cell (pass + 104) i.full t.dmem ∧ (Owned 8 (t.regs.rsp.toBitVec - 8) ⋆ (i.memory i.idx ⋆ R)) t.dmem)
+      (fun t s => SavedRegs t s ∧ s.regs.rsp.toBitVec = t.regs.rsp.toBitVec ∧ s.df = false ∧
+        s.regs.rax.toBitVec = action ∧ s.regs.rdx.toBitVec = status ∧
+        (Owned 8 (t.regs.rsp.toBitVec - 8) ⋆ (i.memory i.next ⋆ R)) s.dmem) (by decide)
+
+theorem dispatch_call {i : Input} {action status : W} (call : returns i action status) :
+    dispatchEntry i action status := by
+  letI := layout
+  unfold dispatchEntry
+  intro frame pass R cursor
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro t ⟨align, df, hf, hp, ⟨_, edges⟩, ⟨_, low⟩, ⟨_, pos⟩, ⟨_, mask⟩, ⟨_, full⟩, mem⟩
+  have helper := call R (code.toExecutable.addrOf @pc:pass_dispatch+9@)
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at helper
+  obtain ⟨bs, len, stack⟩ := Owned.elim mem
+  sym only =>
+  kstep 2
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hf]
+    exact edges
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hf]
+    exact low
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hf]
+    exact pos
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hf]
+    exact mask
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hp]
+    exact full
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true })
+    exact stack
+  case h_len => exact len
+  kstep 0
+  tactic =>
+  refine eventually_trans _ _ _ _ (helper _ ?_) ?_
+  · refine ⟨⟨?_, df, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · simp (config := { zetaDelta := true }) [BitVec.toNat_sub]
+      simp at align
+      omega
+    · simp (config := { zetaDelta := true }) [Owned.zero, emp_sep]
+      exact Mem.storeInt_sep _ 8 _ _ _ ⟨stack, len⟩ _
+    · simp (config := { zetaDelta := true }) [hf, cursor, BitVec.add_comm]
+    all_goals simp (config := { zetaDelta := true }) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  rintro ⟨s, pc⟩ ⟨hpc, ⟨hsp, hdf, saved, mem'⟩, ha, hs⟩
+  dsimp only at hpc hdf ha hs
+  subst pc
+  simp (config := { zetaDelta := true }) [Owned.zero, emp_sep] at hsp mem'
+  rw [BitVec.sub_add_cancel] at hsp
+  unfold destination
+  sym only => kstep 2; tactic =>
+  rename_i v _
+  have test : (v == BitVec.zero 64) = true ↔ action = 1 := by
+    simp (config := { zetaDelta := true }) [ha, BitVec.zero, BitVec.sub_eq_iff_eq_add]
+  simp only [test]
+  split
+  · sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl, saved, hsp, hdf, ha, hs, mem'⟩
+  sym only => kstep 2; tactic =>
+  rename_i v _
+  have test : (v == BitVec.zero 64) = true ↔ action = 3 := by
+    simp (config := { zetaDelta := true }) [ha, BitVec.zero, BitVec.sub_eq_iff_eq_add]
+  simp only [test]
+  split
+  · sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl, saved, hsp, hdf, ha, hs, mem'⟩
+  sym only => kstep 2; tactic =>
+  rename_i v _
+  have test : (v == BitVec.zero 64) = true ↔ action = 4 := by
+    simp (config := { zetaDelta := true }) [ha, BitVec.zero, BitVec.sub_eq_iff_eq_add]
+  simp only [test]
+  split
+  · sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl, saved, hsp, hdf, ha, hs, mem'⟩
+  sym only => kstep 2; tactic =>
+  rename_i v _
+  have test : (v == BitVec.zero 64) = true ↔ action = 5 := by
+    simp (config := { zetaDelta := true }) [ha, BitVec.zero, BitVec.sub_eq_iff_eq_add]
+  simp only [test]
+  split
+  · sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl, saved, hsp, hdf, ha, hs, mem'⟩
+  sym only => kstep 0; tactic =>
+  exact .done _ ⟨rfl, saved, hsp, hdf, ha, hs, mem'⟩
+
+theorem linked_dispatch_entry :
+    letI := layout
+    GenericLasso.Interned.X64.encoding code = some bytes ∧ Correct dispatchEntry :=
+  ⟨encoded, dispatch_correct (fun i => dispatch_call (computes i))⟩
+
+/-- Fall-through from the dispatcher. Both paths load the current edge
+marks from the advanced cursor. Only a fresh target requires a successor
+pointer load, and only that path advances the DFS stack pointer. -/
+theorem linked_route_edge (t : MachineData) (frame index marks bits edges ptr action : W)
+    (mode : action = 0 ∨ action = 2)
+    (ha : t.regs.rax.toBitVec = action) (hf : t.regs.r12.toBitVec = frame)
+    (cursor : Cell (frame + 16) (index + 1) t.dmem)
+    (labels : Cell (frame + 40) marks t.dmem)
+    (mark : Cell (marks + (index <<< 3)) bits t.dmem)
+    (fresh : action = 0 → Cell (frame + 32) edges t.dmem ∧
+      Cell (edges + (index <<< 4)) ptr t.dmem) :
+    letI := layout
+    GenericLasso.Interned.X64.encoding code = some bytes ∧
+      Eventually (step1 code.toExecutable)
+        (fun s => s.data.dmem = t.dmem ∧ s.data.regs.rsp = t.regs.rsp ∧
+          s.data.regs.rbx = t.regs.rbx ∧ s.data.regs.rcx.toBitVec = bits ∧
+          s.data.df = t.df ∧ SavedRegs t { s.data with regs := { s.data.regs with r12 := t.regs.r12 } } ∧
+          if action = 2 then
+            s.pc = code.toExecutable.addrOf (code.findIdx (·.isLabel "pass_update")) ∧
+            s.data.regs.r12.toBitVec = frame ∧ s.data.regs.rdx = t.regs.rdx
+          else
+            s.pc = code.toExecutable.addrOf (code.findIdx (·.isLabel "pass_push")) ∧
+            s.data.regs.r12.toBitVec = frame + 80 ∧ s.data.regs.rdx.toBitVec = ptr)
+        ⟨t, destination action⟩ := by
+  letI := layout
+  refine ⟨encoded, ?_⟩
+  have start : destination action = code.toExecutable.addrOf @pc:pass_dispatch+17@ := by
+    rcases mode with rfl | rfl <;> rfl
+  rw [start]
+  have doubled : (index <<< 3) + (index <<< 3) = index <<< 4 := by
+    rw [← BitVec.mul_two, BitVec.shiftLeft_eq_mul_twoPow, BitVec.shiftLeft_eq_mul_twoPow,
+      BitVec.mul_assoc]
+    rfl
+  have stride : BitVec.ofNat 64 ((index.toNat <<< 3) % 2^64) = index <<< 3 := by
+    apply BitVec.eq_of_toNat_eq
+    simp
+  obtain ⟨_, cursor⟩ := cursor
+  obtain ⟨_, labels⟩ := labels
+  obtain ⟨_, mark⟩ := mark
+  sym only =>
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hf]
+    exact cursor
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i count
+  have shift : count = 3 := rfl
+  simp only [shift, show 3 < 64 by decide, show (3 == (0 : Nat)) = false by decide,
+    show (3 == (1 : Nat)) = false by decide, Bool.false_eq_true, ite_true, ite_false]
+  intro af oflag
+  sym only =>
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hf]
+    exact labels
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      BitVec.add_sub_cancel, -BitVec.toNat_add, -BitVec.toInt_add]
+    rw [stride, BitVec.add_comm]
+    exact mark
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i v _
+  have update : (v == BitVec.zero 64) = true ↔ action = 2 := by
+    simp (config := { zetaDelta := true }) [ha, BitVec.zero, BitVec.sub_eq_iff_eq_add]
+  simp only [update]
+  split
+  · sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl, rfl, rfl, ?_, rfl, by repeat first | rfl | constructor, rfl, hf, rfl⟩
+    simp (config := { zetaDelta := true }) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  rename_i push
+  obtain ⟨⟨_, row⟩, ⟨_, cell⟩⟩ := fresh (mode.resolve_right push)
+  sym only =>
+  kstep 2
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hf]
+    exact row
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      BitVec.add_sub_cancel, -BitVec.toNat_add, -BitVec.toInt_add]
+    rw [stride, doubled, BitVec.add_comm]
+    exact cell
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  refine .done _ ⟨rfl, rfl, rfl, ?_, rfl, by repeat first | rfl | constructor, rfl, ?_, ?_⟩
+  all_goals simp (config := { zetaDelta := true })
+    [hf, BitVec.ofInt_ofBytes_toBytes 64 8 rfl, BitVec.add_comm]
+
+#print axioms linked_route_edge
+#print axioms linked_dispatch_entry

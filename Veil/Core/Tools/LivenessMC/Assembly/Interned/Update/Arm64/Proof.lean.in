@@ -1,0 +1,67 @@
+module
+
+public import PassImage
+public import Merge
+import Kraken.AArch64.Sep
+import Kraken.Tactics
+
+@[expose] public section
+
+open GenericLasso.Interned.Merge PassImage
+open Kraken.AArch64 Kraken.AArch64.AAPCS64 Kraken.AArch64.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+/-- AAPCS64 two-word struct return, preserving the caller's memory frame. -/
+def returns (low mask target edge child cycleBit low' mask' : Word) : Prop :=
+  letI := layout
+  ∀ (R : Mem 64 → Prop) (ra : Int64),
+    CallSpec code "lasso_merge" ra
+      (fun t => AAPCS64.Call 0 R ra t ∧
+        t.regs.X0.toBitVec = low ∧ t.regs.X1.toBitVec = mask ∧
+        t.regs.X2.toBitVec = target ∧ t.regs.X3.toBitVec = edge ∧
+        t.regs.X4.toBitVec = child ∧ t.regs.X5.toBitVec = cycleBit)
+      (fun t s => AAPCS64.Ret 0 R ra t s ∧ s.dmem = t.dmem ∧
+        s.regs.X0.toBitVec = low' ∧ s.regs.X1.toBitVec = mask') (by decide)
+
+private theorem shiftedCompare (x y : Word) (hx : x.toNat < 2^63) (hy : y.toNat < 2^63) :
+    (x - y) >>> 63 ≠ 0 ↔ x < y := by
+  rw [← compareWords _ _ hx hy]
+  simp [← BitVec.toNat_inj, Nat.shiftRight_eq_div_pow, BitVec.msb_eq_decide]
+
+theorem computes : Computes returns := by
+  intro low mask target edge child cycleBit hl ht
+  letI := layout
+  unfold returns
+  intro R ra
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro t ⟨⟨-, hlr, hmem⟩, hlow, hmask, htarget, hedge, hchild, hcycle⟩
+  sym only => kstep 3; tactic =>
+  rename_i u
+  have condition : (u != 0) = true ↔ low < target := by
+    simp (config := { zetaDelta := true }) [hlow, htarget]
+    exact shiftedCompare low target hl ht
+  simp only [condition]
+  split
+  all_goals
+    sym only => kstep; tactic =>
+    refine Eventually.done _ ⟨?_, ⟨rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
+      hmem⟩, rfl, ?_⟩
+    · simp (config := { zetaDelta := true }) only [BitVec.extractLsb'_eq_self]
+      rw [hlr]
+      exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])
+    · simp (config := { zetaDelta := true }) [hlow, htarget, hmask, hedge, hchild, hcycle]
+
+theorem linked_update :
+    letI := layout
+    GenericLasso.Interned.Arm64.encoding code = some bytes ∧ UpdateCorrect returns :=
+  ⟨encoded, update_correct computes⟩
+
+theorem linked_pop :
+    letI := layout
+    GenericLasso.Interned.Arm64.encoding code = some bytes ∧ PopCorrect returns :=
+  ⟨encoded, pop_correct computes⟩
+
+#print axioms linked_update
+#print axioms linked_pop

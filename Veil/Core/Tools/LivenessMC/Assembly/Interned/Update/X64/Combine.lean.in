@@ -1,0 +1,223 @@
+module
+
+public import Proof
+import Kraken.X64.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+open GenericLasso.Interned.Merge GenericLace.Native PassImage
+open Kraken.X64 Kraken.X64.SysV Kraken.X64.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+
+/-- The caller starts at pass_combine and resumes at pass_dispatch. The
+nested call overwrites the two words of the parent frame, preserving the
+pass, frame pointers, stack pointer and the entire remaining memory frame. -/
+def combines (low mask target edge child cycleBit low' mask' : Word) : Prop :=
+  letI := layout
+  ∀ (frame pass : Word) (R : Mem 64 → Prop),
+    CallSpec code "pass_combine" (code.toExecutable.addrOf (code.findIdx (·.isLabel "pass_dispatch")))
+      (fun t => t.regs.rsp.toBitVec.toNat % 16 = 0 ∧ t.df = false ∧
+        t.regs.r12.toBitVec = frame ∧ t.regs.rbx.toBitVec = pass ∧
+        t.regs.rdx.toBitVec = target ∧ t.regs.rcx.toBitVec = edge ∧ t.regs.r8.toBitVec = child ∧
+        (Owned 8 (t.regs.rsp.toBitVec - 8) ⋆ (frameAt frame pass low mask cycleBit ⋆ R)) t.dmem)
+      (fun t s => SavedRegs t s ∧ s.regs.rsp.toBitVec = t.regs.rsp.toBitVec ∧ s.df = false ∧
+        (Owned 8 (t.regs.rsp.toBitVec - 8) ⋆ (frameAt frame pass low' mask' cycleBit ⋆ R)) s.dmem) (by decide)
+
+theorem combine_call {low mask target edge child cycleBit low' mask' : Word}
+    (call : returns low mask target edge child cycleBit low' mask') :
+    combines low mask target edge child cycleBit low' mask' := by
+  letI := layout
+  unfold combines
+  intro frame pass R
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro t ⟨align, df, hf, hp, ht, he, hc, mem⟩
+  have helper := call (frameAt frame pass low mask cycleBit ⋆ R) (code.toExecutable.addrOf @pc:pass_combine+5@)
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at helper
+  have owned := mem
+  rw [sep_comm_l] at mem
+  obtain ⟨bs, len, stack⟩ := Owned.elim owned
+  obtain ⟨⟨_, srcLow⟩, ⟨_, srcMask⟩, ⟨_, srcCycle⟩⟩ := loads mem
+  sym only =>
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hf]
+    exact srcLow
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hf]
+    exact srcMask
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hp]
+    exact srcCycle
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true })
+    exact stack
+  case h_len => exact len
+  kstep 0
+  tactic =>
+  refine eventually_trans _ _ _ _ (helper _ ?_) ?_
+  · refine ⟨⟨?_, df, ?_⟩, ?_, ?_, ht, he, hc, ?_⟩
+    · simp (config := { zetaDelta := true }) [BitVec.toNat_sub]
+      simp at align
+      omega
+    · simp (config := { zetaDelta := true }) [Owned.zero, emp_sep]
+      exact Mem.storeInt_sep _ 8 _ _ _ ⟨stack, len⟩ _
+    all_goals simp (config := { zetaDelta := true }) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  rintro ⟨s, pc⟩ ⟨hpc, ⟨hsp, hdf, saved, mem'⟩, -, hlow, hmask⟩
+  dsimp only at hpc hdf hlow hmask
+  subst pc
+  simp (config := { zetaDelta := true }) [Owned.zero, emp_sep] at hsp mem'
+  rw [BitVec.sub_add_cancel] at hsp
+  rw [sep_comm_l] at mem'
+  have parent : s.regs.r12.toBitVec = frame := by
+    have same : s.regs.r12 = t.regs.r12 := saved.2.2.1
+    rw [same, hf]
+  obtain ⟨⟨_, dstLow⟩, ⟨_, dstMask⟩, post⟩ := stores low' mask' mem'
+  sym only =>
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [parent]
+    exact dstLow
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [parent, hlow]
+    exact dstMask
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  tactic =>
+  refine .done _ ⟨rfl, saved, hsp, hdf, ?_⟩
+  simp (config := { zetaDelta := true }) [parent, hlow, hmask]
+  rw [sep_comm_l]
+  exact post
+
+theorem combined : Computes combines := by
+  intro low mask target edge child cycleBit hl ht
+  exact combine_call (computes _ _ _ _ _ _ hl ht)
+
+theorem linked_combine :
+    letI := layout
+    GenericLasso.Interned.X64.encoding code = some bytes ∧
+      UpdateCorrect combines ∧ PopCorrect combines :=
+  ⟨encoded, update_correct combined, pop_correct combined⟩
+
+/-- On a live edge the dispatcher's raw status is one plus the live
+position. The caller decodes that position and contributes no child mask. -/
+def updateEntry (low mask target edge child cycleBit low' mask' : Word) : Prop :=
+  letI := layout
+  child = 0 ∧ ∀ (frame pass : Word) (R : Mem 64 → Prop),
+    CallSpec code "pass_update" (code.toExecutable.addrOf (code.findIdx (·.isLabel "pass_dispatch")))
+      (fun t => t.regs.rsp.toBitVec.toNat % 16 = 0 ∧ t.df = false ∧
+        t.regs.r12.toBitVec = frame ∧ t.regs.rbx.toBitVec = pass ∧
+        t.regs.rdx.toBitVec = target + 1 ∧ t.regs.rcx.toBitVec = edge ∧
+        (Owned 8 (t.regs.rsp.toBitVec - 8) ⋆ (frameAt frame pass low mask cycleBit ⋆ R)) t.dmem)
+      (fun t s => SavedRegs t s ∧ s.regs.rsp.toBitVec = t.regs.rsp.toBitVec ∧ s.df = false ∧
+        (Owned 8 (t.regs.rsp.toBitVec - 8) ⋆ (frameAt frame pass low' mask' cycleBit ⋆ R)) s.dmem) (by decide)
+
+theorem update_entry {low mask target edge cycleBit low' mask' : Word}
+    (call : combines low mask target edge 0 cycleBit low' mask') :
+    updateEntry low mask target edge 0 cycleBit low' mask' := by
+  letI := layout
+  unfold updateEntry
+  refine ⟨rfl, ?_⟩
+  intro frame pass R
+  have helper := call frame pass R
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at helper ⊢
+  rintro t ⟨align, df, hf, hp, ht, he, mem⟩
+  sym only => kstep 4; tactic =>
+  refine eventually_weaken _ _ _ _ ?_ (helper _ ⟨align, df, hf, hp, ?_, he, rfl, mem⟩)
+  · intro _ h; exact h
+  simp (config := { zetaDelta := true }) [ht, -BitVec.toNat_add, BitVec.add_sub_cancel]
+
+/-- On a non-root return the child is one 80-byte frame above the parent.
+Its lowlink, incoming marks and mask are read before popping the frame. -/
+def mergeEntry (low mask target edge child cycleBit low' mask' : Word) : Prop :=
+  letI := layout
+  ∀ (frame pass : Word) (R : Mem 64 → Prop),
+    CallSpec code "pass_merge" (code.toExecutable.addrOf (code.findIdx (·.isLabel "pass_dispatch")))
+      (fun t => t.regs.rsp.toBitVec.toNat % 16 = 0 ∧ t.df = false ∧
+        t.regs.r12.toBitVec = frame + 80 ∧ t.regs.rbx.toBitVec = pass ∧
+        Cell (frame + 80) target t.dmem ∧ Cell (frame + 80 + 56) edge t.dmem ∧
+        Cell (frame + 80 + 8) child t.dmem ∧ (Owned 8 (t.regs.rsp.toBitVec - 8) ⋆ (frameAt frame pass low mask cycleBit ⋆ R)) t.dmem)
+      (fun t s => s.regs.r12.toBitVec = frame ∧ s.regs.rbx.toBitVec = pass ∧
+        SavedRegs t { s with regs := { s.regs with r12 := t.regs.r12 } } ∧
+        s.regs.rsp.toBitVec = t.regs.rsp.toBitVec ∧ s.df = false ∧
+        (Owned 8 (t.regs.rsp.toBitVec - 8) ⋆ (frameAt frame pass low' mask' cycleBit ⋆ R)) s.dmem) (by decide)
+
+theorem merge_entry {low mask target edge child cycleBit low' mask' : Word}
+    (call : combines low mask target edge child cycleBit low' mask') :
+    mergeEntry low mask target edge child cycleBit low' mask' := by
+  letI := layout
+  unfold mergeEntry
+  intro frame pass R
+  have helper := call frame pass R
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at helper ⊢
+  rintro t ⟨align, df, hf, hp, ⟨_, srcLow⟩, ⟨_, srcEdge⟩, ⟨_, srcMask⟩, mem⟩
+  let top := frame + 80
+  change _ = top at hf
+  sym only =>
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hf, -BitVec.toInt_add, -BitVec.toNat_add]
+    exact srcLow
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hf, -BitVec.toInt_add, -BitVec.toNat_add]
+    exact srcEdge
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hf, -BitVec.toInt_add, -BitVec.toNat_add]
+    exact srcMask
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  tactic =>
+  unfold top at hf
+  refine eventually_weaken _ _ _ _ ?_ (helper _ ⟨align, df, ?_, hp, ?_, ?_, ?_, mem⟩)
+  · rintro ⟨s, pc⟩ ⟨hpc, saved, hsp, hdf, hmem⟩
+    refine ⟨hpc, ?_, ?_, ?_, hsp, hdf, hmem⟩
+    · rw [saved.2.2.1]
+      simp (config := { zetaDelta := true }) [hf, -BitVec.toInt_add, -BitVec.toNat_add, BitVec.add_sub_cancel]
+    · rw [saved.1]
+      exact hp
+    · exact ⟨saved.1, saved.2.1, trivial, saved.2.2.2⟩
+  · simp (config := { zetaDelta := true }) [hf, -BitVec.toInt_add, -BitVec.toNat_add, BitVec.add_sub_cancel]
+  all_goals simp (config := { zetaDelta := true }) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+theorem linked_update_entry :
+    letI := layout
+    GenericLasso.Interned.X64.encoding code = some bytes ∧ UpdateCorrect updateEntry := by
+  refine ⟨encoded, ?_⟩
+  intro State _ _ aux marks target n low mask top hl ht hn hm he
+  obtain ⟨l, m, call, eq⟩ := update_correct combined aux marks target n low mask top hl ht hn hm he
+  exact ⟨l, m, update_entry call, eq⟩
+
+theorem linked_merge_entry :
+    letI := layout
+    GenericLasso.Interned.X64.encoding code = some bytes ∧ PopCorrect mergeEntry :=
+  ⟨encoded, pop_correct (by
+    intro low mask target edge child cycleBit hl ht
+    exact merge_entry (combined _ _ _ _ _ _ hl ht))⟩
+
+#print axioms linked_combine
+#print axioms linked_update_entry
+#print axioms linked_merge_entry

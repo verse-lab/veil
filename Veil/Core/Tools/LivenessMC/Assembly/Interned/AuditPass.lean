@@ -1,0 +1,26 @@
+import Stem
+import Witness
+import RootList
+import ParentMemory
+import Cut
+import RecordedInv
+import Slices
+import Recorded
+import Pass
+import Counts
+import Close
+
+open Lean GenericLasso.Interned in
+run_meta do
+  for decl in [``Pass.streettRunM_total, ``Counts.streettRunM_count, ``Counts.check_calls,
+      ``Counts.candidateRunM_calls, ``Counts.pruneLoopM_calls, ``Close.run_eq_streettPopF,
+      ``Close.dfs_close, ``Close.bits_of_inv, ``Close.projected,
+      ``Recorded.pop, ``Recorded.pop_top, ``Recorded.preserved, ``Recorded.update, ``Recorded.push,
+      ``Recorded.component, ``Recorded.bits, ``Boundary.Slices.cut, ``Boundary.Slices.selected,
+      ``Boundary.Slices.dispatch, ``Boundary.Cut.ends, ``Boundary.Cut.split, ``Boundary.Cut.scan,
+      ``Boundary.Cut.join, ``Boundary.Start.split_roots, ``Boundary.Start.continuation,
+      ``Boundary.Parent.reuse, ``Boundary.Witness.readback, ``Boundary.Witness.stem] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"

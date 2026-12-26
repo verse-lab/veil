@@ -1,0 +1,94 @@
+module
+
+public import DispatchCaller
+public import BoundaryState
+public import Header
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@
+open GenericLasso.Interned.Dispatch GenericLace.Native PassImage DispatchBlock
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 4000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+/-- Only push changes the frame address. Update and push both consume
+the current edge marks. The other four branches have no register payload. -/
+def branch (action : W) : Int64 :=
+  if action = 0 then code.toExecutable.addrOf @pc:pass_push@
+  else if action = 2 then code.toExecutable.addrOf @pc:pass_update@
+  else destination action
+
+def routed (i : Input) (action status : W) : Prop :=
+  ∀ (t : MachineData) (ra : Int64) (frame pass marks bits : W) (R : Mem 64 → Prop),
+    i.cursor = frame + 16 →
+    let mem := fun idx s => spill s ⋆ (i.memory idx ⋆ (i.header frame pass marks bits ⋆ R))
+    ∀ u, Inside t ra pass frame u → mem i.idx u u.dmem →
+      Eventually (step1 code.toExecutable) (fun v =>
+        v.pc = branch action ∧
+        Inside t ra pass (if action = 0 then frame + 80 else frame) v.data ∧
+        mem i.next v.data v.data.dmem ∧
+        (action = 0 → v.data.regs.@LOW@.toBitVec = i.ptr ∧ v.data.regs.@ALIVE@.toBitVec = bits) ∧
+        (action = 2 → v.data.regs.@SND@.toBitVec = status ∧ v.data.regs.@ALIVE@.toBitVec = bits))
+        ⟨u, code.toExecutable.addrOf @pc:pass_dispatch@⟩
+
+theorem run_routes (i : Input) : routed i i.action i.raw := by
+  intro t ra frame pass marks bits R cursor mem u inv before
+  have move (s : MachineData) (idx : W) (m : Mem 64) (h : mem idx s m) :
+      (i.memory idx ⋆ (i.header frame pass marks bits ⋆ (spill s ⋆ R))) m := by
+    unfold mem at h
+    rwa [sep_comm_l (spill s), sep_comm_l (spill s)] at h
+  obtain ⟨edges, low, pos, mask, full, _⟩ := Input.fields (move u i.idx _ before)
+  have call := dispatch_call (computes i) frame pass (i.header frame pass marks bits ⋆ R) cursor
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at call
+  refine eventually_trans _ _ _ _ (call u (inv.ready ⟨inv.top, inv.ctx,
+      edges, low, pos, mask, full, by simpa only [mem, spill, emp_sep] using before⟩)) ?_
+  rintro ⟨v, pc⟩ ⟨hpc, out⟩
+  dsimp only at hpc out
+  subst pc
+  obtain ⟨inv', ha, hs, post⟩ := inv.afterCall (u := v) out
+  have stored : mem i.next v v.dmem := by
+    unfold mem
+    rw [inv.spill_eq inv']
+    simpa only [spill, emp_sep] using post
+  by_cases route : i.action = 0 ∨ i.action = 2
+  · obtain ⟨index, labels, mark, row, edge⟩ := Input.routing cursor route (move v i.next _ stored)
+    have go := (linked_route_edge v frame i.idx marks bits i.edges i.ptr i.action route
+      ha inv'.top index labels mark (fun _ => ⟨row, edge⟩)).2
+    refine eventually_weaken _ _ _ _ ?_ go
+    rintro ⟨w,pc⟩ ⟨same, sp, _, label, @DF@ regs, result⟩
+    dsimp only at same sp label regs result ⊢
+    rcases route with push | update
+    · simp only [push, show (0 : W) ≠ 2 by decide, ite_false] at result
+      have inside := inv'.reframe (u := w) sp @FWD@regs result.2.1
+      rw [branch, ite_eq_left push, ite_eq_left push]
+      refine ⟨result.1, inside, ?_, fun _ => ⟨result.2.2, label⟩, ?_⟩
+      · unfold mem
+        rw [inv'.spill_eq inside, same]
+        exact stored
+      · intro h; rw [push] at h; contradiction
+    · have ne : i.action ≠ 0 := by rw [update]; decide
+      rw [ite_eq_left update] at result
+      have inside := inv'.reframe (u := w) sp @FWD@regs result.2.1
+      rw [branch, ite_eq_right ne, ite_eq_left update, ite_eq_right ne]
+      refine ⟨result.1, inside, ?_, fun h => (ne h).elim, fun _ => ⟨?_, label⟩⟩
+      · unfold mem
+        rw [inv'.spill_eq inside, same]
+        exact stored
+      · rw [result.2.2]
+        exact hs
+  · obtain ⟨nz, nu⟩ := not_or.mp route
+    rw [branch, ite_eq_right nz, ite_eq_right nu, ite_eq_right nz]
+    exact .done _ ⟨rfl, inv', stored, fun h => (nz h).elim, fun h => (nu h).elim⟩
+
+/-- From pass_dispatch right up to each of the six next basic blocks.
+The selected continuation is the one in dfsGoM, with the original
+expansion function and table. -/
+theorem linked_routes :
+    GenericLasso.Interned.@ARCH@.encoding code = some bytes ∧ Correct routed :=
+  ⟨encoded, dispatch_correct run_routes⟩
+
+end GenericLasso.Interned.@ARCH@
