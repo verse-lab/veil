@@ -32,6 +32,7 @@ outside the proof. [Path.h](Path.h) defines the call arguments.
 | Relate the assembled verdict to Lean’s report builder | [build_iff](WitnessVerdict.lean) |
 | Execute the complete report driver between edge requests | [linked_report_invoke](DriverInvoke.lean.in) |
 | Relate the final return code and exact witness to Lean | [linked_buildResult](DriverComplete.lean.in) |
+| Discharge all edge replies using an executable model handler | [linked_buildResult_with_handler](DriverCompose.lean.in) |
 
 The BFS queue stores one vertex pointer and one parent pointer per slot.
 The domain stamp and visit stamp are separate. A probe runs before expansion

@@ -1,0 +1,110 @@
+module
+
+public import PathDriverComplete
+import all Lasso.SCC.StreettPrune
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Validate
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+namespace Driver
+open GenericLasso.Interned.Boundary
+variable {σ : Type u} {L : Type w} [BEq σ] (j : Job σ L) (p : W)
+    (admit : Region → MachineData → Int64 → Prop)
+
+def Observed (verdict : Bool) (u : MachineState) : Prop :=
+  ∃ ext t ra out a, admit ext t ra ∧ Returned j p out a ext t ra u ∧
+    out.code = if verdict then 4 else 0
+
+def Reentry (phase : W) (x : Walker) (src dst : σ) (u : MachineState) :=
+  u = entry u.data ∧ ∃ ext ra, admit ext u.data ra ∧
+    Called j p phase x (answer j.s (j.closing phase) (src,dst)) ext u.data ra
+
+/-- A handler must run at the actual return PC of the report function,
+write the requested labels and reenter with the same ranges and cursor.
+The cursor's previous source slot and saved target are both readable. -/
+def Handler (image : Executable) : Prop :=
+  ∀ {ext t ra u x a phase} (src dst : σ), (phase = 1 ∨ phase = 2) →
+    admit ext t ra → Returned j p ⟨phase,phase,x⟩ a ext t ra u →
+    Cell (p+104) x.cur.head u.data.dmem →
+    Cell (x.cur.head-8) (j.ptr src) u.data.dmem →
+    Cell (p+128) (j.ptr dst) u.data.dmem →
+    Eventually (step1 image) (Reentry j p admit phase x src dst) u
+
+variable {j p admit}
+
+omit [BEq σ] in
+private theorem read {ext t ra u x a phase} {src dst : σ}
+    (ret : Returned j p ⟨phase,phase,x⟩ a ext t ra u)
+    (source : ∃ T, j.walkAt phase = wordAt (x.cur.head-8) (j.ptr src) ⋆ T)
+    (target : x.cur.probe = j.ptr dst) :
+    Cell (p+104) x.cur.head u.data.dmem ∧
+    Cell (x.cur.head-8) (j.ptr src) u.data.dmem ∧
+    Cell (p+128) (j.ptr dst) u.data.dmem := by
+  obtain ⟨_,⟨_,@DF@ _,mem⟩,_⟩ := ret
+  obtain ⟨T,split⟩ := j.split_walk p phase
+  obtain ⟨V,eq⟩ := source
+  simp only [Job.body,Walker.atMem,sep_assoc,split,eq] at mem
+  repeat rw [sep_comm_l _ (x.cur.atMem _)] at mem
+  obtain ⟨head,_,_,probe⟩ := Cursor.read (x := x.cur) mem
+  rw [target,BitVec.add_assoc,show (104:W)+24 = 128 from rfl] at probe
+  repeat rw [sep_comm_l _ (wordAt (x.cur.head-8) _)] at mem
+  exact ⟨head,⟨_,mem⟩,probe⟩
+
+theorem Execution.compose {verdict : Bool} {ext t ra u} {image : Executable}
+    (run : Execution j p verdict ext t ra u)
+    (handler : Handler j p admit image)
+    (embedded : ∀ post z, Eventually (step1 code.toExecutable) post z → Eventually (step1 image) post z)
+    (caller : admit ext t ra) :
+    Eventually (step1 image) (Observed j p admit verdict) u := by
+  induction run with
+  | step post one _ ih =>
+    refine eventually_trans _ _ _ _ (embedded post _ (.step _ post one (fun z hz => .done z hz))) ?_
+    exact fun z hz => ih z hz caller
+  | done same ret => exact .done _ ⟨_,_,_,_,_,caller,ret,same⟩
+  | ask src dst which source target ret _ ih =>
+    obtain ⟨slot,sourceCell,dstCell⟩ := read ret source target
+    refine eventually_trans _ _ _ _ (handler src dst which caller ret slot sourceCell dstCell) ?_
+    rintro z ⟨hz,ext',ra',ok,call⟩
+    rw [hz]; exact ih ext' z.data ra' call ok
+
+end Driver
+
+open Driver
+
+/-- Ordinary Kraken termination for the combined report and model handler.
+The linked status word determines which exact Lean constructor to return. -/
+theorem linked_buildResult_with_handler {σ : Type u} {L : Type w} [BEq σ] [Hashable σ] [LawfulBEq σ]
+    [LawfulHashable σ] [Inhabited σ] (j : Job σ L) (valid : j.Valid) (p : W)
+    (cycle : j.loop = j.s.cycle) (explored : Nat)
+    (more : Program) [whole : Kraken.WellFormedLayout (code ++ more)]
+    (same : whole.take code = PathImage.layout)
+    (admit : Region → MachineData → Int64 → Prop)
+    (handler : Handler j p admit (code ++ more).toExecutable) :
+    encoding code = some bytes ∧
+    ∃ verdict : Bool,
+      (∀ x a ext t ra, admit ext t ra → Called j p 0 x a ext t ra →
+        Eventually (step1 (code ++ more).toExecutable) (Observed j p admit verdict) (entry t)) ∧
+      buildResult j.s.cs j.s.cycGraph j.s.succs j.s.edgeMarks j.s.starts j.s.wit j.s.options
+          j.s.anchor j.stem explored =
+        if verdict then .nonEmpty j.stem (j.s.anchor :: j.loop) else .empty explored := by
+  obtain ⟨enc,verdict,run,result⟩ := linked_buildResult j valid p cycle explored
+  refine ⟨enc,verdict,?_,result⟩
+  intro x a ext t ra ok call
+  refine (run x a ext t ra call).compose handler ?_ ok
+  intro post z h
+  apply Eventually.append_left code more (by decide +kernel)
+  rw [same]
+  exact h
+
+end GenericLasso.Interned.@ARCH@.Path

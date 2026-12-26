@@ -24,7 +24,8 @@ COMMON = ["WitnessPick", "WitnessQueue", "WitnessAppend", "WitnessRestore", "Wit
 PROOFS = [*ROUTINES[:-1], ("Wrapper", "lasso_report_abi"), ("DriverShape", "lasso_report_shape"), ("Search", "lasso_bfsFindPath"), ("Compose", "lasso_bfs_with_handlers"),
           ("Route", "lasso_stitchCycleAt"), ("Report", "lasso_validationWalk"),
           ("DriverSend", "lasso_report_accept"), ("DriverStart", "lasso_report_start"), ("DriverRoute", "lasso_report_route"),
-          ("DriverInvoke", "lasso_report_invoke"), ("DriverComplete", "lasso_buildResult")]
+          ("DriverInvoke", "lasso_report_invoke"), ("DriverComplete", "lasso_buildResult"),
+          ("DriverCompose", "lasso_buildResult_with_handler")]
 
 
 def build(arch, out, cross):
