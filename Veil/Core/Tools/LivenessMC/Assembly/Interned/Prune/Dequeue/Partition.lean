@@ -92,3 +92,39 @@ theorem batch_fields (ctx batch base stop root last committed : W) :
   rw [Capture.area,fields,sep_assoc]
 
 end GenericLasso.Interned.Recheck
+
+namespace GenericLasso.Interned.Loop.Arena
+open GenericLace.Native Lasso Stack Std.ExtHashMap Recheck
+
+variable {σ : Type u} {L : Type w} [BEq σ] [Hashable σ] (c : Arena σ L)
+
+/-- Whole-table view at the end of either the original pass or a nested
+recheck. The previous restriction mask is overwritten on every restart. -/
+def completed (cursor stop old prev : W) (total : Nat) (status : σ → W) :=
+  wordAt (c.pass+8) cursor ⋆ (wordAt (c.pass+16) stop ⋆
+    (wordAt (c.pass+136) prev ⋆ (statusAt c.ptr status c.d.keys ⋆
+    (wordAt (c.pass+152) (.ofNat 64 total) ⋆ c.pool old))))
+
+theorem completed_first (cursor stop old : W) (total : Nat) (status : σ → W) :
+    c.idle cursor stop old total status =
+      c.completed cursor stop old (.ofNat 64 c.committed) total status := rfl
+
+variable [LawfulBEq σ] [LawfulHashable σ]
+
+theorem completed_candidate (batch : Candidate σ) (prior : Nat)
+    (room : batch.states.toList.length ≤ c.d.limit)
+    (counter : prior + batch.states.toList.length < 2 ^ 64)
+    (inside : batch.states.toList ⊆ c.d.keys)
+    (cursor stop old : W) (total : Nat) (active status : σ → W) :
+    let d := c.candidate batch prior room counter
+    let xs := batch.states.toList
+    d.idle cursor stop old total active ⋆ statusAt c.ptr status (outside c.d.keys xs) =
+      c.completed cursor stop old (.ofNat 64 batch.regions) total (mergeStatus xs active status) := by
+  intro d xs
+  have unique : xs.Nodup := d.d.unique
+  rw [idle,completed,show d.pool old = c.pool old from c.pool_candidate batch prior room counter old,
+    ← join_status c.ptr status c.d.unique unique inside active]
+  dsimp only [d,candidate,xs]
+  ac_rfl
+
+end GenericLasso.Interned.Loop.Arena

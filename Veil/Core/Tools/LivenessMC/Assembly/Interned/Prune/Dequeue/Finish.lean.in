@@ -1,0 +1,133 @@
+module
+
+public import DequeueRestart
+public import DequeuePop
+public import DequeueGeneration
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+import Lean
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Driver
+open GenericLace.Native DriveImage GenericLasso.Interned.Loop GenericLasso.Interned.Prune
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 16384
+attribute [local instance] DriveImage.layout PruneImage.layout
+
+open GenericLasso.Interned.Recheck Lasso Stack
+
+def Dequeued (u : MachineData) (p g total first : W) (xs : List Batch) (R : Region)
+    (s : MachineState) :=
+  s.pc = code.toExecutable.addrOf (if Prune.head xs = 0 then @pc:drive_return@ else @pc:drive_dequeue+7@) ∧
+  Preserved u s.data ∧ RetU64 s.data (Prune.head xs) ∧ s.data.regs.@SND@.toBitVec = nextMask xs ∧
+  (scratch s.data ⋆ (counters p g total (recorded g total first) (p+168) ⋆
+    (afterNext (p+168) xs ⋆ R))) s.data.dmem
+
+theorem Preserved.scratch_eq {u v : MachineData} (_h : Preserved u v) : scratch v = scratch u := by
+  @{rw [scratch,scratch,_h.1]|rfl}@
+
+theorem linked_dequeue (p g total first tailPtr : W) (xs : List Batch) (R : Region)
+    (u : MachineData) (ctx : u.regs.@CTX@.toBitVec = p)
+    @{(align : u.regs.rsp.toBitVec.toNat % 16 = 0) (df : u.df = false)|(align : EntryAligned u)}@
+    (mem : (scratch u ⋆ (counters p g total first tailPtr ⋆ (queue (p+168) xs ⋆ R))) u.dmem) :
+    Eventually (step1 code.toExecutable) (Dequeued u p g total first xs R)
+      ⟨u,code.toExecutable.addrOf @pc:drive_empty@⟩ := by
+  refine eventually_trans _ _ _ _ (linked_record p g total first tailPtr _ u ctx @FWD@mem) ?_
+  rintro ⟨t,pc⟩ ⟨atPC,saved,out⟩
+  dsimp only at atPC saved out
+  subst pc
+  have next := linked_pop p g total (recorded g total first) tailPtr xs R t
+    (saved.context.trans ctx) (by @{skip|unfold EntryAligned}@; rw [saved.1]; exact align) @{saved.2.1|}@ out
+  refine eventually_trans _ _ _ _ next ?_
+  rintro ⟨a,pc⟩ ⟨here,saveA,address,mask,post⟩
+  dsimp only at here saveA address mask post
+  subst pc
+  refine eventually_weaken _ _ _ _ ?_ (decide_next a _ _ address mask @{saveA.2.1|}@)
+  rintro s ⟨pc,saveB,memory,hit,result⟩
+  refine ⟨pc,saved.trans (saveA.trans saveB),hit,result,?_⟩
+  rw [saveB.scratch_eq,memory]
+  exact post
+
+def Depleted (u : MachineData) (R : Region) (s : MachineState) :=
+  s.pc = code.toExecutable.addrOf @pc:drive_return@ ∧ Preserved u s.data ∧
+  RetU64 s.data 0 ∧ (scratch s.data ⋆ R) s.data.dmem
+
+/-- An empty candidate queue returns EMPTY through the real epilogue.
+The recheck counter is unchanged and the tail points back at the head. -/
+theorem linked_depleted (p g total first tailPtr : W) (R : Region)
+    (u : MachineData) (ctx : u.regs.@CTX@.toBitVec = p)
+    @{(align : u.regs.rsp.toBitVec.toNat % 16 = 0) (df : u.df = false)|(align : EntryAligned u)}@
+    (mem : (scratch u ⋆ (counters p g total first tailPtr ⋆ (queue (p+168) [] ⋆ R))) u.dmem) :
+    Eventually (step1 code.toExecutable) (Depleted u
+      (counters p g total (recorded g total first) (p+168) ⋆ (queue (p+168) [] ⋆ R)))
+      ⟨u,code.toExecutable.addrOf @pc:drive_empty@⟩ := by
+  refine eventually_weaken _ _ _ _ ?_ (linked_dequeue p g total first tailPtr [] R u ctx align @FWD@mem)
+  rintro s ⟨pc,saved,addr,_,post⟩
+  exact ⟨pc,saved,addr,post⟩
+
+/-- Starting with the exhausted pass, pop exactly the next region,
+advance the generation and set up the DFS before resuming the search. -/
+theorem linked_again {σ : Type u} [BEq σ] [LawfulBEq σ] [Hashable σ]
+    (states : W → Std.HashSet σ) (b : Batch) (bs : List Batch)
+    (ptr : σ → W) (keys : List σ) (unique : keys.Nodup)
+    (p g total first tailPtr base root last prev : W) (old tag : σ → W)
+    (space : g+1 ≠ 0) (fresh : ∀ q ∈ keys, tag q ≠ g+1)
+    (inside : (states b.addr).toList ⊆ keys)
+    (bound : (states b.addr).toList.length * 8 < 2 ^ 64) (R : Region)
+    (u : MachineData) (ctx : u.regs.@CTX@.toBitVec = p)
+    @{(align : u.regs.rsp.toBitVec.toNat % 16 = 0) (df : u.df = false)|(align : EntryAligned u)}@
+    (mem : (scratch u ⋆ (counters p g total first tailPtr ⋆ (queue (p+168) (b::bs) ⋆
+      (fields p b.addr base (endAt base (states b.addr).toList.length 8) root last prev ⋆
+      (table ptr keys old tag (states b.addr).toList base ⋆ R))))) u.dmem) :
+    let xs := (states b.addr).toList
+    let stop := endAt base xs.length 8
+    let tags := assign (g+1) tag xs
+    Eventually (step1 code.toExecutable) (Resumed u
+      (counters p (g+1) total (recorded g total first) (p+168) ⋆
+      (queue (p+168) (Prune.tail b bs) ⋆ (released b bs ⋆
+      (fields p b.addr base stop base stop (.ofNat 64 (chosen states b).regions) ⋆
+        (table ptr keys (fun _ => 0) tags xs base ⋆ R))))))
+      ⟨u,code.toExecutable.addrOf @pc:drive_empty@⟩ := by
+  intro xs stop tags
+  refine eventually_trans _ _ _ _ (linked_dequeue p g total first tailPtr (b::bs) _
+    u ctx align @FWD@mem) ?_
+  rintro ⟨t,pc⟩ ⟨here,saved,address,mask,post⟩
+  dsimp only at here saved address mask post
+  rw [Prune.head,ite_eq_right b.live] at here
+  subst pc
+  rw [counters,sep_assoc (wordAt (p+184) _)] at post
+  refine eventually_trans _ _ _ _ (linked_generation p g _ _ _ t (saved.context.trans ctx)
+    @{saved.2.1|}@ address mask post) ?_
+  rintro ⟨v,pc⟩ ⟨saveV,advanced⟩
+  rw [ite_eq_right space] at advanced
+  obtain ⟨here,hb,hc,hg,ready⟩ := advanced
+  dsimp only at here saveV hb hc hg ready
+  subst pc
+  let rest := counters p (g+1) total (recorded g total first) (p+168) ⋆
+    (queue (p+168) (Prune.tail b bs) ⋆ (released b bs ⋆ R))
+  have before : (scratch v ⋆ (fields p b.addr base stop root last prev ⋆
+      (table ptr keys old tag xs base ⋆ rest))) v.dmem := by
+    simpa only [rest,counters,afterNext,xs,stop,sep_assoc,sep_comm,sep_comm_l] using ready
+  have preserved := saved.trans saveV
+  have call := restart_call (chosen states b) ptr keys unique (g+1) old tag fresh inside bound
+    (BitVec.isLt _) p b.addr base root last prev rest v (preserved.context.trans ctx)
+    (by @{skip|unfold EntryAligned}@; rw [preserved.1]; exact align) @{preserved.2.1|}@
+    hb (congrArg BitVec.toNat hc) hg before
+  refine eventually_weaken _ _ _ _ ?_ call
+  rintro s ⟨here,saveS,done⟩
+  refine ⟨here,preserved.trans saveS,?_⟩
+  simpa only [rest,chosen,xs,stop,tags,sep_assoc,sep_comm,sep_comm_l] using done
+
+open Lean in
+run_meta do
+  for decl in [``linked_depleted, ``linked_again, ``linked_generation] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Driver

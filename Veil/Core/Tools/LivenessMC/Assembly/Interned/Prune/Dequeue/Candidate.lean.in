@@ -1,0 +1,102 @@
+module
+
+public import DequeueFinish
+public import Partition
+import all Kraken.Separation
+import all Lasso.InternNat.Check
+import Lean
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Driver
+open GenericLace.Native DriveImage GenericLasso.Interned.Loop GenericLasso.Interned.Prune
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 16384
+attribute [local instance] DriveImage.layout PruneImage.layout
+
+open GenericLasso.Interned.Recheck Lasso Stack
+
+open Lasso.InternNat
+
+private theorem take_candidate
+    (gen first tail queue cur stop prev seen outside count pool area roots tags R : Region) :
+    (gen ⋆ (first ⋆ (tail ⋆ queue))) ⋆
+      ((cur ⋆ (stop ⋆ (prev ⋆ ((seen ⋆ outside) ⋆ (count ⋆ pool))))) ⋆
+        ((area ⋆ roots) ⋆ (tags ⋆ R))) =
+    (gen ⋆ (count ⋆ (first ⋆ tail))) ⋆ (queue ⋆ ((area ⋆ (cur ⋆ (stop ⋆ prev))) ⋆
+      ((roots ⋆ (seen ⋆ tags)) ⋆ (pool ⋆ (outside ⋆ R))))) := by ac_rfl
+
+private theorem give_candidate
+    (gen first tail queue spare cur stop prev seen outside count pool area roots tags R : Region) :
+    (gen ⋆ (count ⋆ (first ⋆ tail))) ⋆ (queue ⋆ (spare ⋆ ((area ⋆ (cur ⋆ (stop ⋆ prev))) ⋆
+      ((roots ⋆ (seen ⋆ tags)) ⋆ (pool ⋆ (outside ⋆ R)))))) =
+    cur ⋆ (stop ⋆ (prev ⋆ (seen ⋆ (count ⋆ (pool ⋆ (roots ⋆
+      ((gen ⋆ (first ⋆ (tail ⋆ queue))) ⋆ (spare ⋆ (area ⋆ (tags ⋆ (outside ⋆ R))))))))))) := by ac_rfl
+
+variable {σ : Type u} {L : Type w} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
+    [Inhabited σ] (c : Arena σ L)
+
+/-- A batch chosen by the executable queue initializes the next actual
+DFS loop. Only the candidate's statuses move into the subarena. The
+complement stays with the caller until the subarena is returned. -/
+theorem linked_candidate (states : W → Std.HashSet σ) (b : Batch) (bs : List Batch)
+    (prior : Nat) (room : (states b.addr).toList.length ≤ c.d.limit)
+    (counter : prior + (states b.addr).toList.length < 2 ^ 64)
+    (inside : (states b.addr).toList ⊆ c.d.keys)
+    (g first tailPtr base root last old prev : W) (status tag : σ → W)
+    (space : g+1 ≠ 0) (fresh : ∀ q ∈ c.d.keys, tag q ≠ g+1)
+    (R : Region) (u : MachineData) (ctx : u.regs.@CTX@.toBitVec = c.pass)
+    @{(align : u.regs.rsp.toBitVec.toNat % 16 = 0) (df : u.df = false)|(align : EntryAligned u)}@
+    (mem : (scratch u ⋆ (Driver.remaining c.pass g first tailPtr (b::bs) ⋆
+       (c.completed root last old prev prior status ⋆
+       ((Capture.area b.addr base (endAt base (states b.addr).toList.length 8) ⋆
+         wordsAt base ((states b.addr).toList.map c.ptr)) ⋆
+       (Keep.tags c.ptr tag c.d.keys ⋆ R))))) u.dmem) :
+    let d := c.candidate (chosen states b) prior room counter
+    let xs := (states b.addr).toList
+    let tags := assign (g+1) tag xs
+    let first' := recorded g (.ofNat 64 prior) first
+    let rest := Driver.remaining c.pass (g+1) first' (c.pass+168) (Prune.tail b bs) ⋆
+      (released b bs ⋆ (Capture.area b.addr base (endAt base xs.length 8) ⋆
+      (Keep.tags c.ptr tags c.d.keys ⋆ (statusAt c.ptr status (outside c.d.keys xs) ⋆ R))))
+    Eventually (step1 code.toExecutable)
+      (Resumed u (d.loop streettInitAuxF [] [] old (d.unread base xs ⋆ rest)))
+      ⟨u,code.toExecutable.addrOf @pc:drive_empty@⟩ := by
+  intro d xs tags first' rest
+  have unique : xs.Nodup := d.d.unique
+  have short : xs.length < 2^61 := c.short_candidate (chosen states b) room
+  have fit : xs.length * 8 < 2^64 := by omega
+  let complement := statusAt c.ptr status (outside c.d.keys xs)
+  let frame := c.pool old ⋆ (complement ⋆ R)
+  have before : (scratch u ⋆ (counters c.pass g (.ofNat 64 prior) first tailPtr ⋆
+      (queue (c.pass+168) (b::bs) ⋆
+      (fields c.pass b.addr base (endAt base xs.length 8) root last prev ⋆
+      (table c.ptr c.d.keys status tag xs base ⋆ frame))))) u.dmem := by
+    rw [Arena.completed,split_status c.ptr status c.d.unique unique inside] at mem
+    rw [Driver.remaining,take_candidate] at mem
+    rw [← batch_fields]
+    exact mem
+  have run := linked_again states b bs c.ptr c.d.keys c.d.unique c.pass g (.ofNat 64 prior)
+    first tailPtr base root last prev status tag space fresh inside fit frame u ctx align @FWD@before
+  have eq := c.candidate_initial (chosen states b) prior room counter base old rest
+  change d.loop streettInitAuxF [] [] old (d.unread base xs ⋆ rest) = _ at eq
+  rw [eq]
+  refine eventually_weaken _ _ _ _ ?_ run
+  rintro s ⟨here,saved,done⟩
+  refine ⟨here,saved,?_⟩
+  rw [counters,← batch_fields,table] at done
+  unfold frame at done
+  rw [give_candidate] at done
+  exact done
+
+open Lean in
+run_meta do
+  for decl in [``linked_candidate, ``Arena.completed_candidate, ``Recheck.join_tags] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Driver
