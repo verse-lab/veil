@@ -16,17 +16,18 @@ from check import image, library
 
 ROUTINES = [("Pick", "lasso_pick"), ("Enqueue", "lasso_enqueue"), ("Restore", "lasso_restore"),
             ("Bfs", "lasso_bfs"), ("Stitch", "lasso_stitch"), ("Probe", "lasso_probe"), ("Emit", "lasso_emit"),
-            ("Shape", "lasso_shape")]
+            ("Shape", "lasso_shape"), ("Select", "lasso_select"), ("Accept", "lasso_accept")]
 COMMON = ["WitnessPick", "WitnessQueue", "WitnessAppend", "WitnessRestore", "WitnessCursor",
           "WitnessWindow", "WitnessSearch", "WitnessReuse", "WitnessStitch", "WitnessControl", "WitnessCapacity", "WitnessSteps", "WitnessProbe", "WitnessEmit",
-          "WitnessResult", "WitnessFair", "WitnessValidate", "WitnessShape"]
+          "WitnessResult", "WitnessFair", "WitnessValidate", "WitnessShape", "WitnessSummary"]
 PROOFS = [*ROUTINES, ("Search", "lasso_bfsFindPath"), ("Compose", "lasso_bfs_with_handlers"),
           ("Route", "lasso_stitchCycleAt")]
 
 
 def build(arch, out, cross):
     asm, exe = out / "path.s", out / "test"
-    body = "".join(image._actions(HERE / arch / (stem + ".s"), arch) for stem, _ in ROUTINES)
+    body = "".join(image._actions((HERE.parent / "Select" if stem == "Select" else HERE)
+                                  / arch / (stem + ".s"), arch) for stem, _ in ROUTINES)
     decls = "".join(f".globl {f}\n.type {f},%function\n" for _, f in ROUTINES)
     sizes = "".join(f".size {f},.-{f}\n" for _, f in ROUTINES)
     asm.write_text(".text\n.balign 4\n" + decls + body + sizes +
@@ -45,6 +46,15 @@ def build(arch, out, cross):
 
 def render(arch, out, body):
     for stem, _ in PROOFS:
+        if stem == "Select":
+            # Instantiate the DFS selector proof against the witness image.
+            text = (HERE.parent / "Select" / arch / "Proof.lean.in").read_text()
+            text = text.replace("PassImage", "PathImage")
+            for keyword in ["namespace", "end"]:
+                header = f"{keyword} GenericLasso.Interned.{arch}"
+                text = text.replace(header + "\n", header + ".Path\n")
+            (out / "PathSelect.lean").write_text(dfs.render(arch, text, body.splitlines()))
+            continue
         src = HERE / (stem + ".lean.in")
         text = re.sub(r"@\{(.*?)\|(.*?)\}@", lambda m: m[1] if arch == "X64" else m[2], src.read_text())
         (out / f"Path{stem}.lean").write_text(dfs.render(arch, text, body.splitlines()))

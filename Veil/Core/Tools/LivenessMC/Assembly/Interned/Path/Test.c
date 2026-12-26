@@ -160,7 +160,25 @@ static void check_cycle(Word marked) {
     assert(missing.first == out + 3 && missing.end == out + 4 && out[3] == anchor);
 }
 
+static void check_accept(void) {
+    /* Three options in two groups. Bit 1 is the mandatory last group. */
+    const Word layout[] = {4,1, 0,2, 1,4, 5,2};
+    Summary x = {11,7,5};
+    Selection r = lasso_accept(layout,3,2,&x,3);
+    assert(!r.failed && r.selected == 3);
+    assert(lasso_accept(layout,3,2,&x,7).failed);
+    x.seen = 1;
+    r = lasso_accept(layout,3,2,&x,3);
+    assert(!r.failed && r.selected == 6);
+    x.alive = 5;
+    assert(lasso_accept(layout,3,2,&x,3).failed);
+    x.seen = 0;
+    assert(lasso_accept(layout,3,2,&x,3).failed);
+    assert(!lasso_accept(NULL,0,0,&x,0).failed);
+}
+
 int main(void) {
+    check_accept();
     check_cycle(0);
     check_cycle(1);
     check_stitch();

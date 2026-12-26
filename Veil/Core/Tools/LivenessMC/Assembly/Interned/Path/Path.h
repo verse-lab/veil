@@ -25,4 +25,8 @@ PathResult lasso_emit(const PathSlot *tip, Word **tail, Word *fallback);
 
 Word lasso_shape(Word **roots, Word n, Word **stem, Word **stem_end, Word **loop, Word **loop_end);
 
+typedef struct { Word property, alive, seen; } Summary;
+typedef struct { Word selected, failed; } Selection;
+Selection lasso_accept(const Word *packed, Word options, Word groups, const Summary *summary, Word required);
+
 #endif
