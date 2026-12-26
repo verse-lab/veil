@@ -29,7 +29,7 @@ abbrev nodeCount : Nat := 3
 /-- info: ✅ No violation (explored 3 states) -/
 #guard_msgs in
 #model_check compiled { node := Fin 2 } {}
-  (parallelCfg := some { numSubTasks := 2, thresholdToParallel := 1, numSubSteps := 2 })
+  (parallelCfg := some { numSubTasks := 2, thresholdToParallel := 1 })
 
 /-- info: ✅ No violation (explored 4 states) -/
 #guard_msgs in

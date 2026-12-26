@@ -124,12 +124,6 @@
           "minimum": 0,
           "markdownDescription": "Frontier size from which a parallel model check explores states in parallel."
         },
-        "veil.modelChecker.numSubSteps": {
-          "type": "integer",
-          "default": 1,
-          "minimum": 1,
-          "markdownDescription": "Number of steps that each parallel worker takes before the frontier is merged."
-        },
         "veil.modelChecker.maxSavedResults": {
           "type": "integer",
           "default": 50,

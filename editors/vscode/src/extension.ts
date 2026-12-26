@@ -79,24 +79,24 @@ async function pickCommand(uri?: string, line?: number):
 async function pickRunOptions(): Promise<string[] | undefined> {
   const config = vscode.workspace.getConfiguration('veil.modelChecker');
   const cores = os.cpus().length;
-  const defaults = { thresholdToParallel: config.get('thresholdToParallel', 20), numSubSteps: config.get('numSubSteps', 1) };
+  const thresholdToParallel = config.get('thresholdToParallel', 20);
   const item = await vscode.window.showQuickPick([
     { label: '$(server-process) All cores', description: `${cores} workers`,
-      args: parallelArgs(0, defaults.thresholdToParallel, defaults.numSubSteps, cores) },
+      args: parallelArgs(0, thresholdToParallel, cores) },
     { label: '$(arrow-right) Sequential', description: 'the sequential model checker', args: [] },
-    { label: '$(edit) Custom...', description: 'workers, threshold to parallelize, steps', args: undefined },
+    { label: '$(edit) Custom...', description: 'workers and parallel threshold', args: undefined },
   ], { placeHolder: 'How to run this model check: the settings set how the other runs go' });
   if (!item || item.args) return item?.args;
   const text = await vscode.window.showInputBox({
     prompt: 'Workers (0 for all cores, 1 for the sequential model checker), then optionally the frontier size ' +
-      'from which to explore in parallel, and the steps of a worker before the frontier is merged',
-    value: `${config.get('workers', 0)} ${defaults.thresholdToParallel} ${defaults.numSubSteps}`,
+      'from which to explore in parallel',
+    value: `${config.get('workers', 0)} ${thresholdToParallel}`,
     validateInput: text => {
-      const args = parseRunOptions(text, defaults, cores);
+      const args = parseRunOptions(text, thresholdToParallel, cores);
       return Array.isArray(args) ? undefined : args.error;
     },
   });
-  const args = text === undefined ? undefined : parseRunOptions(text, defaults, cores);
+  const args = text === undefined ? undefined : parseRunOptions(text, thresholdToParallel, cores);
   return Array.isArray(args) ? args : undefined;
 }
 

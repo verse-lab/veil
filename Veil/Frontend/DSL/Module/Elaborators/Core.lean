@@ -513,7 +513,7 @@ structure ModelCheckerConfig where
   /-- If true, run the model checker sequentially (no parallelization). -/
   sequential : Bool := false
   /-- Parallel configuration. Only used if `sequential` is false. -/
-  parallelCfg : Option ModelChecker.ParallelConfig := none
+  parallelCfg : Option Lace.ParallelConfig := none
   deriving Repr
 
 /-- Default threshold for parallelizing model checking subtasks. -/
@@ -778,7 +778,7 @@ private def mkSimulateCall (em : ExecutableModule) (instantiation theoryTerm : T
     `(($(mkIdent ``Veil.ModelChecker.Simulation.simulateWithProgress)
         $(ectx.sysWithoutLog) $(ectx.searchParams) $(ectx.theoryArg) $cfgTerm : _ → _ → IO _))
   let resultIdent := mkVeilImplementationDetailIdent `simulateRuntimeResult
-  `(fun (_ : Option Veil.ModelChecker.ParallelConfig)
+  `(fun (_ : Option Lace.ParallelConfig)
       (progressInstanceId : Nat) (cancelToken : IO.CancelToken) (finish : Lean.Json → IO _) => do
     let $resultIdent ← ($runtimeCallExpr progressInstanceId cancelToken)
     finish ($(mkIdent ``Veil.ModelChecker.Simulation.SimulateResult.toDisplayJson) $resultIdent))
@@ -794,7 +794,7 @@ private structure ExecutionCallCommandContext (Config : Type) where
 private def elabExecutionCommand {α : Type} (cmdName : String) (traceClass : Name)
     (kind : TraceDisplay.ResultKind) (elabConfig : Syntax → CommandElabM α)
     (assumptionsHoldByIndex : Nat)
-    (mkCall : ExecutionCallCommandContext α → CommandElabM (Term × Option ModelChecker.ParallelConfig))
+    (mkCall : ExecutionCallCommandContext α → CommandElabM (Term × Option Lace.ParallelConfig))
     : CommandElab := fun stx => withStreamingInfo stx do
   -- Use dynamic trace class name for detailed profiling
   withTraceNode traceClass (fun _ => return s!"#{cmdName}") do
@@ -944,7 +944,7 @@ private def mkLivenessCheckerCall (em : ExecutableModule) (instTerm theoryTerm :
     | some tac => `($checkAll:ident $sys $sp [$props,*] progressInstanceId cancelToken
         $(routeTerm route)
         (cert := $(mkCIdent ``LivenessMC.RouteCertificate.ofClosure) (by ($tac:tacticSeq))))
-  `(fun (_ : Option Veil.ModelChecker.ParallelConfig) (progressInstanceId : Nat)
+  `(fun (_ : Option Lace.ParallelConfig) (progressInstanceId : Nat)
         (cancelToken : IO.CancelToken) (finish : Lean.Json → IO _) => do
       let result ← $runCall:term
       finish result)

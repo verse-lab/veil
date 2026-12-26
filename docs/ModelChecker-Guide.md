@@ -67,7 +67,7 @@ Options follow the theory, e.g.
 | --- | --- | --- |
 | `maxDepth` | `0` (no bound) | Stops after this many transitions from the initial states; the search is then incomplete |
 | `sequential` | `false` | Runs a single-threaded search instead of the parallel one |
-| `parallelCfg` | one subtask per core | Tunes the parallel search (`numSubTasks`, `thresholdToParallel`, `numSubSteps`) |
+| `parallelCfg` | one subtask per core | Tunes the parallel search (`numSubTasks`, `thresholdToParallel`) |
 | `fingerprintType` | `Nat` | Type of the stored state fingerprints; `UInt64` keeps the full hash but uses more memory |
 | `seenSet` | `TreeMapShard` | Map type of the shards of the parallel search's seen set, which also records how the search first reached each state; `HAMTMapShard` is usually faster but uses more memory per state |
 

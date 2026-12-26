@@ -27,26 +27,21 @@ const STOP_TIMEOUT_MS = 2000;
 const STDERR_TAIL_LINES = 20;
 
 /** The arguments of a binary: none for the sequential checker, and otherwise
- * `numSubTasks thresholdToParallel numSubSteps`. `workers` is 0 for all cores. */
-export function parallelArgs(workers: number, thresholdToParallel: number, numSubSteps: number,
-    cores: number): string[] {
+ * `numSubTasks thresholdToParallel`. `workers` is 0 for all cores. */
+export function parallelArgs(workers: number, thresholdToParallel: number, cores: number): string[] {
   const numSubTasks = workers === 0 ? cores : workers;
-  return numSubTasks <= 1 ? [] : [`${numSubTasks}`, `${thresholdToParallel}`, `${numSubSteps}`];
+  return numSubTasks <= 1 ? [] : [`${numSubTasks}`, `${thresholdToParallel}`];
 }
 
-/** The arguments of a binary for the options that the user types, `workers [thresholdToParallel
- * [numSubSteps]]` as in `parallelArgs`, with the missing ones from `defaults`; or why the text is
- * not such options. */
-export function parseRunOptions(text: string, defaults: { thresholdToParallel: number; numSubSteps: number },
+/** Parse `workers [thresholdToParallel]` using the configured threshold when omitted. */
+export function parseRunOptions(text: string, defaultThresholdToParallel: number,
     cores: number): string[] | { error: string } {
   const parts = text.trim().split(/\s+/);
-  if (parts.length > 3 || parts.some(part => !/^\d+$/.test(part))) {
-    return { error: 'Give up to three whole numbers: the workers, the threshold to parallelize, and the steps.' };
+  if (parts.length > 2 || parts.some(part => !/^\d+$/.test(part))) {
+    return { error: 'Enter one or two whole numbers for the worker count and optional parallel threshold.' };
   }
-  const [workers, thresholdToParallel = defaults.thresholdToParallel, numSubSteps = defaults.numSubSteps] =
-    parts.map(Number);
-  if (numSubSteps < 1) return { error: 'A worker takes at least one step.' };
-  return parallelArgs(workers, thresholdToParallel, numSubSteps, cores);
+  const [workers, thresholdToParallel = defaultThresholdToParallel] = parts.map(Number);
+  return parallelArgs(workers, thresholdToParallel, cores);
 }
 
 /** A running model checker binary. The binary prints a start report and then progress on stderr,

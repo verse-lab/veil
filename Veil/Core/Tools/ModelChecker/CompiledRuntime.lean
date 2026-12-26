@@ -31,7 +31,7 @@ structure StartReport where
 
 /-- Command-line arguments of a compiled binary. -/
 private structure LaunchArgs where
-  /-- The positional parallel settings. -/
+  /-- The positional parallel settings `numSubTasks thresholdToParallel`. -/
   positional : List String := []
   /-- `--handoff-state`: checkpoint from an interpreted run. -/
   handoffState : Option Json := none
@@ -59,7 +59,7 @@ private def parseLaunchArgs : List String → Except String LaunchArgs
 passes the result to its last argument. The executable reports a `StartReport` and then its
 progress on stderr, a JSON object per line, and its result on stdout. -/
 def runMain (actionLabels : List String)
-    (check : Option ModelChecker.ParallelConfig → Nat → IO.CancelToken → (Json → IO Unit) → IO Unit)
+    (check : Option Lace.ParallelConfig → Nat → IO.CancelToken → (Json → IO Unit) → IO Unit)
     (args : List String) : IO Unit := do
   let launch ← IO.ofExcept (parseLaunchArgs args)
   let args := launch.positional
@@ -67,12 +67,11 @@ def runMain (actionLabels : List String)
   -- Enable progress reporting to stderr for the IDE to read, after what it needs to know once
   IO.eprintln (Json.mkObj [("start", toJson ({ actionLabels } : StartReport))]).compress
   Veil.ModelChecker.Concrete.enableCompiledModeProgress launch.handoffState launch.property
-  let pcfg : Option Veil.ModelChecker.ParallelConfig :=
+  let pcfg : Option Lace.ParallelConfig :=
     match args with
-    | a :: b :: args' =>
-      let numSubSteps := args'.head?.bind String.toNat? |>.getD 1
+    | a :: b :: _ =>
       match a.toNat?, b.toNat? with
-      | some numSubTasks, some thresholdToParallel => some { numSubTasks, thresholdToParallel, numSubSteps : Veil.ModelChecker.ParallelConfig }
+      | some numSubTasks, some thresholdToParallel => some { numSubTasks, thresholdToParallel }
       | _, _ => none
     | _ => none
   -- Instance ID is not used in compiled mode, pass 0

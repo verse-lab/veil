@@ -48,7 +48,7 @@ then, so a test can cancel a run deterministically while the property is being c
 def blockingProperty : LivenessProperty Unit Nat Unit := probeProperty true false
 
 -- Exercise the real runner through the shared scheduler and a separate binary.
-def handoffProbe {α : Type} (fail : Bool) (_ : Option ParallelConfig) (id : Nat) (tk : IO.CancelToken)
+def handoffProbe {α : Type} (fail : Bool) (_ : Option Lace.ParallelConfig) (id : Nat) (tk : IO.CancelToken)
     (finish : Json → IO α) : IO α := do
   let native ← compiledModeEnabled.get
   if native then
