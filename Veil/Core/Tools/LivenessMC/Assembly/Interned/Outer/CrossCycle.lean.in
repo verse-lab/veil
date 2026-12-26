@@ -1,0 +1,126 @@
+module
+
+public import OuterDijkstra
+public import PathBuilderTransfer
+import all Lasso.Fairness.FairRouter
+import all Lasso.SCC.DijkstraSCC
+import all Kraken.Separation
+import Kraken.@CPU@.Sep
+
+/-! The crossing route calls Dijkstra twice per disjunct at most.
+A feasibility hit only needs the existence of the cycle, so no loop
+is built there. A product hit calls the linked path builder. -/
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Outer.Cross
+open Lasso GenericLace.Native GenericLasso.Interned.Outer.Cross
+open GenericLasso.Interned.Path.Stitch GenericLasso.Interned.@ARCH@.Path.Build
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] PathImage.layout
+
+abbrev Embedded (part image : Executable) : Prop :=
+  ∀ post z, Eventually (step1 part) post z → Eventually (step1 image) post z
+
+structure Engine (σ : Type u) [BEq σ] [Hashable σ] where
+  called : GenericLasso.Interned.Outer.Cross.Task σ → MachineState → Prop
+  returned : GenericLasso.Interned.Outer.Cross.Task σ → Task.Answer σ → MachineState → Prop
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ] [Inhabited σ]
+    (e : Engine σ) (image : Executable) (t : GenericLasso.Interned.Outer.Cross.Task σ)
+
+def Engine.Sound : Prop :=
+  ∀ {g : GenericLasso.Interned.Outer.Cross.Task σ} {z}, g.Valid → e.called g z → Eventually (step1 image) (e.returned g g.search) z
+
+def Invoke (k : Task.Answer σ → MachineState → Prop) (s : MachineState) : Prop :=
+  e.called t s ∧ ∀ r z, e.returned t r z → Eventually (step1 image) (k r) z
+
+variable {e image t} {s : MachineState}
+
+omit [LawfulBEq σ] [LawfulHashable σ] [Inhabited σ] in
+theorem Invoke.run {k : Task.Answer σ → MachineState → Prop}
+    (search : e.Sound image) (valid : t.Valid) (start : Invoke e image t k s) :
+    Eventually (step1 image) (k t.search) s :=
+  eventually_trans _ _ _ _ (search valid start.1) (start.2 _)
+
+variable (image t)
+
+/-- Conditions at the entry to the actual linked path builder. A
+continuation may inspect the memory returned for any cycle. -/
+def Reconstruct (aux : DijkstraAux σ) (anchor : σ) (stem : List σ)
+    (k : EmptinessResult σ → MachineState → Prop) (s : MachineState) : Prop :=
+  ∃ (store : Task.Storage t aux) (inside : anchor ∈ (t.graph aux anchor).scc),
+    let d := store.network inside
+    ∃ (w : Scratch σ) (slots : List W) (a : Activation) (permit : Activation → Prop),
+      t.count ≤ 128 ∧ w.Fit d ∧ w.stamp + t.count + 3 < 2 ^ 64 ∧
+      (t.count + 2)*(d.keys.length + 1) ≤ slots.length ∧ slots.length < 2 ^ 60 ∧
+      s = entry a.orig ∧ a.phase = 0 ∧
+      a.Called d.p (layoutAt d (init (d.ptr d.g.anchor) d.base t.count) w (wordsAt d.base slots)) ∧
+      Handler d permit image ∧ permit a ∧
+      ∀ loop z, Delivered d loop permit z →
+        Eventually (step1 image) (k (.nonEmpty stem (anchor :: loop))) z
+
+variable (e)
+
+def Check (k : EmptinessResult σ → MachineState → Prop) :=
+  Invoke e image t (fun answer =>
+    match answer with
+    | (none,aux) => k (.empty (aux.live.size + aux.dead.size))
+    | (some (anchor,stem),aux) => Reconstruct image t aux anchor stem k)
+
+variable {e image t}
+
+theorem Check.run {k : EmptinessResult σ → MachineState → Prop}
+    (path : Embedded PathImage.code.toExecutable image) (search : e.Sound image)
+    (valid : t.Valid) (start : Check e image t k s) :
+    Eventually (step1 image) (k t.result) s := by
+  have work := Invoke.run search valid start
+  obtain ⟨hit,aux,eq⟩ : ∃ hit aux, t.search = (hit,aux) := ⟨_,_,rfl⟩
+  rw [eq] at work
+  cases hit with
+  | none => rw [Task.empty eq]; exact work
+  | some pair =>
+    obtain ⟨anchor,stem⟩ := pair
+    rw [(Task.accepted valid eq).2.2]
+    refine eventually_trans _ _ _ _ work ?_
+    rintro u ⟨store,inside,w,slots,a,permit,fit,space,fresh,room,short,pc,phase,call,handler,init,rest⟩
+    rw [pc]
+    exact eventually_trans _ _ _ _
+      (linked_reconstruct_with_handler (store.network inside) t.count fit w space fresh slots
+        room short a phase call image path permit handler init).2 (rest _)
+
+variable (image) (sys : Engine (σ × Bool)) (prod : Engine ((σ × Nat) × Bool))
+    (initial : List σ) (step : LSys.StepFn Nat σ) (d : Disjunct) (a : TGBA Nat)
+
+def Issued (k : EmptinessResult ((σ × Nat) × Bool) → MachineState → Prop) :=
+  Invoke sys image (feasible initial step d) (fun answer =>
+    match answer.1 with
+    | none => k (.empty 0)
+    | some _ => Check prod image (product initial step d a) k)
+
+variable {image sys prod initial step d a}
+
+theorem Issued.run {k : EmptinessResult ((σ × Nat) × Bool) → MachineState → Prop}
+    (path : Embedded PathImage.code.toExecutable image) (system : sys.Sound image)
+    (productSearch : prod.Sound image) {kept : Formula Nat}
+    (translated : ltl3ba (kept.toNNF false) = some a)
+    (finite : FiniteReach initial (LSys.targets fun q => (step q).1))
+    (start : Issued image sys prod initial step d a k s) :
+    Eventually (step1 image) (k (disjunct initial step d a)) s := by
+  have valid := feasible_valid initial step d finite
+  have work := Invoke.run system valid start
+  obtain ⟨hit,aux,eq⟩ : ∃ hit aux, (feasible initial step d).search = (hit,aux) := ⟨_,_,rfl⟩
+  unfold disjunct
+  rw [eq] at work
+  cases hit with
+  | none => rw [Task.empty eq]; exact work
+  | some pair =>
+    obtain ⟨anchor,stem⟩ := pair
+    rw [(Task.accepted valid eq).2.2]
+    exact eventually_trans _ _ _ _ work (fun _ ready =>
+      Check.run path productSearch (product_valid initial step d translated finite) ready)
+
+end GenericLasso.Interned.@ARCH@.Outer.Cross
