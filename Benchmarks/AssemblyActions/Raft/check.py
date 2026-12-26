@@ -12,6 +12,7 @@ import tempfile
 
 import receive
 import native
+import full_image
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2] / "Veil/Core/Tools/Assembly"))
@@ -31,7 +32,7 @@ MODULES = [
     "Receive", "ReceiveBatch", "ReceiveModel", "ReceiveEffects", "ReceiveDecode", "Actions",
     "InvariantWord", "InvariantModel", "Validate", "ValidateModel",
     "Initialize", "InitializeModel", "StateWords", "StateModel", "StateInit", "StateStorage", "StateRead", "StateIntern",
-    "Gather", "GatherModel", "History", "HistoryModel",
+    "Gather", "GatherModel", "History", "HistoryModel", "ImageWidths",
 ]
 ROUTINES = [
     ("raft_local", "Rows"), ("raft_packets", "Packets"), ("raft_append", "Append"),
@@ -163,6 +164,25 @@ def verify(arch, root, paths, cross, qemu, tests):
         link.write_text(render(arch, module))
         library.compile_module(link, out, path)
     print(f"Verified Raft kernel calls in {exe}", flush=True)
+    library.compile_module(HERE / f"Image{arch}.lean", out, path)
+    template = (out / "Program.lean").read_text()
+    program, encoding = full_image.expanded(template, dispatch.prefix(arch), arch)
+    symbols = {"lace_intern":"InternImage", **{name:module+"Image" for name,module in ROUTINES}}
+    linked = full_image.embeddings(template, dispatch.prefix(arch), arch, routines, symbols)
+    modules = [
+        ("RaftProgram", program), ("LaceImage", encoding),
+        ("Embedding", intern.render(arch, "Embedding")),
+        ("ImageSuffix", specialize(arch, (HERE / "ImageSuffix.lean.in").read_text())),
+        ("LinkedImage", linked),
+    ]
+    for name, text in modules:
+        source = out / (name + ".lean")
+        source.write_text(text)
+        print(f"Checking {arch} {source.name}", flush=True)
+        subprocess.run(["lean", "-s", "262144", "-R", out, "-o", out / (name + ".olean"), source],
+                       env={**os.environ, "LEAN_PATH":path, "LEAN_NUM_THREADS":"2"}, check=True)
+    dispatch.prove_wrapper(arch, out, path)
+    print(f"Verified encoding and kernel embeddings in {exe}", flush=True)
 
 
 def main():

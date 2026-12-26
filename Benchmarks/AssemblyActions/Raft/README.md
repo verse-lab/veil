@@ -40,6 +40,10 @@ A sixth argument is for differential testing only. It limits expansions and prin
 
 [`RaftValidate.<ISA>.linked_validate`](ValidateLink.lean.in) checks the original state constraint and both invariants by reading [the normalized snapshot](StateRead.lean) directly. It loads the decrease bit from the header and visits each server row once. The [scan](Validate.lean) keeps one flag for each term allowed by `TermBound`. The return value is 2 for an excluded state, 0 for an accepted state, and 1 for a violation. Exclusion takes priority even when a violation has already been found.
 
+[The full-image proof generator](full_image.py) also checks the entire linked `lace` function, including the FIFO, model controller, interner and all twelve Raft kernels. Its generated theorem `LaceImage.encoded` is the original Kraken program encoding equality. To bound proof memory use, [the ARM64 proof](ImageArm64.lean) and [the x86-64 proof](ImageX64.lean) check 128-directive segments with absolute positions against the global labels and prove concatenation preserves the encoding. [The width and label certificates](ImageWidths.lean) provide a linear width check and reject any label-number collision.
+
+[The suffix lemmas](ImageSuffix.lean.in) prove that each standalone `CallSpec` also holds in the complete machine executable with the same registers, stack, heap and return address. The generated `LinkedImage.lean` checks all thirteen symbols. The shared [snapshot wrapper](../../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Snapshots/DispatchLink.lean.in) proves the transfer from the FIFO to `model_next` and the return paths for success, failure and exhaustion of the current successor list. Its `LaceImage.connected` theorem checks the actual interner alias in this executable.
+
 Replace `<ISA>` by `X64` or `Arm64`. The theorem templates are linked below. The outputs are raw outcomes, including the term-3 candidate produced by a timeout from term 2 before Veil applies `TermBound`.
 
 | Linked theorem | Raft actions | Machine output |

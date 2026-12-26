@@ -1,0 +1,70 @@
+module
+
+public import RaftProgram
+public import Embedding
+
+/-! Extract every kernel from the same suffix of the linked executable.
+The structural check is shared by the symbols. Leaf calls keep their own
+stack preconditions and memory frames. -/
+
+@[expose] public section
+
+namespace RaftImage.@ARCH@
+open GenericLace.Native.@ARCH@ GenericLace.Native.Snapshots.@ARCH@
+
+def Closed (p : Program) := p.usedLabels ⊆ Kraken.Program.labels p
+
+theorem Closed.append {p q : Program} (hp : Closed p) (hq : Closed q) : Closed (p ++ q) := by
+  intro l hl
+  simp only [Program.usedLabels, List.flatMap_append, List.mem_append] at hl
+  simp only [Kraken.Program.labels, List.filterMap_append, List.mem_append]
+  exact hl.imp (fun h => hp h) (fun h => hq h)
+
+theorem Closed.alias {p : Program} (label : String) (h : Closed p) : Closed (.label label :: p) := by
+  exact Closed.append (p := [.label label]) (by simp [Closed, Program.usedLabels, Directive.usedLabels]) h
+
+local notation "big" => prog LaceImage.code
+attribute [local instance] LaceImage.layout
+
+def Suffix (i : Nat) (p : Program) (ws : List Nat) : Prop :=
+  ∃ (before : Program) (sizes : List Nat),
+    big = before ++ p ∧ LaceImage.widths = sizes ++ ws ∧
+    before.length = sizes.length ∧ sizes.sum = i
+
+theorem initial {i start : Nat} {p : Program} {ws : List Nat}
+    (text : (big).drop start = p) (layout : LaceImage.widths.drop start = ws)
+    (length : ((big).take start).length = (LaceImage.widths.take start).length)
+    (offset : (LaceImage.widths.take start).sum = i) : Suffix i p ws := by
+  refine ⟨(big).take start, LaceImage.widths.take start, ?_, ?_, length, offset⟩
+  · rw [← text, List.take_append_drop]
+  · rw [← layout, List.take_append_drop]
+
+theorem Suffix.next {i j : Nat} {fn p : Program} {us ws : List Nat} {alias : String}
+    (h : Suffix i (fn ++ .label alias :: p) (us ++ 0 :: ws))
+    (length : fn.length = us.length) (offset : i + us.sum = j) : Suffix j p ws := by
+  obtain ⟨before,sizes,text,layout,len,sum⟩ := h
+  refine ⟨before ++ fn ++ [.label alias], sizes ++ us ++ [0], ?_, ?_, ?_, ?_⟩
+  · simp [text]
+  · simp [layout]
+  · simp [len,length]
+  · simp [sum,offset]
+
+theorem Suffix.embedded {i : Nat} {fn p : Program} {us ws : List Nat}
+    [localFn : Kraken.WellFormedLayout fn] (entry : String)
+    (h : Suffix i (fn ++ p) (us ++ ws))
+    (_length : fn.length = us.length)
+    (closed : Closed fn) (tail : Closed (fn ++ p))
+    (address : LaceImage.layout.start + Int64.ofNat i = localFn.start)
+    (width : ∀ j, localFn.instrSize j = @{max 1 (us[j]?.getD 0)|4}@) :
+    Embedded fn big entry := by
+  obtain ⟨before,sizes,text,layout,len,sum⟩ := h
+  refine linked fn big entry before p text closed tail LaceImage.measured ?_ ?_
+  · rw [len, layout, List.take_left, sum, address]
+  · rw [List.map_eq_map_iff]
+    intro j hj
+    rw [width]
+    @{change max 1 (LaceImage.widths[j+before.length]?.getD 0) = _|rfl}@
+    @{rw [len, Nat.add_comm, ← List.getElem?_drop, layout, List.drop_left]|}@
+    @{rw [List.getElem?_append_left (_length ▸ List.mem_range.mp hj)]|}@
+
+end RaftImage.@ARCH@
