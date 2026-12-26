@@ -1,0 +1,54 @@
+module
+
+public import Interner
+public import InternProof
+import Kraken.@CPU@.Sep
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Outer
+open GenericLace.Native PassImage Lasso Lasso.InternNat GenericLasso.Interned.Outer
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+attribute [local instance] layout
+variable {σ : Type v} [BEq σ] [Hashable σ] (p : Pool σ)
+
+def Intern : Pool.Call σ := fun t s i next =>
+  ∀ (R : Mem 64 → Prop) (ra : Int64),
+    CallSpec code "lasso_intern" ra
+      (fun a => @ABI@.Call 0 (p.memory t ⋆ R) ra a ∧ ArgU64 a p.ids ∧
+        a.regs.@LEN@.toBitVec = p.states ∧ a.regs.@LOW@.toBitVec = BitVec.ofNat 64 t.states.size ∧
+        a.regs.@ALIVE@.toBitVec = p.key s)
+      (fun a b => @ABI@.Ret 0 (p.memory next ⋆ R) ra a b ∧ RetU64 b (BitVec.ofNat 64 i) ∧
+        b.regs.@SND@.toBitVec = BitVec.ofNat 64 next.states.size) (by decide)
+
+variable [LawfulBEq σ] [LawfulHashable σ]
+
+theorem linked_interner : encoding code = some bytes ∧ p.Correct (Intern p) := by
+  refine ⟨encoded, ?_⟩
+  rintro t s ⟨ht,covered,-⟩ hs
+  have work := linked_intern p.ids p.states p.key p.domain p.capacity t s ht p.nd hs covered p.space p.small
+  obtain ⟨_,sub,bound,index,_⟩ := work emp 0
+  exact ⟨⟨index,sub,bound⟩,fun R ra => (work R ra).2.2.2.2.2.2⟩
+
+theorem linked_seed (initial : List σ) (covered : initial ⊆ p.domain) :
+    let result := seed initial
+    encoding code = some bytes ∧
+    p.Resident result.2 ∧ (∀ i ∈ result.1, i < result.2.states.size) ∧
+    Pool.Fold (Intern p) id (fun ids _ i => ids.push i) initial #[] IdTable.empty result.1 result.2 :=
+  ⟨encoded, (linked_interner p).2.seed initial covered⟩
+
+theorem linked_step (sys : LSys.StepFn Nat σ)
+    (t : IdTable σ) (init : p.Resident t) (i : Nat) (hi : i < t.states.size)
+    (covered : ∀ edge ∈ (sys t.states[i]).1, edge.2 ∈ p.domain) :
+    let row := sys t.states[i]
+    let result := (internSys sys).step t i
+    encoding code = some bytes ∧ p.Resident result.2 ∧ t.Extends result.2 ∧
+    result.2.Expanded sys i ∧ result.1 = (internSys sys).peek result.2 i ∧
+    result.1.2 = row.2 ∧
+    Pool.Fold (Intern p) Prod.snd (fun steps e j => steps.push (e.1, j))
+      row.1.toList #[] t result.1.1 result.2 :=
+  ⟨encoded, (linked_interner p).2.step sys t init i hi covered⟩
+
+end GenericLasso.Interned.@ARCH@.Outer

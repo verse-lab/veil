@@ -68,8 +68,26 @@ def check(arch, out, cross, args, common, paths):
     search = os.pathsep.join([str(out), common, str(args.prune_root / arch),
                               str(args.path_root / arch), paths])
     library.compile_module(out / "BranchImage.lean", out, search, quiet=True)
-    for name in ("Controller",):
-        library.compile_module(render(arch, out, name, body), out, search)
+    for name in ("Controller", "Branch", "Intern", "Stem", "StemReady"):
+        library.compile_module(render(arch, out, name, body), out, search, quiet=True)
+    audit = out / "AuditOuter.lean"
+    audit.write_text(f"""import OuterVeil
+import OuterBranch
+import OuterIntern
+import OuterStemReady
+open Lean GenericLasso.Interned.Outer GenericLasso.Interned.{arch}.Outer in
+run_meta do
+  for decl in [``Search.executes, ``Pool.Closed.executes, ``linked_seed, ``linked_step,
+               ``linked_branches, ``linked_branch, ``candidate_path, ``linked_stem,
+               ``Prepared.execute_candidate, ``Finish.of_verdict, ``checkSplit_of_search,
+               ``Backend.Branches.exact, ``Backend.Check.exact, ``Backend.Check.count,
+               ``Backend.FairRun.exact, ``Run.exact, ``Run.empty_unsat, ``Run.nonEmpty_sat] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {{decl}}: {{used}}"
+    IO.println s!"{arch} {{decl}} uses {{used}}"
+""")
+    library.compile_module(audit, out, search)
 
 
 def main():
@@ -94,8 +112,11 @@ def main():
     root = Path(tempfile.mkdtemp(prefix="lasso-outer-", dir=library.CACHE))
     print(f"Build directory: {root}", flush=True)
     common = os.pathsep.join(map(str, (root, args.prune_root, args.path_root)))
-    for module in ("OuterSearch", "OuterSplit", "OuterBranches", "OuterFair", "OuterVeil", "Branch"):
-        library.compile_module(HERE / f"{module}.lean", root, common + os.pathsep + paths[native])
+    for module in ("OuterSearch", "OuterMap", "OuterPool", "OuterSplit", "OuterBranches",
+                   "OuterFair", "OuterVeil", "Interner", "Branch", "../Prune/Pending/StemDomain",
+                   "../Prune/Pending/StemSnapshot"):
+        source = (HERE / f"{module}.lean").resolve()
+        library.compile_module(source, root, common + os.pathsep + paths[native])
     with ThreadPoolExecutor(max_workers=2) as pool:
         jobs = [pool.submit(check, arch, root / arch, cross, args, common, paths[arch])
                 for arch, cross in targets.items()]
