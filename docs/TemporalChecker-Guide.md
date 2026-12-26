@@ -22,6 +22,16 @@ The search runs on a single thread. Veil proves in Lean that its verdicts are
 correct: if no violation is found, every run satisfies the property, and a
 reported violation is a real run of the instance.
 
+## Checking Lasso's assembly implementation
+
+The [linked Lasso proof](../Veil/Core/Tools/LivenessMC/Assembly/Interned/README.md)
+compares x86-64 and ARM64 execution directly with `checkFairInterned`.
+It covers both fairness routes, the exploration count on success, and
+the exact stem and loop on failure. The [model interface](../Veil/Core/Tools/LivenessMC/Assembly/Interned/Outer/README.md)
+describes the required callbacks, data layout and storage bounds.
+Use the linked proof driver to check these theorems. The assembly
+command below currently uses a separate SCC checker.
+
 ## Generating an assembly proof task
 
 After `#gen_spec`, use `assembly` in the same position as `interpreted`
