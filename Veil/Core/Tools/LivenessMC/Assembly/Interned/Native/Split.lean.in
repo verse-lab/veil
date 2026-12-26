@@ -1,0 +1,109 @@
+module
+
+public import NativeSearch
+public import NativeCycle
+import all Lasso.InternNat.Check
+import Lean
+
+/-! Composition for one TGBA. A direct hit uses the path in the DFS
+frames. A recheck hit needs an ambient BFS on the final table. -/
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Native
+open GenericLace.Native Lasso Lasso.InternNat GenericLasso.Interned.Outer
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 16384
+attribute [local instance] PathImage.layout
+
+variable {τ : Type} (image : Executable) (sys : IdSys Nat τ)
+
+/-- A recheck has its own local stem. The required path is the one
+from the actual model roots, so recovery uses the original reachability
+domain and the final snapshot. -/
+abbrev Recover (τ : Type) :=
+  TGBA Nat → Fair → List Nat → St τ → Result Vertex (St τ) → Request → MachineState → Prop
+
+def Stems (recover : Recover τ) :=
+  ∀ a ds roots st r req s, Executes sys a ds roots st r →
+    r.request sys a ds (TGBAProduct.initialStates a roots) = some req →
+    recover a ds roots st r req s → Eventually (step1 image) (Building image req) s
+
+variable (recover : Recover τ) (a : TGBA Nat) (ds : Fair) (roots : List Nat) (st : St τ)
+
+def startWitness (r : Result Vertex (St τ)) (q : Request) : MachineState → Prop :=
+  match r with
+  | .candidate .. => recover a ds roots st r q
+  | _ => Building image q
+
+/-- At the ABI boundary the caller may marshal the returned data into
+the next descriptor. It must do so from the actual machine state and
+by executing instructions of this same image. -/
+def Handoff (job : SearchCall image sys a ds roots) :=
+  ∀ r, Executes sys a ds roots st r → ∀ z, job.returned r z →
+    ∀ q, r.request sys a ds (TGBAProduct.initialStates a roots) = some q →
+      Eventually (step1 image) (startWitness image recover a ds roots st r q) z
+
+variable (kept : Formula Nat)
+
+inductive Issued : MachineState → Prop where
+  | absent {s} (none : ltl3ba (kept.toNNF false) = Option.none) : Issued s
+  | active {s a} (translated : ltl3ba (kept.toNNF false) = some a)
+      (job : SearchCall image sys a ds roots)
+      (call : job.called st s) (next : Handoff image sys recover a ds roots st job) : Issued s
+
+/-- Only assembly status 0 after exhaustion can report an empty search.
+A returned component is followed through the validation status, including
+the rejected-witness case. -/
+inductive Finished : Outcome → St τ → MachineState → Prop where
+  | absent {s} (none : ltl3ba (kept.toNNF false) = Option.none) : Finished (.empty 0) st s
+  | exhausted {s a aux mid n last}
+      (translated : ltl3ba (kept.toNNF false) = some a)
+      (job : SearchCall image sys a ds roots)
+      (out : job.returned (.empty aux mid n last) s) :
+      Finished (.empty n) last s
+  | reported {s a r q o}
+      (translated : ltl3ba (kept.toNNF false) = some a)
+      (request : Result.request sys a ds (TGBAProduct.initialStates a roots) r = some q)
+      (out : validated q o s) : Finished o r.state s
+
+variable {image sys recover a ds roots st kept}
+
+theorem split (embed : Embedded PathImage.code.toExecutable image)
+    (cycles : Cycles image) (stems : Stems image sys recover)
+    {s : MachineState} (input : Issued image sys recover ds roots st kept s) :
+    Eventually (step1 image) (fun z =>
+      ∃ o last, checkSplit sys kept ds roots st = (o,last) ∧
+        Finished image sys ds roots st kept o last z) s := by
+  cases input with
+  | absent none =>
+    exact .done _ ⟨_,_,by simp [checkSplit,none],.absent none⟩
+  | @active a translated job call next =>
+    obtain ⟨r,exec,run⟩ := job.run call
+    refine eventually_trans _ _ _ _ run ?_
+    intro z hz
+    cases req : r.request sys a ds (TGBAProduct.initialStates a roots) with
+    | none =>
+      cases r with
+      | direct | candidate => contradiction
+      | empty aux mid n last =>
+        exact .done _ ⟨_,_,checkSplit_of_search translated exec .exhausted,.exhausted translated job hz⟩
+    | some q =>
+      have hand := next r exec z hz q req
+      have start : Eventually (step1 image) (Building image q) z := by
+        refine eventually_trans _ _ _ _ hand ?_
+        intro y ready
+        cases r with
+        | direct => exact .done _ ready
+        | empty => contradiction
+        | candidate => exact stems _ _ _ _ _ _ _ exec req ready
+      refine eventually_trans _ _ _ _ start ?_
+      intro y prepared
+      refine eventually_weaken _ _ _ _ ?_ (build embed cycles r.explored prepared)
+      intro u result
+      refine ⟨_,_,checkSplit_of_search translated exec ?_,.reported translated req result⟩
+      rw [req]
+      exact .rebuilt rfl
+
+end GenericLasso.Interned.@ARCH@.Native

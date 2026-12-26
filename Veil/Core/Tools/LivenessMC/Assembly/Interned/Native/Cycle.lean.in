@@ -1,0 +1,66 @@
+module
+
+public import NativeValidation
+public import PathBuilderContract
+import all Lasso.InternNat.Check
+import all Lasso.SCC.WitnessExtraction
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Native
+open GenericLace.Native Lasso Lasso.InternNat GenericLasso.Interned.Outer
+open GenericLasso.Interned.@ARCH@.Path.Build
+open GenericLasso.Interned.Path.Stitch (Network init)
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@
+
+set_option maxHeartbeats 1500000
+set_option maxRecDepth 16384
+attribute [local instance] PathImage.layout
+
+variable (image : Executable)
+
+/-- A call at the entry of lasso_reconstruct, starting with unused
+output slots. The only internal requests are for one row of the graph. -/
+structure CycleCall (q : Request) where
+  d : Network Vertex
+  graph : d.g = q.snapshot.graph
+  fit : q.snapshot.count ≤ 128
+  scratch : Scratch Vertex
+  capacity : scratch.Fit d
+  fresh : scratch.stamp + q.snapshot.count + 3 < 2 ^ 64
+  slots : List W
+  room : (q.snapshot.count+2)*(d.keys.length+1) ≤ slots.length
+  short : slots.length < 2 ^ 60
+  a : Activation
+  initial : a.phase = 0
+  arg : a.Called d.p (layoutAt d (init (d.ptr d.g.anchor) d.base q.snapshot.count)
+    scratch (wordsAt d.base slots))
+  admit : Activation → Prop
+  handler : Handler d admit image
+  caller : admit a
+
+/-- Only the descriptor handoff is needed between controllers. It
+preserves the output of the builder for any loop the builder returns. -/
+inductive Building (q : Request) : MachineState → Prop where
+  | start (j : CycleCall image q)
+      (transfer : ∀ loop z, Delivered j.d loop j.admit z →
+        Eventually (step1 image) (Validating image q loop) z) :
+      Building q (entry j.a.orig)
+
+def Cycles :=
+  ∀ (q : Request) (j : CycleCall image q),
+    Eventually (step1 image) (Delivered j.d q.snapshot.cycle j.admit) (entry j.a.orig)
+
+variable {image} {q : Request}
+
+theorem build (embed : Embedded PathImage.code.toExecutable image)
+    (cycles : Cycles image) (n : Nat) {s : MachineState} (input : Building image q s) :
+    Eventually (step1 image) (validated q (report (q.build n))) s := by
+  cases input with
+  | start j transfer =>
+    refine eventually_trans _ _ _ _ (cycles q j) ?_
+    intro z delivered
+    refine eventually_trans _ _ _ _ (transfer q.snapshot.cycle z delivered) ?_
+    exact fun _ args => validate embed n args
+
+end GenericLasso.Interned.@ARCH@.Native
