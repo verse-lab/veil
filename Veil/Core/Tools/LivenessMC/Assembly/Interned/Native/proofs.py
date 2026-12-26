@@ -8,7 +8,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import check as dfs
 
-MODULES = ("Search", "Validation", "Cycle", "Split", "Recovery", "Branches", "Check", "Read", "Decode", "Fair", "Seed", "Binary")
+MODULES = ("Search", "Validation", "Cycle", "Split", "Recovery", "Branches", "Check", "Read", "Decode", "Fair", "Seed", "Binary", "Bridge")
 
 
 def verify(arch, out, paths):
