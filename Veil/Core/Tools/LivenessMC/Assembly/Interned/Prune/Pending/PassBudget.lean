@@ -28,29 +28,38 @@ theorem ready_append (xs ys : List (Candidate σ)) :
 
 variable (keys : List σ) (cs : CompiledSpec σ L) (bits : Nat)
 
+private def Covered (live : Array σ) (dead : Std.HashSet σ) : Prop :=
+  (∀ q ∈ live, q ∈ keys) ∧ (∀ q ∈ dead, q ∈ keys)
+
 private structure Valid (a : StreettAuxF σ) : Prop where
   counted : Counts.Accounted 0 (a.live.size + a.dead.size) a.live a.liveIndex a.dead
   room : a.live.size + a.dead.size + Pass.remaining keys a ≤ keys.length
   mass_le : mass cs a.pending.toList ≤ a.dead.size * (perVertex cs bits - 1)
   ready : Ready a.pending.toList
+  covered : Covered keys a.live a.dead
 
 private theorem initial : Valid keys cs bits streettInitAuxF := by
-  refine ⟨?_,?_,?_,?_⟩
+  refine ⟨?_,?_,?_,?_,?_⟩
   · simp [Counts.Accounted,streettInitAuxF]
   · simp only [streettInitAuxF,Pass.remaining, Array.size_empty,Std.HashSet.size_emptyWithCapacity,Nat.zero_add]
     exact List.length_filter_le _ _
   · simp [streettInitAuxF,mass]
   · simp [streettInitAuxF,Ready]
+  · simp [streettInitAuxF,Covered]
 
 private theorem push {a : StreettAuxF σ} (h : Valid keys cs bits a)
     (q : σ) (mem : q ∈ keys) (marks : Std.HashSet Nat)
     (fresh : liveStatusOfP a.liveIndex a.dead q = .unknown) :
     Valid keys cs bits (streettPushF a q marks).1 := by
   obtain ⟨count,ok⟩ := Counts.push (aux:=a) h.counted q marks fresh
-  refine ⟨⟨by omega,ok⟩,?_,h.mass_le,h.ready⟩
-  have := Pass.push_lt mem fresh marks
-  have := h.room
-  omega
+  refine ⟨⟨by omega,ok⟩,?_,h.mass_le,h.ready,?_,h.covered.2⟩
+  · have := Pass.push_lt mem fresh marks
+    have := h.room
+    omega
+  · intro x hx
+    rcases Array.mem_push.mp hx with prev|rfl
+    · exact h.covered.1 x prev
+    · exact mem
 
 omit [LawfulBEq σ] [LawfulHashable σ] in
 private theorem update {a : StreettAuxF σ} (h : Valid keys cs bits a)
@@ -58,7 +67,7 @@ private theorem update {a : StreettAuxF σ} (h : Valid keys cs bits a)
     Valid keys cs bits (streettUpdateP cs.numMarks a marks pos).1 := by
   unfold streettUpdateP
   split
-  split <;> exact ⟨h.counted,h.room,h.mass_le,h.ready⟩
+  split <;> exact ⟨h.counted,h.room,h.mass_le,h.ready,h.covered⟩
 
 omit [LawfulBEq σ] [LawfulHashable σ] in
 private theorem blame_ready (ps : Array (Candidate σ)) (ok : Ready ps.toList)
@@ -86,7 +95,7 @@ private theorem pop {a : StreettAuxF σ} (h : Valid keys cs bits a) (step : DFSS
   have newMass : mass cs a.pending.toList ≤ r.2.2.size * (perVertex cs bits - 1) :=
     Nat.le_trans h.mass_le (Nat.mul_le_mul_right _ (by rw [released]; omega))
   obtain ⟨count,ok⟩ := Counts.pop (aux:=a) h.counted cs bits step
-  refine ⟨⟨by omega,ok⟩,?_,?_,?_⟩
+  refine ⟨⟨by omega,ok⟩,?_,?_,?_,?_⟩
   · have := Pass.pop_le keys cs bits a step
     have := h.room
     omega
@@ -114,6 +123,30 @@ private theorem pop {a : StreettAuxF σ} (h : Valid keys cs bits a) (step : DFSS
       · exact h.ready
       exact blame_ready _ _ h.ready _ _
     split <;> exact h.ready
+  · have kept : Covered keys r.1 r.2.2 := by
+      constructor
+      · intro p hp
+        obtain ⟨i,hi,eq⟩ := Array.mem_iff_getElem.mp hp
+        have small : i < a.live.size := by
+          have size : r.1.size = min a.live.size step.pos := liveFlush_fst_size _ _ _ _
+          omega
+        have hit : a.live[i]! = p := by
+          rw [← liveFlush_fst_getElem! step.pos a.live a.liveIndex a.dead i hi,
+            getElem!_pos r.1 i hi]
+          exact eq
+        exact h.covered.1 p (by rw [← hit,getElem!_pos a.live i small]; exact Array.getElem_mem _)
+      · intro p hp
+        rcases liveFlush_dead_or_old step.pos a.live a.liveIndex a.dead p hp with old|⟨i,_,hi,eq⟩
+        · exact h.covered.2 p old
+        exact h.covered.1 p (by rw [← eq,getElem!_pos a.live i hi]; exact Array.getElem_mem _)
+    simp only [streettPopF]
+    split
+    · exact h.covered
+    split
+    · split
+      · exact kept
+      split <;> exact kept
+    split <;> exact h.covered
 
 variable (expand : μ → σ → Expansion σ × μ)
   (closed : ∀ m q, q ∈ keys → ∀ v ∈ (expand m q).1.val.1, v ∈ keys)
@@ -207,6 +240,13 @@ theorem pass (qs : List σ) (m : μ) (r : PassResult σ μ)
   unfold streettRunM at run
   have good := roots keys cs bits expand closed _ _ _ _ _ _ run (initial _ _ _) allowed
   exact ⟨Nat.le_of_add_right_le good.room,good.mass_le,good.ready⟩
+
+include closed in
+theorem dead_subset (qs : List σ) (m : μ) (r : PassResult σ μ)
+    (allowed : qs ⊆ keys) (run : streettRunM cs bits expand qs m = some r) :
+    ∀ q ∈ r.2.1.dead, q ∈ keys := by
+  unfold streettRunM at run
+  exact (roots keys cs bits expand closed _ _ _ _ _ _ run (initial _ _ _) allowed).covered.2
 
 include closed in
 theorem first (qs : List σ) (m : μ) (r : PassResult σ μ)
