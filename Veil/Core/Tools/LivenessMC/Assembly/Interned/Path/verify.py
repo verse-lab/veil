@@ -20,7 +20,7 @@ ROUTINES = [("Pick", "lasso_pick"), ("Enqueue", "lasso_enqueue"), ("Restore", "l
             ("Validate", "lasso_validate"), ("Driver", "lasso_report"), ("Builder", "lasso_reconstruct")]
 COMMON = ["WitnessPick", "WitnessQueue", "WitnessAppend", "WitnessRestore", "WitnessCursor",
           "WitnessWindow", "WitnessSearch", "WitnessReuse", "WitnessStitch", "WitnessControl", "WitnessCapacity", "WitnessSteps", "WitnessProbe", "WitnessEmit",
-          "WitnessResult", "WitnessFair", "WitnessValidate", "WitnessShape", "WitnessSummary", "WitnessWalker", "WitnessReport", "WitnessVerdict", "WitnessDriver", "WitnessRun", "WitnessPlan", "WitnessBuilder"]
+          "WitnessResult", "WitnessFair", "WitnessValidate", "WitnessShape", "WitnessSummary", "WitnessWalker", "WitnessReport", "WitnessVerdict", "WitnessDriver", "WitnessRun", "WitnessPlan", "WitnessBuilder", "WitnessMatch"]
 PROOFS = [*ROUTINES[:-2], ("Wrapper", "lasso_report_abi"), ("DriverShape", "lasso_report_shape"), ("Search", "lasso_bfsFindPath"), ("Compose", "lasso_bfs_with_handlers"),
           ("Route", "lasso_stitchCycleAt"), ("Report", "lasso_validationWalk"),
           ("DriverSend", "lasso_report_accept"), ("DriverStart", "lasso_report_start"), ("DriverRoute", "lasso_report_route"),
@@ -35,15 +35,25 @@ PROOFS = [*ROUTINES[:-2], ("Wrapper", "lasso_report_abi"), ("DriverShape", "lass
           ("BuilderTest", "lasso_reconstruct_test"),
           ("BuilderSeed", "lasso_reconstruct_seed"),
           ("BuilderRun", "lasso_reconstruct_run"),
-          ("BuilderRow", "lasso_reconstruct_row")]
+          ("BuilderRow", "lasso_reconstruct_row"),
+          ("BuilderExpand", "lasso_reconstruct_expand"),
+          ("BuilderMatch", "lasso_reconstruct_match"),
+          ("BuilderSearch", "lasso_reconstruct_search"),
+          ("BuilderLaunch", "lasso_reconstruct_launch"),
+          ("BuilderContract", "lasso_reconstruct_contract")]
 
 
-def build(arch, out, cross):
-    asm, exe = out / "path.s", out / "test"
+def program(arch):
     body = "".join(image._actions((HERE.parent / "Select" if stem == "Select" else HERE)
                                   / arch / (stem + ".s"), arch) for stem, _ in ROUTINES[:-2])
     body += dfs.pass_asm.emit(arch, "Path/Driver.txt", "report")
     body += dfs.pass_asm.emit(arch, "Path/Builder.txt", "reconstruct")
+    return body
+
+
+def build(arch, out, cross):
+    asm, exe = out / "path.s", out / "test"
+    body = program(arch)
     decls = "".join(f".globl {f}\n.type {f},%function\n" for _, f in ROUTINES)
     sizes = "".join(f".size {f},.-{f}\n" for _, f in ROUTINES)
     asm.write_text(".text\n.balign 4\n" + decls + body + sizes +
@@ -111,6 +121,10 @@ def verify(arch, root, paths, cross, qemu, trials):
     paths = os.pathsep.join([str(root), str(out), paths])
     library.compile_module(HERE.parent / "Encoding" / f"PassEncoding{arch}.lean", out, paths, quiet=True)
     library.compile_module(out / "PathImage.lean", out, paths, quiet=True)
+    verify_proofs(arch, out, paths)
+
+
+def verify_proofs(arch, out, paths):
     for stem, _ in PROOFS:
         library.compile_module(out / f"Path{stem}.lean", out, paths, quiet=True)
         if stem in ("Wrapper", "BuilderWrapper"):

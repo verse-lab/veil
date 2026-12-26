@@ -1,0 +1,67 @@
+module
+
+public import PathBuilderLaunch
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path.Build
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Stitch
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+open GenericLasso.Interned.Stack (endAt)
+
+variable {σ : Type u} [BEq σ] [Hashable σ]
+  (d : Network σ) (req : Request σ) (stamp : W) (x : Control)
+
+def Completed (loop : List σ) : Goal :=
+  fun a s => ∃ mode x w extra, Position d.base loop.length x ∧
+    a.Returned d.p 4 mode (layoutAt d x w (wordsAt d.base (loop.map d.ptr ++ extra))) s
+
+def Delivered (loop : List σ) (admit : Activation → Prop) (s : MachineState) :=
+  ∃ a, admit a ∧ Completed d loop a s
+
+def Reentry (admit : Activation → Prop) (out mode : W) (v : σ) (body : Region) (s : MachineState) :=
+  s = entry s.data ∧ ∃ addr extra ra,
+    let a := supplied d.g d.ptr out mode v addr extra s.data ra
+    rowAddresses d.g v addr ∧ admit a ∧
+    a.Called d.p (wordAt (d.p+24) (d.ptr v) ⋆ body)
+
+def Handler (admit : Activation → Prop) (image : Executable) : Prop :=
+  ∀ {a : Activation} {s mode out body} (v : σ), v ∈ d.g.scc →
+    (out = 1 ∨ out = 2) → admit a →
+    a.Returned d.p out mode (wordAt (d.p+24) (d.ptr v) ⋆ body) s →
+    Cell (d.p+24) (d.ptr v) s.data.dmem →
+    Eventually (step1 image) (Reentry d admit out mode v body) s
+
+theorem linked_reconstruct_contract {a : Activation} {s : MachineState} {loop : List σ}
+    (run : Run d.g d.ptr d.p (Completed d loop) a s)
+    (image : Executable)
+    (embed_path : ∀ post z, Eventually (step1 code.toExecutable) post z →
+        Eventually (step1 image) post z)
+    (admit : Activation → Prop) (handler : Handler d admit image) (caller : admit a) :
+    Eventually (step1 image) (Delivered d loop admit) s := by
+  induction run with
+  | done ok => exact .done _ ⟨_,caller,ok⟩
+  | step mid one _ ih =>
+    refine eventually_trans _ _ _ _ (embed_path mid _ (.step _ mid one (fun z hz => .done z hz))) ?_
+    exact fun z hz => ih z hz caller
+  | @ask a s mode out body v known which ret _ ih =>
+    have cell : Cell (d.p+24) (d.ptr v) s.data.dmem := by
+      obtain ⟨_,⟨_,@DF@ _,mem⟩,_⟩ := ret
+      simp only [sep_assoc] at mem
+      repeat rw [sep_comm_l _ (wordAt (d.p+24) _)] at mem
+      exact ⟨_,mem⟩
+    refine eventually_trans _ _ _ _ (handler v known which caller ret cell) ?_
+    rintro z ⟨hz,addr,extra,ra,nz,ok,call⟩
+    rw [hz]
+    exact ih addr extra z.data ra nz call ok
+
+end GenericLasso.Interned.@ARCH@.Path.Build
