@@ -1,4 +1,4 @@
-#include "Prune.h"
+#include "Drive.h"
 #include <assert.h>
 #include <inttypes.h>
 #include <stdio.h>
@@ -24,25 +24,30 @@ static void trial(Word seed) {
     Edge edges[MAX_EDGES];
     Word marks[MAX_EDGES], spec[] = {1,1, 2,2, 4,4, 8,8, 3,12};
     Word order[MAX_WORK*2], *saved[MAX_WORK];
-    Word first = 0, generation = 0, slots = 0, used = 0;
-    Pending nodes[MAX_WORK], *head = NULL, **tail = &head;
-    Pass p = {
+    Item input[5];
+    Pending nodes[MAX_WORK];
+    Search job = {
+      .pass = {
         .root = roots, .rootsEnd = roots + (seed % 12 == 0 ? 0 : 5),
         .base = frames, .top = frames, .framesEnd = frames+n+1,
         .next = live, .liveEnd = live+n+1, .edges = edges, .marks = marks, .capacity = 5*(n+1),
         .cycle = 1ULL << k, .full = (2ULL << k)-1,
         .spec = spec, .options = 4, .groups = 2, .allOptions = 15
+      },
+      .fresh = nodes, .freshEnd = nodes+MAX_WORK,
+      .saved = saved, .savedEnd = saved+MAX_WORK, .buckets = buckets,
+      .maxSlice = n, .input = input
     };
     for (;;) {
-        Word ev = lasso_pass(&p);
+        Word ev = lasso_drive(&job);
+        Pass p = job.pass;
         assert(ev == p.phase && p.explored <= MAX_WORK);
         Frame *f = p.top;
         if (ev == EXPAND) {
             Word q = id(v,f->slot->status);
-            assert(q < n && v[q].generation == generation);
+            assert(q < n && v[q].generation == job.generation);
             order[2*p.explored-2] = p.committed;
             order[2*p.explored-1] = q;
-            Item input[5];
             Word x = draw(seed*131+q), count = (x/8)%6, j = 0;
             for (Word i = 0; i < count; ++i) {
                 x = draw(x);
@@ -51,37 +56,13 @@ static void trial(Word seed) {
                     input[j++] = (Item){&v[x/256%n].status,bits,x/16%p.cycle};
             }
             assert(j <= p.capacity);
-            f->size = lasso_filter(input,j,p.edges,p.marks,generation);
-        } else if (ev == PENDING) {
-            Word len = p.next - f->slot;
-            assert(slots < MAX_WORK && used + len <= MAX_WORK);
-            Pending *fresh = nodes + slots++;
-            Word width = 1;
-            while (width < len * 4 / 3) width *= 2;
-            assert(width <= MAX_N * 3);
-            lasso_capture(f->slot,len,buckets,width-1,saved+used,fresh);
-            assert(fresh->roots == saved+used && fresh->end == saved+used+len);
-            for (Word i = 0; i < width; ++i) assert(!buckets[i]);
-            for (Word i = 0; i < n; ++i) assert(!v[i].link && v[i].hash == i);
-            used += len;
-            tail = lasso_offer(tail,fresh,p.committed,p.selection);
+            job.rowCount = j;
         } else {
             assert(ev == EMPTY || ev == FOUND);
-            if (!generation) first = p.explored;
-            if (ev == EMPTY) {
-                Candidate next = lasso_next(&head);
-                if (next.component) {
-                    assert(p.liveSize == 0 && p.top == p.base && p.next == live && p.edges == edges);
-                    ++generation;
-                    lasso_restart(&p, next.component, next.regions, generation);
-                    assert(p.root == next.component->roots && p.rootsEnd == next.component->end);
-                    assert(p.committed == next.regions);
-                    tail = &head;
-                    continue;
-                }
-            }
+            for (Word i = 0; i < MAX_N*3; ++i) assert(!buckets[i]);
+            for (Word i = 0; i < n; ++i) assert(!v[i].link && v[i].hash == i);
             printf("%" PRIu64,seed);
-            put(first); put(p.explored);
+            put(job.first); put(p.explored);
             for (Word i = 0; i < 2*p.explored; ++i) put(order[i]);
             if (ev == FOUND) {
                 put(103); put(id(v,f->slot->status)); put(p.committed); put(p.selection);

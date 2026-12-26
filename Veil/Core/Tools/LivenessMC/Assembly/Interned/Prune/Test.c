@@ -1,4 +1,4 @@
-#include "Prune.h"
+#include "Drive.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -50,10 +50,51 @@ static void filter(void) {
     puts("2,816 candidate filter tests passed");
 }
 
+/* One vertex, two self-loops. The second loop invalidates the first
+   conjunct until a restricted pass keeps only the first loop. */
+static void limits(void) {
+    for (unsigned failure = 0; failure < 6; ++failure) {
+        Word q[4] = {0}, *root = q, *buckets[3] = {0}, *saved[1];
+        Live live[2];
+        Frame frames[2];
+        Edge edges[4];
+        Word marks[4], spec[] = {1,1, 2,2, 4,4, 8,8, 3,12};
+        Item input[2] = {{q,255,0},{q,204,0}};
+        Pending node;
+        if (failure == 5) q[1] = UINT64_MAX;
+        Search job = {
+            .pass = {
+                .root = &root, .rootsEnd = &root+1,
+                .base = frames, .top = frames, .framesEnd = frames+2,
+                .next = live, .liveEnd = live+2, .edges = edges, .marks = marks,
+                .capacity = 4, .cycle = 1, .full = 1, .spec = spec,
+                .options = 4, .groups = 2, .allOptions = 15
+            },
+            .generation = q[1], .fresh = &node, .freshEnd = &node+(failure != 1),
+            .saved = saved, .savedEnd = saved+(failure != 2), .buckets = buckets,
+            .maxSlice = failure != 3, .input = input, .rowCount = failure == 4 ? 5 : 2
+        };
+        assert(lasso_drive(&job) == EXPAND);
+        Word result = lasso_drive(&job);
+        if (failure) {
+            assert(result == FULL && job.pass.phase == FULL);
+            if (failure != 5) assert(job.fresh == &node && job.saved == saved);
+        } else {
+            assert(result == EXPAND && job.first == 1 && job.pass.explored == 2);
+            assert(job.generation == 1 && job.pass.committed == 1 && saved[0] == q);
+            job.rowCount = 1;
+            assert(lasso_drive(&job) == FOUND && job.pass.selection == 5);
+        }
+        assert(!buckets[0] && !buckets[1] && !buckets[2] && !q[3]);
+    }
+    puts("6 search restart and storage boundary tests passed");
+}
+
 int recheck(int, char **);
 
 int main(int argc, char **argv) {
     if (argc > 1) return recheck(argc, argv);
+    limits();
     filter();
     for (Word i = 0; i < 256; ++i)
         for (Word j = 0; j < 256; ++j) check(i, j);

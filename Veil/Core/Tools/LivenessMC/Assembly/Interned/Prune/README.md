@@ -1,5 +1,20 @@
 # The Lasso fairness queue
 
+[Drive.txt](Drive.txt) describes the outer assembly loop. The shared
+[emitter](../pass_asm.py) produces the x86-64 or ARM64 instructions. Use
+[lasso_drive](Drive.h) to search until an expansion is needed, an accepting
+component is found, the queue is exhausted or storage runs out. Each
+expansion needs an array of target pointers, region bits and marks from
+the model. The driver filters the array, sets the size in the top frame,
+and resumes the DFS. PENDING and a completed pass with more work are
+internal events. A fresh call returns FULL if the next saved component,
+batch or input row would exceed the supplied workspace.
+
+The [layout proof](Embedded.lean.in) places the DFS and queue images inside
+the linked search executable. The individual routine proofs lift through
+that layout. The controller's branch and call sequence still needs a
+behavioral proof against `pruneLoopM`.
+
 The [assembly](X64/Prune.s) and [ARM64 version](Arm64/Prune.s) implement
 candidate scheduling for the interned Streett search. Start each pass with
 `tail = &head`. When the pass reports PENDING, save the component, then call
@@ -28,7 +43,8 @@ On an x86-64 Linux host with QEMU and a Linux AArch64 sysroot, run
 python3 -B Veil/Core/Tools/LivenessMC/Assembly/Interned/Prune/check.py --arm-sysroot "$SYSROOT"
 ```
 
-Omit the sysroot to check just the host. The test binary exercises nested
+Add `--with-pass` to check the DFS and restricted-pass proofs at their
+actual addresses in the same ELF. Omit the sysroot to check just the host. The test binary exercises nested
 insertions, empty and exhausted batches, high bits and already committed
 options. Both scheduling functions are quoted together from the same ELF.
 
@@ -71,8 +87,7 @@ DFS in one executable. [Recheck.lean](Recheck.lean) exercises the installed
 `streettRunM` and `pruneLoopM` on the same deterministic graph family.
 Pass `--trials 4096` to compare each expansion's vertex and committed mask,
 the total number of expansions and the returned component, anchor, successor
-rows and options on 4,096 searches. The driver also binds the DFS image
-at the address used by the combined test. Run the parent proof driver
-for the individual DFS lemmas. The C harness generates one synthetic row
-at a time, supplies the hashes and buffer sizes, and orchestrates the calls.
+rows and options on 4,096 searches. The entire code region from `lasso_pass` through the end of
+`lasso_drive` appears in the generated `DriveImage.lean`. The C harness generates one synthetic row
+at a time and supplies the hashes and buffer sizes.
 These tests stop at the accepting component, before cycle reconstruction.

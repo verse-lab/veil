@@ -1,0 +1,70 @@
+module
+
+public import PassImage
+public import PruneImage
+public import DriveImage
+import Kraken.@CPU@.Parser
+import Kraken.@CPU@.OmniSemantics
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Driver
+open Kraken.@CPU@ Kraken.@CPU@.Parser
+
+set_option maxHeartbeats 8000000
+set_option maxRecDepth 16384
+
+def controller : Program := ⸨prog|
+@DRIVER@⸩
+
+abbrev body := PassImage.code ++ PruneImage.code
+
+@[instance_reducible] def whole : Kraken.WellFormedLayout (body ++ controller) :=
+  DriveImage.layout
+
+@[instance_reducible] def bodyLayout : Kraken.WellFormedLayout body := whole.take body
+
+theorem pass_layout :
+    @Kraken.WellFormedLayout.take _ _ PassImage.code PruneImage.code bodyLayout =
+      PassImage.layout := by rfl
+
+theorem queue_layout :
+    @Kraken.WellFormedLayout.drop _ _ PassImage.code PruneImage.code bodyLayout =
+      PruneImage.layout := by rfl
+
+attribute [local instance] DriveImage.layout PassImage.layout PruneImage.layout
+
+/-- All three code regions, including the controller's calls to the other
+two, are quoted from this particular executable. -/
+theorem linked_image :
+    DriveImage.code = body ++ controller ∧
+    encoding DriveImage.code = some DriveImage.bytes ∧
+    DriveImage.bytes = PassImage.bytes ++ PruneImage.bytes ++ DriveImage.bytes.drop
+      (PassImage.bytes.length + PruneImage.bytes.length) := by
+  exact ⟨rfl,DriveImage.encoded,rfl⟩
+
+private theorem embed (post : MachineState → Prop) (s : MachineState)
+    (h : letI := bodyLayout; Eventually (step1 body.toExecutable) post s) :
+    Eventually (step1 DriveImage.code.toExecutable) post s := by
+  letI := whole
+  exact Eventually.append_left body controller (by decide +kernel) post s h
+
+theorem embed_pass (post : MachineState → Prop) (s : MachineState)
+    (h : Eventually (step1 PassImage.code.toExecutable) post s) :
+    Eventually (step1 DriveImage.code.toExecutable) post s := by
+  letI := bodyLayout
+  apply embed
+  apply Eventually.append_left PassImage.code PruneImage.code (by decide +kernel)
+  rw [pass_layout]
+  exact h
+
+theorem embed_queue (post : MachineState → Prop) (s : MachineState)
+    (h : Eventually (step1 PruneImage.code.toExecutable) post s) :
+    Eventually (step1 DriveImage.code.toExecutable) post s := by
+  letI := bodyLayout
+  apply embed
+  apply Eventually.append_right PassImage.code PruneImage.code (by decide +kernel)
+  rw [queue_layout]
+  exact h
+
+end GenericLasso.Interned.@ARCH@.Driver

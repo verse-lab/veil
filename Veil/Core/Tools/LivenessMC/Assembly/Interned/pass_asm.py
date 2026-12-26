@@ -5,10 +5,12 @@ HERE = Path(__file__).resolve().parent
 PASS = """phase root rootsEnd base top framesEnd next liveEnd liveSize edges marks
           capacity cycle full spec options groups committed allOptions explored selection"""
 FRAME = "low mask cursor size row labels slot incoming pos free"
-OFFSETS = {field: 8 * i for fields in (PASS, FRAME) for i, field in enumerate(fields.split())}
+JOB = PASS + """ head tail generation fresh freshEnd saved savedEnd buckets
+                maxSlice input rowCount first"""
+OFFSETS = {field: 8 * i for fields in (JOB, FRAME) for i, field in enumerate(fields.split())}
 
 
-def emit(arch):
+def emit(arch, program="Pass.txt", prefix="pass"):
     x86 = arch == "X64"
     regs = ("%rdi %rsi %rdx %rcx %r8 %r9 %rax %rdx %r10 %rbx %r12" if x86
             else "x0 x1 x2 x3 x4 x5 x0 x1 x10 x19 x20")
@@ -23,12 +25,12 @@ def emit(arch):
             return ("$" if x86 else "#") + a
         return names[a]
 
-    for raw in (HERE / "Pass.txt").read_text().splitlines():
+    for raw in (HERE / program).read_text().splitlines():
         line = raw.partition("#")[0].strip()
         if not line:
             continue
         if line.endswith(":"):
-            out.append(line if line == "lasso_pass:" else "pass_" + line)
+            out.append(line if line == f"lasso_{prefix}:" else prefix + "_" + line)
             continue
         cmd, *args = line.split()
         if cmd == "enter":
@@ -56,10 +58,10 @@ def emit(arch):
         elif cmd == "call":
             op(("callq " if x86 else "bl ") + "lasso_" + args[0])
         elif cmd == "jmp":
-            op(("jmp " if x86 else "b ") + "pass_" + args[0])
+            op(("jmp " if x86 else "b ") + prefix + "_" + args[0])
         elif cmd in ("eq", "ne", "lt"):
             a, b = map(val, args[:2])
-            label = "pass_" + args[2]
+            label = prefix + "_" + args[2]
             if x86:
                 op(f"cmpq {b}, {a}")
                 op(dict(eq="jz ", ne="jnz ", lt="js ")[cmd] + label)

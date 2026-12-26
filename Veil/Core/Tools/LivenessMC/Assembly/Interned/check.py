@@ -254,9 +254,15 @@ def main():
             if a != e:
                 raise ValueError(f"{arch} mismatch on trial {i}\nLean {e}\nAssembly {a}")
         print(f"{arch} matched streettRunM for {len(actual)} passes", flush=True)
+    verify_pass(root, targets, paths)
+
+
+def verify_pass(root, targets, paths, *, quoted=False):
+    """Check all the pass proofs for the executable quoted in each target directory."""
     with ThreadPoolExecutor(max_workers=2) as pool:
         shared = os.pathsep.join([str(root), paths[native]])
-        list(pool.map(lambda arch: program(arch, root, paths[arch]), targets))
+        if not quoted:
+            list(pool.map(lambda arch: program(arch, root, paths[arch]), targets))
         common("Stack", root, shared)
         list(pool.map(lambda f: common(f, root, shared), [f for f in PROOFS if f != "Stack"]))
         for name in ("Pass", "Close", "Counts", "Recorded", "Scan/Retained", "Boundary/StartMemory",
@@ -269,6 +275,8 @@ def main():
                      "Loop/PassRoots", "Loop/PassReclaim", "Loop/PassClosing",
                      "Loop/PassRelease", "Loop/PassSelection", "Loop/PassFrame",
                      "Loop/PassReuse", "Loop/PassCandidate", "Prune/Drain", "Prune/CandidatePass"):
+            if quoted and (root / (Path(name).name + ".olean")).exists():
+                continue
             # A common module shadowing an imported library can create a cycle
             # during .olean loading, before Lean has a chance to diagnose it.
             for path in shared.split(os.pathsep):

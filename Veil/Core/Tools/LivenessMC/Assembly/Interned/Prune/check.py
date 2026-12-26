@@ -37,28 +37,49 @@ def build(arch, out, cross):
     base = out / "dfs"
     base.mkdir(exist_ok=True)
     dfs.build(arch, base, cross)
-    subprocess.run(["clang", *flags, base / "kernels.s", asm, HERE / "Test.c", HERE / "Recheck.c",
-                    "-o", exe], check=True)
     full = (base / "pass.s").read_text()
-    image.bind(arch, exe, out, "lasso_pass", full, base / "kernels.s")
-    quote = (out / "LaceImage.lean").read_text().replace("import Encoding", "import PassEncoding")
-    quote = quote.replace("GenericLace.Native.", "GenericLasso.Interned.")
-    (out / "PassImage.lean").write_text(quote.replace("LaceImage", "PassImage"))
+    drive = dfs.pass_asm.emit(arch, "Prune/Drive.txt", "drive")
+    search = out / "search.s"
+    # Preserve the individual ELF symbols while giving Kraken an additional
+    # symbol for the contiguous pass, queue routines and outer control loop.
+    kernels = (base / "kernels.s").read_text().partition(".section .note")[0]
+    kernels = kernels.replace("lasso_pass:\n", "lasso_search_image:\nlasso_pass:\n", 1)
+    search.write_text(".globl lasso_search_image\n.type lasso_search_image,%function\n" +
+                      kernels + declarations + body + lengths +
+                      ".globl lasso_drive\n.type lasso_drive,%function\n" + drive +
+                      ".size lasso_drive,.-lasso_drive\n.size lasso_search_image,.-lasso_search_image\n" +
+                      '.section .note.GNU-stack,"",%progbits\n')
+    subprocess.run(["clang", *flags, search, HERE / "Test.c", HERE / "Recheck.c",
+                    "-o", exe], check=True)
+
+    def bind(name, source, namespace, offset=None):
+        image.bind(arch, exe, out, name, source, search)
+        quote = (out / "LaceImage.lean").read_text().replace("import Encoding", "import PassEncoding")
+        quote = quote.replace("GenericLace.Native.", "GenericLasso.Interned.")
+        # Layout.take retains the entire width function, even past the
+        # prefix. Sharing it lets Kraken lift the proofs to the full image.
+        if offset is not None and arch == "X64":
+            quote = quote.replace("public import PassEncoding", "public import DriveImage\npublic import PassEncoding")
+            index = "i" if offset == 0 else f"(i + {offset})"
+            quote = re.sub(r"def widths .*\ndef width .*", f"def width (i : Nat) := DriveImage.width {index}", quote)
+        (out / f"{namespace}.lean").write_text(quote.replace("LaceImage", namespace))
+
     (out / "pass.s").write_text(full)
-    image.bind(arch, exe, out, "lasso_offer", body, asm)
-    quote = (out / "LaceImage.lean").read_text().replace("import Encoding", "import PassEncoding")
-    quote = quote.replace("GenericLace.Native.", "GenericLasso.Interned.")
-    (out / "PruneImage.lean").write_text(quote.replace("LaceImage", "PruneImage"))
+    (out / "drive.s").write_text(drive)
+    bind("lasso_search_image", full + body + drive, "DriveImage")
+    bind("lasso_pass", full, "PassImage", 0)
+    bind("lasso_offer", body, "PruneImage", len(full.splitlines()))
     return exe
 
 
 def render(arch, out):
     lines = (program(arch)).splitlines()
-    for module in ("Proof", "Linked", "Keep", "Restart", "Capture"):
+    for module in ("Proof", "Linked", "Keep", "Restart", "Capture", "Embedded"):
         src = HERE / arch / f"{module}.lean.in"
         if not src.is_file():
             src = HERE / f"{module}.lean.in"
         text = re.sub(r"@\{(.*?)\|(.*?)\}@", lambda m: m[1] if arch == "X64" else m[2], src.read_text())
+        text = text.replace("@DRIVER@", (out / "drive.s").read_text())
         (out / f"Prune{module}.lean").write_text(dfs.render(arch, text, lines))
 
 
@@ -75,14 +96,17 @@ def verify(arch, root, paths, cross, qemu, expected):
     print(f"{arch} matched the Lean pass and pruneLoopM on {len(actual)} searches", flush=True)
     render(arch, out)
     paths = os.pathsep.join([str(root), str(out), paths])
-    dfs.program(arch, root, paths)
-    for name in ("PruneImage", "PruneProof", "PruneKeep", "PruneRestart", "PruneCapture", "PruneLinked"):
+    library.compile_module(HERE.parent / "Encoding" / f"PassEncoding{arch}.lean", out, paths, quiet=True)
+    for name in ("DriveImage", "PassImage", "PruneImage", "PruneEmbedded", "PruneProof",
+                 "PruneKeep", "PruneRestart", "PruneCapture", "PruneLinked"):
         library.compile_module(out / f"{name}.lean", out, paths, quiet=name not in ("PruneLinked",))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--trials", type=int, default=1024)
+    parser.add_argument("--with-pass", action="store_true",
+                        help="also check all DFS and restricted-pass proofs at their linked addresses")
     parser.add_argument("--arm-sysroot", type=Path)
     parser.add_argument("--qemu", default="qemu-aarch64")
     args = parser.parse_args()
@@ -111,6 +135,8 @@ def main():
         jobs = [pool.submit(verify, a, root, paths[a], cross, args.qemu, expected) for a, cross in targets.items()]
         for job in jobs:
             job.result()
+    if args.with_pass:
+        dfs.verify_pass(root, targets, paths, quoted=True)
 
 
 if __name__ == "__main__":
