@@ -25,26 +25,31 @@ attribute [local instance] PathImage.layout
 abbrev Embedded (part image : Executable) : Prop :=
   ∀ post z, Eventually (step1 part) post z → Eventually (step1 image) post z
 
+/-- Each call fixes its own arena and caller invariant. Repeated
+disjuncts may therefore use different return PCs and saved cursors. -/
 structure Engine (σ : Type u) [BEq σ] [Hashable σ] where
-  called : GenericLasso.Interned.Outer.Cross.Task σ → MachineState → Prop
-  returned : GenericLasso.Interned.Outer.Cross.Task σ → Task.Answer σ → MachineState → Prop
+  port : Type u
+  called : port → GenericLasso.Interned.Outer.Cross.Task σ → MachineState → Prop
+  returned : port → GenericLasso.Interned.Outer.Cross.Task σ → Task.Answer σ → MachineState → Prop
 
 variable {σ : Type u} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ] [Inhabited σ]
     (e : Engine σ) (image : Executable) (t : GenericLasso.Interned.Outer.Cross.Task σ)
 
 def Engine.Sound : Prop :=
-  ∀ {g : GenericLasso.Interned.Outer.Cross.Task σ} {z}, g.Valid → e.called g z → Eventually (step1 image) (e.returned g g.search) z
+  ∀ (p : e.port) {g : GenericLasso.Interned.Outer.Cross.Task σ} {z},
+    g.Valid → e.called p g z → Eventually (step1 image) (e.returned p g g.search) z
 
 def Invoke (k : Task.Answer σ → MachineState → Prop) (s : MachineState) : Prop :=
-  e.called t s ∧ ∀ r z, e.returned t r z → Eventually (step1 image) (k r) z
+  ∃ p, e.called p t s ∧ ∀ r z, e.returned p t r z → Eventually (step1 image) (k r) z
 
 variable {e image t} {s : MachineState}
 
 omit [LawfulBEq σ] [LawfulHashable σ] [Inhabited σ] in
 theorem Invoke.run {k : Task.Answer σ → MachineState → Prop}
     (search : e.Sound image) (valid : t.Valid) (start : Invoke e image t k s) :
-    Eventually (step1 image) (k t.search) s :=
-  eventually_trans _ _ _ _ (search valid start.1) (start.2 _)
+    Eventually (step1 image) (k t.search) s := by
+  obtain ⟨p,call,resume⟩ := start
+  exact eventually_trans _ _ _ _ (search p valid call) (resume _)
 
 variable (image t)
 

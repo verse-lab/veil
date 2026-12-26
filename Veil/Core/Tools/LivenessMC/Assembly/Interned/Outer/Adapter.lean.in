@@ -1,0 +1,91 @@
+module
+
+public import OuterLink
+public import CrossResult
+import all Kraken.Separation
+import Kraken.@CPU@.Sep
+import Lean
+
+/-! The crossing engine is a direct call to the linked Dijkstra
+search. Its retained frame is exactly the caller storage used during
+cycle construction, so no additional stem buffer is required. -/
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Complete
+open GenericLace.Native Lasso GenericLasso.Interned.Cross
+open GenericLasso.Interned.@ARCH@.Outer.Cross (Engine)
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] DijkstraImage.layout
+
+variable {σ : Type u}
+
+def query (t : GenericLasso.Interned.Outer.Cross.Task σ) : Graph σ :=
+  ⟨t.succs,t.marks,t.expand,t.count⟩
+
+variable [BEq σ] [Hashable σ] [Inhabited σ]
+
+def engine (image : Executable) : Engine σ where
+  port := Cross.Port σ
+  called := fun p t => Cross.called p image (query t) t.starts
+  returned := fun p _ => Cross.returned p
+
+omit [Inhabited σ] in
+theorem search_eq (t : GenericLasso.Interned.Outer.Cross.Task σ) :
+    (query t).result t.starts = t.search := rfl
+
+variable {α : Type} [BEq α] [Hashable α] [Inhabited α] [LawfulBEq α]
+open GenericLasso.Interned.@ARCH@.Path.Build
+
+/-- A hit on a product task supplies both lists to the final branch.
+The frame requirement is on the physical allocation alone. The pointer
+decoder need only invert the vertex representation on the search arena. -/
+theorem report {out : Outer.Cross.Output α}
+    {c : Search (Outer.Cross.Vertex α)} {a : DijkstraAux (Outer.Cross.Vertex α)}
+    {f : Step (Outer.Cross.Vertex α)} {fs : List (Step (Outer.Cross.Vertex α))}
+    {n : Nat} {m : Mem 64} {t : GenericLasso.Interned.Outer.Cross.Task (Outer.Cross.Vertex α)}
+    {store : GenericLasso.Interned.Outer.Cross.Task.Storage t a}
+    {inside : f.state ∈ (t.graph a f.state).scc}
+    {permit : Activation → Prop} {s : MachineState} {loop : List (Outer.Cross.Vertex α)}
+    (inv : Invariant c a (f::fs)) (seen : Readback c a f fs m)
+    (pass : out.pass = c.pass) (builder : out.builder = store.p) (ptr : store.ptr = c.ptr)
+    (inverse : ∀ v ∈ c.d.keys, out.read (c.ptr v) = some v.1)
+    (reserved : ∀ x, permit x → ∃ ext, x.extra = ext ⋆ Cross.retained c n a f fs)
+    (short : loop.length < 2 ^ 60) (domain : ∀ v ∈ loop, v ∈ (t.graph a f.state).scc)
+    (done : Delivered (store.network inside) loop permit s) :
+    ∃ (R T : Mem 64 → Prop) (x : Activation), permit x ∧ s.pc = x.ra ∧ RetU64 s.data 4 ∧
+      (T ⋆ R) s.data.dmem ∧
+      ∀ F m, (F ⋆ R) m → Outer.Cross.Fields out m
+        ((f::fs).map (·.state)).reverse (f.state :: loop) := by
+  refine Outer.Cross.report out (d := store.network inside) (tail := fs.map (·.state))
+    builder ?_ ?_ ?_ short domain done
+  · intro x allowed F mem h
+    obtain ⟨ext,eq⟩ := reserved x allowed
+    rw [eq,←sep_assoc] at h
+    obtain ⟨top,read⟩ := Cross.retained.read inv h
+    rw [pass]
+    refine ⟨_,_,read.base,top,by simpa using read.frames,?_⟩
+    change Boundary.Witness.walk mem store.ptr _ _
+    rw [ptr]
+    exact read.walk
+  · intro v hv
+    change out.read (store.ptr v) = _
+    rw [ptr]
+    exact inverse _ (seen.path (List.mem_cons_of_mem _ hv))
+  · intro v hv
+    change out.read (store.ptr v) = _
+    rw [ptr]
+    exact inverse _ (seen.known _ hv)
+
+open Lean in
+run_meta do
+  for decl in [``report,``search_eq] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Complete
