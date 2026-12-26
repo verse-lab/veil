@@ -77,14 +77,19 @@ def sections(arch, out):
     (out / "path.s").write_text(function(names, witness))
     (out / "branches.s").write_text(function(["lasso_branches"], branches))
     complete = search + witness + branches
-    if len(labels(complete)) != len(set(labels(complete))):
+    handoff = path.handoff(arch)
+    (out / "handoff.s").write_text(function(["lasso_begin_report"], handoff))
+    full = complete + handoff
+    if len(labels(full)) != len(set(labels(full))):
         raise ValueError("duplicate label in combined image")
     assembly = "".join((out / f"{part}.s").read_text() for part in ("search", "path", "branches"))
+    assembly = function(["lasso_combined"], "lasso_combined:\n" + assembly) + (out / "handoff.s").read_text()
     (out / "combined.s").write_text(".text\n.balign 4\n" +
-        function(["lasso_combined"], "lasso_combined:\n" + assembly) +
+        function(["lasso_full"], "lasso_full:\n" + assembly) +
         '.section .note.GNU-stack,"",%progbits\n')
     programs = {
         "CombinedImage": ("lasso_combined", complete, None),
+        "HandoffImage": ("lasso_full", full, None),
         "DriveImage": ("lasso_search_image", search, 0),
         "PassImage": ("lasso_pass", code, 0),
         "PruneImage": ("lasso_offer", queue, len(code.splitlines())),
@@ -98,7 +103,7 @@ def build(arch, out, cross):
     out.mkdir(parents=True, exist_ok=True)
     programs, original, renamed = sections(arch, out)
     exe = out / "test"
-    flags = ["-O2", "-Wall", "-Wextra", "-Werror", "-fuse-ld=lld", "-static"]
+    flags = ["-DVEIL_LASSO_HANDOFF", "-O2", "-Wall", "-Wextra", "-Werror", "-fuse-ld=lld", "-static"]
     if cross:
         flags.extend(["--target=aarch64-linux-gnu", f"--sysroot={cross}",
                       f"--gcc-toolchain={cross / 'usr'}"])
@@ -126,7 +131,20 @@ def build(arch, out, cross):
         text = text.replace("public import PassEncoding", "public import LinkedSize\npublic import PassEncoding")
         text = text.replace("no_overflow := by decide +kernel",
             "no_overflow := by rw [GenericLasso.Interned.LinkedSize.size]; decide +kernel")
-        if arch == "X64":
+        if name == "HandoffImage":
+            split = len(programs["CombinedImage"][1].splitlines())
+            text = text.replace("public import PassEncoding", "public import CombinedImage\npublic import PassEncoding")
+            quote = re.search(r"def code : Program := ⸨prog\|(.*?)⸩", text, flags=re.S)
+            trailing = "\n".join(quote[1].strip().splitlines()[split:])
+            definition = ("def wrapper : Program := ⸨prog|\n" + trailing + "\n⸩\n\n"
+                          "def code : Program := CombinedImage.code ++ wrapper")
+            text = text[:quote.start()] + definition + text[quote.end():]
+            if arch == "X64":
+                text = text.replace("def width (i : Nat) := max 1 (widths[i]?.getD 0)",
+                    f"def width (i : Nat) := if i < {split} then CombinedImage.width i else max 1 (widths[i]?.getD 0)")
+                text = text.replace("instrSize_pos _ := Nat.le_max_left _ _",
+                    "instrSize_pos i := by unfold width; split <;> exact Nat.le_max_left _ _")
+        elif arch == "X64":
             # Use one width schedule across all projections. Packed nibbles
             # avoid quadratic reduction of list indexing in the Lean kernel.
             if name == "CombinedImage":
@@ -156,7 +174,7 @@ end CombinedWidth
     for src in out.glob("Path*.lean"):
         if src.name != "PathImage.lean":
             src.write_text(rename(src.read_text(), renamed))
-    print(f"{arch} linked {len(programs['CombinedImage'][1].splitlines())} directives in {exe}", flush=True)
+    print(f"{arch} linked {len(programs['HandoffImage'][1].splitlines())} directives in {exe}", flush=True)
     return exe, programs
 
 
@@ -194,13 +212,12 @@ def exercise(arch, exe, cross, qemu, expected):
 def mutation_tests(arch, exe, out, programs):
     """Faults in any of the three ranges must invalidate the full quotation."""
     machine = image.TARGETS[arch][1]
-    full, body, _ = programs["CombinedImage"]
+    full, body, _ = programs["HandoffImage"]
     original = bytearray(exe.read_bytes())
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         tmp = Path(tmp)
         changed = tmp / "changed"
-        for part in ("DriveImage", "PruneImage", "PathImage", "BranchImage"):
-            symbol = programs[part][0]
+        for symbol in ("lasso_search_image", "lasso_offer", "lasso_pick", "lasso_branches", "lasso_begin_report"):
             offset, _, _ = image.function(exe, machine, symbol)
             original[offset] ^= 1
             changed.write_bytes(original)
@@ -212,7 +229,7 @@ def mutation_tests(arch, exe, out, programs):
                     raise
             else:
                 raise ValueError(f"{arch} failed to reject modified {symbol}")
-    print(f"{arch} rejected changed search, queue, path and branch bytes", flush=True)
+    print(f"{arch} rejected changed search, queue, path, branch and wrapper bytes", flush=True)
 
 
 def joined(root, arch, path):
@@ -223,10 +240,18 @@ def verify_image(arch, out, search, programs):
     library.compile_module(BASE / "Encoding" / f"PassEncoding{arch}.lean", out, search, quiet=True)
     if arch == "X64":
         library.compile_module(out / "CombinedWidth.lean", out, search, quiet=True)
-    for name in [n for n in programs if n != "CombinedImage"] + ["CombinedImage"]:
+    aggregates = ["CombinedImage", "HandoffImage"]
+    for name in [n for n in programs if n not in aggregates] + aggregates:
         library.compile_module(out / f"{name}.lean", out, search, quiet=True)
     src = out / "Combined.lean"
     src.write_text(dfs.render(arch, (HERE / "Combined.lean.in").read_text(), []))
+    library.compile_module(src, out, search)
+    split = len(programs["CombinedImage"][1].splitlines())
+    proof = (f"change i < {split} at hi\n  unfold HandoffImage.width\n  exact ite_eq_left hi"
+             if arch == "X64" else "rfl")
+    src = out / "Handoff.lean"
+    source = (HERE / "Handoff.lean.in").read_text().replace("@WIDTH@", proof)
+    src.write_text(dfs.render(arch, source, []))
     library.compile_module(src, out, search)
 
 
@@ -260,7 +285,8 @@ def components(root, targets, paths, native, programs):
     shared = os.pathsep.join([str(root), paths[native]])
     for module in ("StemDomain", "StemSnapshot", "StemArena"):
         library.compile_module(prune.HERE / "Pending" / f"{module}.lean", root, shared, quiet=True)
-    for module in ("OuterPool", "OuterSplit", "OuterBranches", "OuterFair", "OuterVeil", "Interner", "Branch"):
+    for module in ("OuterPool", "OuterSplit", "OuterBranches", "OuterFair", "OuterWitness", "OuterHit",
+                   "OuterResult", "OuterCross", "OuterDijkstra", "OuterVeil", "Interner", "Branch"):
         library.compile_module(outer.HERE / f"{module}.lean", root, shared, quiet=True)
 
     def verify_outer(arch):
@@ -268,6 +294,8 @@ def components(root, targets, paths, native, programs):
         search = joined(root, arch, paths[arch])
         body = programs[arch]["BranchImage"][1]
         outer.verify_proofs(arch, out, search, body)
+        path.render_handoff(arch, out, programs[arch]["HandoffImage"][1])
+        library.compile_module(out / "PathBuilderHandoff.lean", out, search, quiet=True)
         native_proofs.verify(arch, out, search)
 
     together(targets, verify_outer)

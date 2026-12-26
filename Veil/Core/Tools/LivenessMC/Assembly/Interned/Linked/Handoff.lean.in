@@ -1,0 +1,69 @@
+module
+
+public import Combined
+public import HandoffImage
+import Kraken.@CPU@.OmniSemantics
+import Lean
+
+/-! The final image appends a wrapper which calls earlier symbols in the
+witness range. We extend each controller's executions to this image, then
+prove the wrapper itself directly on the full program. -/
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Linked
+open Kraken.@CPU@
+
+set_option maxHeartbeats 32000000
+set_option maxRecDepth 32768
+
+attribute [local instance] CombinedImage.layout HandoffImage.layout
+
+private theorem sameExecutable {p : Program} (a b : Kraken.Layout p)
+    (start : a.start = b.start)
+    (width : ∀ i, i < p.length → a.instrSize i = b.instrSize i) :
+    a.apply p = b.apply p := by
+  unfold Kraken.Layout.apply
+  rw [start]
+  congr 1
+  apply List.ext_getElem?
+  intro i
+  by_cases hi : i < p.length
+  · rw [List.getElem?_mapIdx, List.getElem?_mapIdx, List.getElem?_eq_getElem hi]
+    simp only [Kraken.Layout.size, width i hi]
+  · simp [List.getElem?_mapIdx, List.getElem?_eq_none (Nat.le_of_not_lt hi)]
+
+@[instance_reducible] def finalLayout :
+    Kraken.WellFormedLayout (CombinedImage.code ++ HandoffImage.wrapper) :=
+  HandoffImage.layout
+
+theorem combined_executable :
+    (finalLayout.take CombinedImage.code).toLayout.apply CombinedImage.code =
+      CombinedImage.code.toExecutable := by
+  refine sameExecutable (finalLayout.take CombinedImage.code).toLayout CombinedImage.layout.toLayout rfl ?_
+  intro i hi
+  change HandoffImage.width i = CombinedImage.width i
+  @WIDTH@
+
+theorem linked_handoff_image :
+    HandoffImage.code = CombinedImage.code ++ HandoffImage.wrapper ∧
+    encoding HandoffImage.code = some HandoffImage.bytes ∧
+    HandoffImage.bytes.take CombinedImage.bytes.length = CombinedImage.bytes :=
+  ⟨rfl,HandoffImage.encoded,rfl⟩
+
+theorem embed_combined (post : MachineState → Prop) (s : MachineState)
+    (h : Eventually (step1 CombinedImage.code.toExecutable) post s) :
+    Eventually (step1 HandoffImage.code.toExecutable) post s := by
+  exact @Eventually.append_left CombinedImage.code HandoffImage.wrapper finalLayout
+    (by decide +kernel) post s
+    (Eq.mp (congrArg (fun e => Eventually (step1 e) post s) combined_executable.symm) h)
+
+open Lean in
+run_meta do
+  for decl in [``linked_handoff_image,``embed_combined] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext,``Classical.choice,``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Linked

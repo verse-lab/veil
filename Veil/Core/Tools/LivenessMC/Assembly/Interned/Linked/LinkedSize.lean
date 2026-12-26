@@ -30,7 +30,7 @@ private theorem map_span (width : Nat → Nat) (p : Program Instr Const) (start 
     rw [List.mapIdx_cons, List.sum_cons, span, ← ih (start + 1)]
     simp only [Nat.add_zero, Nat.add_assoc, Nat.add_comm 1]
 
-private theorem prefix_span (p q : Program Instr Const) [l : Layout q] (h : p <+: q) :
+theorem prefix_span (p q : Program Instr Const) [l : Layout q] (h : p <+: q) :
     (p.mapIdx fun i _ => l.size i).sum = span l.instrSize p 0 := by
   rw [← map_span]
   congr 1
