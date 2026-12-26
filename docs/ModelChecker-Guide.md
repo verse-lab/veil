@@ -65,7 +65,7 @@ Options follow the theory, e.g.
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `maxDepth` | `0` (no bound) | Stops after this many transitions from the initial states; the search is then incomplete |
+| `maxDepth` | `0` (no bound) | Stops after this many transitions from the initial states; the search is then incomplete. **Ignored for now:** the search always runs without a bound |
 | `sequential` | `false` | Runs a single-threaded search instead of the parallel one |
 | `parallelCfg` | one subtask per core | Tunes the parallel search (`numSubTasks`, `thresholdToParallel`) |
 | `fingerprintType` | `Nat` | Type of the stored state fingerprints; `UInt64` keeps the full hash but uses more memory |

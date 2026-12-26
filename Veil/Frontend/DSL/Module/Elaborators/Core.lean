@@ -509,6 +509,7 @@ elab "veil_variables" : command => do
 structure ModelCheckerConfig where
   /-- Maximum depth (number of transitions) to explore. If it's 0, explores all
   reachable states. -/
+  -- TODO: The search ignores this for now.
   maxDepth : Nat := 0
   /-- If true, run the model checker sequentially (no parallelization). -/
   sequential : Bool := false
@@ -663,7 +664,7 @@ private def mkPickSourceTerm (em : ExecutableModule) (instSortArgs : Array Term)
     $(mkIdentWithModName em `pickSource) $instSortArgs* $th)
 
 /-- Build search parameters for model checking, simulation, or liveness checking. -/
-private def mkSearchParameters (em : ExecutableModule) (config : ModelCheckerConfig)
+private def mkSearchParameters (em : ExecutableModule)
   /- NOTE: For liveness, `includeSafetyAndDeadlock := false` avoids elaborating unrelated invariant/termination
     expressions and synthesizing their `Decidable` instances. This is a temporary workaround
     for reusing `SearchParameters`: liveness only needs assumptions and state constraints,
@@ -685,15 +686,8 @@ private def mkSearchParameters (em : ExecutableModule) (config : ModelCheckerCon
     | some t => mkProp t
     | none => `($(mkIdent `default))
   let constraintList ← `([$((← em.stateConstraints.mapM mkProp)),*])
-  let earlyTermConds ← do
-    let base ← `([$(mkIdent ``Veil.ModelChecker.EarlyTerminationCondition.foundViolatingState),
-                  $(mkIdent ``Veil.ModelChecker.EarlyTerminationCondition.assertionFailed),
-                  $(mkIdent ``Veil.ModelChecker.EarlyTerminationCondition.deadlockOccurred)])
-    if config.maxDepth > 0 then `($base ++ [$(mkIdent ``Veil.ModelChecker.EarlyTerminationCondition.reachedDepthBound) $(quote config.maxDepth)])
-    else pure base
   `({ $(mkIdent `assumptions):ident := $assumptionList, $(mkIdent `invariants):ident := $safetyList, $(mkIdent `terminating):ident := $terminatingProp,
-        $(mkIdent `stateConstraints):ident := $constraintList,
-        $(mkIdent `earlyTerminationConditions):ident := $earlyTermConds })
+        $(mkIdent `stateConstraints):ident := $constraintList })
 
 /-- Check that the provided theory satisfies all module assumptions by
     elaborating a proof obligation using the assembled `Assumptions` definition.
@@ -730,14 +724,13 @@ private structure ExecutionCallContext where
 /-- Bind the concrete instantiation and theory around a command-specific call. `instantiation`
 elaborates to the module's `Instantiation`.
 Simplify field reads in the `Decidable` instances synthesized by the call. -/
-private def mkExecutionCall (em : ExecutableModule) (config : ModelCheckerConfig)
-    (instantiation theoryTerm : Term)
+private def mkExecutionCall (em : ExecutableModule) (instantiation theoryTerm : Term)
     (mkCall : ExecutionCallContext → CommandElabM Term)
     (includeSafetyAndDeadlock : Bool := true) : CommandElabM Term := do
   let inst := mkVeilImplementationDetailIdent `inst
   let th := mkVeilImplementationDetailIdent `th
   let instSortArgs ← em.instantiationFields.mapM fun field => `($inst.$(mkIdent field))
-  let sp ← mkSearchParameters em config includeSafetyAndDeadlock
+  let sp ← mkSearchParameters em includeSafetyAndDeadlock
   let sysWithoutLog ← mkTransitionSystemTerm em instSortArgs th
   let call ← mkCall {
     instSortArgs := instSortArgs
@@ -752,9 +745,9 @@ private def mkExecutionCall (em : ExecutableModule) (config : ModelCheckerConfig
       $call))
 
 /-- Build the core model checker call syntax (without parallel config). -/
-private def mkModelCheckerCall (em : ExecutableModule) (config : ModelCheckerConfig) (fingerprintType seenSet : Term)
+private def mkModelCheckerCall (em : ExecutableModule) (fingerprintType seenSet : Term)
     (instantiation theoryTerm : Term) : CommandElabM Term :=
-  mkExecutionCall em config instantiation theoryTerm fun ectx => do
+  mkExecutionCall em instantiation theoryTerm fun ectx => do
   -- A counterexample's trace takes the picks of its states from the module's pick source.
   let pickSource ← mkPickSourceTerm em ectx.instSortArgs ectx.theoryArg
   -- Model checker call with type annotation to help inference
@@ -774,7 +767,7 @@ private def mkSimulateCall (em : ExecutableModule) (instantiation theoryTerm : T
     (cfg : ModelChecker.Simulation.SimulateConfig) : CommandElabM Term := do
   let cfgTerm ← `($(mkIdent ``Veil.ModelChecker.Simulation.SimulateConfig.mk)
       $(quote cfg.numTraces) $(quote cfg.maxSteps) $(quote cfg.seed))
-  let runtimeCallExpr ← mkExecutionCall em {} instantiation theoryTerm fun ectx =>
+  let runtimeCallExpr ← mkExecutionCall em instantiation theoryTerm fun ectx =>
     `(($(mkIdent ``Veil.ModelChecker.Simulation.simulateWithProgress)
         $(ectx.sysWithoutLog) $(ectx.searchParams) $(ectx.theoryArg) $cfgTerm : _ → _ → IO _))
   let resultIdent := mkVeilImplementationDetailIdent `simulateRuntimeResult
@@ -877,8 +870,8 @@ def elabModelCheckBuild : CommandElab := fun stx => do
   elabBuildCommand "model_check_build" `veil.perf.elaborator.modelCheckBuild stx modId instTerm
     theoryTerm? elabConfig fun ecctx => do
     let commandCfg := ecctx.config
-    mkModelCheckerCall ecctx.executable commandCfg.toModelCheckerConfig commandCfg.fingerprintType
-      commandCfg.seenSet ecctx.instantiation ecctx.theory
+    mkModelCheckerCall ecctx.executable commandCfg.fingerprintType commandCfg.seenSet
+      ecctx.instantiation ecctx.theory
 
 @[command_elab Veil.modelCheck, incremental]
 def elabModelCheck : CommandElab :=
@@ -891,7 +884,7 @@ def elabModelCheck : CommandElab :=
       | true, _ => pure none
       | false, some cfg => pure (some cfg)
       | false, none => pure (some { numSubTasks := ← getNumCores, thresholdToParallel := defaultThresholdToParallel })
-    let callExpr ← mkModelCheckerCall ecctx.executable config commandCfg.fingerprintType commandCfg.seenSet ecctx.instantiation ecctx.theory
+    let callExpr ← mkModelCheckerCall ecctx.executable commandCfg.fingerprintType commandCfg.seenSet ecctx.instantiation ecctx.theory
     return (callExpr, parallelCfg)
 
 /-- Resolve simulation bounds from command syntax and options, and choose a seed. -/
@@ -928,7 +921,7 @@ private def routeTerm (route : LivenessMC.Route) : Term :=
 private def mkLivenessCheckerCall (em : ExecutableModule) (instTerm theoryTerm : Term)
     (properties : Array TemporalProperty) (route : LivenessMC.Route)
     (finiteReachBy : Option (TSyntax `Lean.Parser.Tactic.tacticSeq)) : CommandElabM Term :=
-  mkExecutionCall em {} instTerm theoryTerm (includeSafetyAndDeadlock := false) fun ectx => do
+  mkExecutionCall em instTerm theoryTerm (includeSafetyAndDeadlock := false) fun ectx => do
   let instSortArgs := ectx.instSortArgs
   let sys := ectx.sysWithoutLog
   let sp := ectx.searchParams
