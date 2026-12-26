@@ -13,6 +13,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
 sys.path.insert(0, str(BASE))
+sys.path.insert(1, str(HERE))
 import check as dfs
 from check import image, library
 
@@ -74,9 +75,36 @@ def run(arch, exe, cross, qemu, expected):
 
 
 def render(arch, out, name):
-    text = (HERE / f"{name}.lean.in").read_text()
+    body, mapping = program(arch)
+    if name == "Dispatch":
+        text = (BASE / name / arch / "Proof.lean.in").read_text()
+        text = namespaced(text, mapping).replace("PassImage", "DijkstraImage")
+        namespace = f"GenericLasso.Interned.{arch}.Cross.DispatchBlock"
+        text = text.replace("@[expose] public section", f"@[expose] public section\nnamespace {namespace}")
+        text += f"\nend {namespace}\n"
+    else:
+        text = (HERE / f"{name}.lean.in").read_text()
+    if name == "Boundary":
+        # ABI saves, control selection, restore and return are the same
+        # as for the interned pass, with the PENDING arm omitted.
+        shared = (BASE / name / arch / "Proof.lean.in").read_text()
+        start = shared.index("private theorem off24_8")
+        selector = shared.index("  split\n", shared.index("have test :"))
+        both = shared.index("  all_goals", selector)
+        end = shared.index("theorem linked_full")
+        proof = shared[start:selector] + "  split\n" + shared[both:end]
+        proof = proof.replace("linked_", "abi_").replace("resumePC", "nextPC")
+        proof = proof.replace("lasso_pass", "lasso_cross").replace("pass_", "cross_")
+        text = text.replace("@ABI_PROOFS@", proof)
+    if name == "Flush":
+        shared = (BASE / name / arch / "Proof.lean.in").read_text()
+        start = shared.index("private def active")
+        stop = shared.index("/--", shared.index("private theorem run"))
+        text = text.replace("@SWEEP@", namespaced(shared[start:stop], mapping))
+    if name == "Route":
+        from edge import edge_proof
+        text = text.replace("@EDGE@", edge_proof(arch))
     text = re.sub(r"@\{(.*?)\|(.*?)\}@", lambda m: m[1] if arch == "X64" else m[2], text)
-    body, _ = program(arch)
     mod = out / f"Cross{name}.lean"
     mod.write_text(dfs.render(arch, text, body.splitlines()))
     return mod
@@ -85,6 +113,17 @@ def render(arch, out, name):
 def verify_image(arch, out, paths):
     library.compile_module(BASE / "Encoding" / f"PassEncoding{arch}.lean", out, paths, quiet=True)
     library.compile_module(out / "DijkstraImage.lean", out, paths, quiet=True)
+
+
+def verify_common(root, paths):
+    for name in ("Trace", "RootStack", "RootMemory", "Heap", "Invariant", "RootCursor",
+                 "PushMemory", "FlushMemory", "PopMemory", "Readback"):
+        library.compile_module(HERE / f"{name}.lean", root, paths, quiet=True)
+
+
+def verify_proofs(arch, out, paths):
+    for name in ("Api", "Boundary", "Roots", "Push", "Flush", "Dispatch", "Update", "Route", "Result"):
+        library.compile_module(render(arch, out, name), out, paths, quiet=True)
 
 
 def main():
