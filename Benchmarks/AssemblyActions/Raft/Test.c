@@ -15,9 +15,12 @@ extern void test_raft_receive(size_t);
 extern void test_raft_validate(size_t);
 extern void test_raft_init(size_t);
 extern void test_raft_gather(size_t);
+extern void test_raft_history(size_t);
 
 typedef uint64_t W;
 typedef struct { const W *start; W words; } Slice;
+typedef struct { W insert, suffix; } Result;
+extern Result raft_history(const W *, W, const Slice *, W);
 extern void raft_init(W *dst, W n);
 extern W raft_local(W *history, W *rows, W i, W timeout);
 extern W raft_validate(const W *snapshot, W n);
@@ -36,12 +39,14 @@ static void local_successors(size_t n) {
     initial->bytes = words*8;
     raft_init(initial->data,n);
     assert(lace_intern(&table,initial) == 8);
+    Result union_step = raft_history(NULL,0,NULL,0);
+    assert(union_step.insert == 1 && !union_step.suffix);
     for (W timeout = 0; timeout < 2; ++timeout) {
         for (size_t i = 0; i < n; ++i) {
             W history = 0, empty = 0;
             memcpy(rows, initial->data+8, n*64);
             assert(raft_local(&history, rows, i, timeout) == 1 && history == 1);
-            Slice slices[] = {{initial->data,5}, {&history,1}, {initial->data+6,2},
+            Slice slices[] = {{initial->data,5}, {&union_step.insert,1}, {initial->data+6,2},
                 {rows,n*8}, {&empty,1}};
             LaceSnapshot *out = calloc(1,sizeof(*out)+(words+1)*8);
             assert(out);
@@ -75,5 +80,6 @@ int main(int argc, char **argv) {
     test_raft_validate(n);
     test_raft_init(n);
     test_raft_gather(n);
+    test_raft_history(n);
     local_successors(n);
 }

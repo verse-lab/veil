@@ -29,7 +29,7 @@ MODULES = [
     "Receive", "ReceiveBatch", "ReceiveModel", "ReceiveEffects", "ReceiveDecode", "Actions",
     "InvariantWord", "InvariantModel", "Validate", "ValidateModel",
     "Initialize", "InitializeModel", "StateWords", "StateModel", "StateInit", "StateStorage", "StateRead", "StateIntern",
-    "Gather", "GatherModel",
+    "Gather", "GatherModel", "History", "HistoryModel",
 ]
 ROUTINES = [
     ("raft_local", "Rows"), ("raft_packets", "Packets"), ("raft_append", "Append"),
@@ -38,6 +38,7 @@ ROUTINES = [
     ("raft_validate", "Validate"),
     ("raft_init", "Initialize"),
     ("raft_gather", "Gather"),
+    ("raft_history", "History"),
 ]
 
 

@@ -1,0 +1,70 @@
+module
+
+public import HistoryProof
+public import HistoryModel
+import Lean
+
+@[expose] public section
+
+namespace RaftHistory.@ARCH@
+open Veil Raft RaftTimeout GenericLace.Native Std.ExtHashMap LaceImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@
+open RaftCommit (word)
+
+set_option synthInstance.maxSize 8192
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+def Returns (q : Log) (xs expected : Logs) : Prop :=
+  let query := raw q
+  let keys := xs.val.map raw
+  ∃ out : W × W,
+    (∀ (p base : W) (R : Mem 64 → Prop) (ra : Int64),
+      CallSpec code "raft_history" ra
+        (fun t => @ABI@.Call 0 R ra t ∧ ArgU64 t p ∧ t.regs.@REG1@.toBitVec = word query.length ∧
+          t.regs.@REG2@.toBitVec = base ∧ t.regs.@REG3@.toBitVec = word keys.length ∧
+          Fields t.dmem p 0 query ∧ Read t.dmem base keys)
+        (fun t u => @ABI@.Ret 0 R ra t u ∧ u.dmem = t.dmem ∧
+          RetU64 u out.1 ∧ u.regs.@{rdx|X1}@.toBitVec = out.2)
+        (by decide)) ∧
+    insert q xs.val out = expected.val
+
+theorem linked_insert (q : Log) (xs : Logs) (fit : Fits (raw q) (xs.val.map raw)) :
+    Returns q xs (TSet.insert q xs) :=
+  ⟨answer (find (raw q) (xs.val.map raw)), fun p base => history p base _ _ fit,
+    inserted q xs.val (by simpa using fit.count)⟩
+
+def Bounds : List Log → Logs → Prop
+  | [], _ => True
+  | q :: qs, xs => Fits (raw q) (xs.val.map raw) ∧ Bounds qs (TSet.insert q xs)
+
+/-- Each step uses the returned status and suffix length to reconstruct
+the next ordered list. There is no binary search or membership oracle. -/
+def Insertions : List Log → Logs → Logs → Prop
+  | [], xs, ys => xs = ys
+  | q :: qs, xs, ys => ∃ zs, Returns q xs zs ∧ Insertions qs zs ys
+
+private theorem folded (qs : List Log) (xs : Logs) (h : Bounds qs xs) :
+    Insertions qs xs (qs.foldl (fun (acc : Logs) log => TSet.insert log acc) xs) := by
+  induction qs generalizing xs with
+  | nil => rfl
+  | cons q qs ih => exact ⟨_, linked_insert q xs h.1, ih _ h.2⟩
+
+/-- Per-server linked calls implement the log-history union used in
+every action. The outer fold and the slice splice are still in Lean. -/
+theorem linked_history {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
+    (bounds : Bounds (seenLogs th s) s.allLogs) :
+    GenericLace.Native.@ARCH@.encoding code = some bytes ∧
+      Insertions (seenLogs th s) s.allLogs (RaftGather.history th s) := by
+  rw [← RaftHistory.union]
+  exact ⟨encoded, folded _ _ bounds⟩
+
+open Lean in
+run_meta do
+  let used ← collectAxioms ``linked_history
+  unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+    throwError "Unexpected axioms in linked_history: {used}"
+  IO.println s!"RaftHistory.@ARCH@.linked_history uses {used}"
+
+end RaftHistory.@ARCH@
