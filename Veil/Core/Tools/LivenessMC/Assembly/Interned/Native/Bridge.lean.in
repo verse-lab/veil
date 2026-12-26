@@ -1,0 +1,63 @@
+module
+
+public import NativeBinary
+public import PathBuilderHandoff
+import Lean
+
+/-! Enter validation at the report call in the same ELF that constructed
+the loop. The adapter supplies the edge answers and receives a verdict.
+The four writes and the transfer of control are internal machine steps. -/
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Native
+open GenericLace.Native Lasso Lasso.InternNat GenericLasso.Interned.Outer
+open GenericLasso.Interned.@ARCH@.Path GenericLasso.Interned.Path.Validate
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Std.ExtHashMap
+
+set_option maxHeartbeats 1500000
+set_option maxRecDepth 32768
+attribute [local instance] HandoffImage.layout
+
+variable {image : Executable} {q : Request} {resume : Resume}
+
+abbrev ReportDescriptor := Descriptor Vertex (Std.HashSet Nat)
+
+/-- The report ABI may choose its own caller invariant. Its first call
+comes from the wrapper. Later replies can come directly from the adapter. -/
+structure ReportAdapter (image : Executable) (r : Report) (p : W) (resume : Resume) where
+  admit : (Mem 64 → Prop) → MachineData → Int64 → Prop
+  caller : ∀ {R t x a}, Driver.Called r p 0 x a R t Build.reportPC → admit R t Build.reportPC
+  edges : Driver.Handler r p admit image
+  dispatch : ∀ verdict z, Driver.Observed r p admit verdict z →
+    resume (if verdict then .found r.stem (r.s.anchor :: r.loop) else .fallback) z
+
+variable (b : CycleCall image q) (j : ReportDescriptor)
+
+/-- The only cycle buffer used for validation is the one the builder
+just filled. No model callback has to supply its pointer, length or data. -/
+theorem Building.handoff (embed : Embedded HandoffImage.code.toExecutable image)
+    (spec : j.s = q.snapshot) (stem : j.stem = q.stem)
+    (valid : j.Valid b.d) (route : ∀ a, b.admit a → Build.Routed b.d j a)
+    (adapter : ∀ loop, (j.job b.d loop).Valid →
+        ReportAdapter image (j.job b.d loop) j.addr resume) :
+    Building image q resume (Build.entry b.a.orig) := by
+  refine .start b ?_
+  intro loop z short inside delivered
+  have fit := j.validLoop b.d valid short inside
+  let host := adapter loop fit
+  have run := (Build.linked_handoff b.d j route delivered).2
+  refine eventually_weaken _ _ _ _ ?_ (embed _ _ run)
+  rintro u ⟨entry,x,a,R,call⟩
+  rw [entry]
+  exact .start (j.job b.d loop) j.addr x a R u.data Build.reportPC host.admit
+    spec stem rfl fit host.edges (host.caller call) call host.dispatch
+
+open Lean in
+run_meta do
+  let used ← collectAxioms ``Building.handoff
+  unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+    throwError "Unexpected axioms in Building.handoff: {used}"
+  IO.println s!"Building.handoff uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Native
