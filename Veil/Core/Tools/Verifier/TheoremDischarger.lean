@@ -41,6 +41,8 @@ private def validateTheoremWitness (declName : Name) (vcStatement : VCStatement)
         let some e ← observing? (elaborate (← `(@$id)))
           | elaborate id
         pure e
+    if ← Witness.proofHasSorry witness then
+      throwError "interactive proof `{declName}` depends on `sorry`"
     pure (.ok witness)
   catch ex =>
     pure (.error ex)
@@ -136,13 +138,6 @@ private def registerTheoremDischarger (declName : Name) : AttrM Unit := do
       pure <| Except.error s!"`@[veil]` is ambiguous for `{declName}`; matched {vcIds.size} verification conditions"
   if let .error err := res then throwError err
 
-/-- User-facing message for theorems containing `sorry`: either synthetic or explicit -/
-private def theoremSorryMessage (declName : Name) (value : Expr) : MessageData :=
-  if value.hasSyntheticSorry then
-    m!"interactive proof `{declName}` does not discharge the goal (it has a synthetic `sorry`)"
-  else
-    m!"interactive proof `{declName}` contains `sorry`"
-
 initialize
   registerBuiltinAttribute {
     name := veilAttrName
@@ -150,12 +145,12 @@ initialize
     add := fun declName stx kind => do
       unless kind == AttributeKind.global do
         throwAttrMustBeGlobal veilAttrName kind
-      -- Public theorems are exported as axioms; inspect the local proof to
-      -- retain the checks for unfinished interactive proofs.
+      -- Preserve Lean's original elaboration errors for synthetic sorries.
+      -- Explicit sorries are checked along with the rest of the witness.
       let .thmInfo info ← withoutExporting <| getConstInfo declName
         | throwError "`[veil]` only applies to theorems"
-      if info.value.hasSorry then
-        let fallback := theoremSorryMessage declName info.value
+      if info.value.hasSyntheticSorry then
+        let fallback := m!"interactive proof `{declName}` does not discharge the goal (it has a synthetic `sorry`)"
         let result : DischargerResult SmtResult := .error (← currentErrorEntries fallback) 0
         let owner ← getVCManagerOwner
         let mgr ← owner.manager.atomically fun ref => ref.get
