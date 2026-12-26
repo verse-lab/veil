@@ -23,8 +23,8 @@ structure LabelWithPicks (l : Type) where
 
 /-- Where the picks of a counterexample trace come from: a system's initial states and transitions,
 for a fixed theory, computed with the picks logged and in the same positions as the system's. It is
-not a transition system: nothing is proved about it, and recovery checks the states it gives
-against the fingerprints of the trace before taking their picks. -/
+not a transition system: nothing is proved about it, and the states it gives are checked against
+the fingerprints of the trace before their picks are taken. -/
 structure PickSource (σ l : Type) where
   /-- The initial states, each with the picks that led to it. -/
   initStates : List (σ × List Choice)

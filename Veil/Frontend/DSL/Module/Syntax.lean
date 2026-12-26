@@ -458,8 +458,8 @@ the maximum depth is reached.
 
 `fingerprintType` picks the type of the state fingerprints that the checker
 stores (default `Nat`: the state's hash cut to 63 bits, `Lace.StateFingerprint.ofHashNat`).
-Any type works that has a `Lace.StateFingerprint` instance for the state, `Inhabited`
-and `ToJson` instances, and what the seen set needs (see `seenSet`).
+Any type works that has a `Lace.StateFingerprint` instance for the state, a `ToJson`
+instance, and what the seen set needs (see `seenSet`).
 `UInt64` keeps the full hash, but the checker stores each one as a separate heap
 object, so it uses more memory.
 
