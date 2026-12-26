@@ -16,7 +16,9 @@ from check import image, library
 
 ROUTINES = [("Pick", "lasso_pick"), ("Enqueue", "lasso_enqueue"), ("Restore", "lasso_restore"),
             ("Bfs", "lasso_bfs")]
-COMMON = ["WitnessPick", "WitnessQueue", "WitnessAppend", "WitnessRestore", "WitnessCursor"]
+COMMON = ["WitnessPick", "WitnessQueue", "WitnessAppend", "WitnessRestore", "WitnessCursor",
+          "WitnessWindow", "WitnessSearch"]
+PROOFS = [*ROUTINES, ("Search", "lasso_bfsFindPath")]
 
 
 def build(arch, out, cross):
@@ -39,7 +41,7 @@ def build(arch, out, cross):
 
 
 def render(arch, out, body):
-    for stem, _ in ROUTINES:
+    for stem, _ in PROOFS:
         src = HERE / (stem + ".lean.in")
         text = re.sub(r"@\{(.*?)\|(.*?)\}@", lambda m: m[1] if arch == "X64" else m[2], src.read_text())
         (out / f"Path{stem}.lean").write_text(dfs.render(arch, text, body.splitlines()))
@@ -54,10 +56,10 @@ def verify(arch, root, paths, cross, qemu):
     paths = os.pathsep.join([str(root), str(out), paths])
     library.compile_module(HERE.parent / "Encoding" / f"PassEncoding{arch}.lean", out, paths, quiet=True)
     library.compile_module(out / "PathImage.lean", out, paths, quiet=True)
-    for stem, _ in ROUTINES:
+    for stem, _ in PROOFS:
         library.compile_module(out / f"Path{stem}.lean", out, paths, quiet=True)
-    names = ", ".join(f"``linked_{name.removeprefix('lasso_')}" for _, name in ROUTINES)
-    imports = "".join(f"import Path{stem}\n" for stem, _ in ROUTINES)
+    names = ", ".join(f"``linked_{name.removeprefix('lasso_')}" for _, name in PROOFS)
+    imports = "".join(f"import Path{stem}\n" for stem, _ in PROOFS)
     src = out / "AuditPath.lean"
     src.write_text(imports + f"""
 open Lean GenericLasso.Interned.{arch}.Path in
