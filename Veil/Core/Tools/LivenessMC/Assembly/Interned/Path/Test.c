@@ -34,6 +34,10 @@ static void check_enqueue(void) {
     next = lasso_enqueue(row + 5, 2, next, q + 3, gen, 0);
     assert(next == q + 5 && q[4].target == d && q[4].parent == q + 3 && !d[0]);
     assert(!q[5].target && !q[5].parent);
+    Word *out[5] = {0};
+    assert(lasso_restore(NULL, out + 4) == out + 4);
+    assert(lasso_restore(q + 4, out + 4) == out + 1);
+    assert(!out[0] && out[1] == a && out[2] == d && out[3] == d && !out[4]);
 }
 
 int main(void) {

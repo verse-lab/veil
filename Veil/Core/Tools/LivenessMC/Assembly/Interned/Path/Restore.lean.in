@@ -1,0 +1,122 @@
+module
+
+public import WitnessRestore
+public import PathImage
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+private def AtSlot (orig : MachineData) (p d : W) (m : Mem 64) (s : MachineState) : Prop :=
+  s.pc = code.toExecutable.addrOf @pc:restore_loop@ ∧ s.data.dmem = m ∧
+  GenericLace.Native.@ARCH@.frame orig s.data ∧
+  s.data.regs.@ARG@.toBitVec = p ∧ s.data.regs.@LEN@.toBitVec = d
+
+private def Output (orig : MachineData) (d : W) (m : Mem 64) (s : MachineState) : Prop :=
+  s.pc = code.toExecutable.addrOf @pc:restore_done@ ∧ s.data.dmem = m ∧
+  GenericLace.Native.@ARCH@.frame orig s.data ∧ s.data.regs.@LEN@.toBitVec = d
+
+private theorem run (orig : MachineData) {p d start : W} {m out : Mem 64}
+    (restore : Restore p d m start out) :
+    ∀ s, AtSlot orig p d m s →
+      Eventually (step1 code.toExecutable) (Output orig start out) s := by
+  induction restore with
+  | done =>
+    rintro ⟨u,pc⟩ ⟨hpc,hm,fr,hp,hd⟩
+    dsimp only at hpc hm hp hd
+    subst pc
+    sym only => kstep @{2|1}@; tactic =>
+    rename_i v @FLAGS@
+    simp only [show (v == @ZERO@) = true by simp (config := {zetaDelta := true}) [hp@BV@],ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,hm,fr,hd⟩
+  | @more p q parent d m old start out nz key link dst rest ih =>
+    rintro ⟨u,pc⟩ ⟨hpc,hm,fr,hp,hd⟩
+    dsimp only at hpc hm hp hd
+    subst pc
+    rw [←hm] at key link dst ih
+    obtain ⟨_,key⟩ := key
+    obtain ⟨_,link⟩ := link
+    obtain ⟨_,dst⟩ := dst
+    change ∀ s, AtSlot orig parent d (write u.dmem d q) s →
+      Eventually (step1 (Kraken.Layout.apply code layout.toLayout)) (Output orig start out) s at ih
+    sym only => kstep @{2|1}@; tactic =>
+    rename_i v @FLAGS@
+    simp only [show (v == @ZERO@) = false by
+      simp (config := {zetaDelta := true}) [hp@BV@];exact nz,Bool.false_eq_true,ite_false]
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact key
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact link
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hd,@{-BitVec.toNat_add,before|BitVec.add_sub_cancel}@];exact dst
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    tactic =>
+    apply ih
+    refine ⟨rfl,?_,fr,?_,?_⟩
+    all_goals simp (config := {zetaDelta := true}) [hd,@{-BitVec.toNat_add,BitVec.add_sub_cancel|BitVec.add_sub_cancel}@,write,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+private theorem finish (t : MachineData) (ra : Int64) (body : Mem 64 → Prop) (next : W)
+    (call : @ABI@.Call 0 body ra t) :
+    ∀ z, Output t next t.dmem z → Eventually (step1 code.toExecutable)
+      (fun z => z.pc = ra ∧ @ABI@.Ret 0 body ra t z.data ∧ RetU64 z.data next) z := by
+  obtain ⟨-,@{hdf|hlr}@,mem⟩ := call
+  simp only [Owned.zero,emp_sep] at mem
+  rintro ⟨u,pc⟩ ⟨hpc,hm,hsp,more⟩
+  dsimp only at hpc hm hsp more
+  subst pc
+  obtain ⟨@{sp,df,saved|sp,lr,saved}@⟩ := hsp
+  rw [←hm@{,←sp|}@] at mem
+  sym only => kstep 2; tactic =>
+  refine .done _ ⟨?_,⟨?_,@{df.trans hdf,saved|saved}@,?_⟩,?_⟩
+  · @{rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]|simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, lr, hlr]; exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])}@
+  · @{simp (config := {zetaDelta := true}) [sp]|exact congrArg UInt64.toBitVec sp}@
+  · simp only [Owned.zero,emp_sep@{,←sp|}@]
+    @{exact Owned.intro mem (Int.toBytes_length _ _)|exact mem}@
+  · simp (config := {zetaDelta := true}) [more]
+
+/-- Materialise the exact forward path returned by the Lean BFS. The
+routine receives only a pointer to a discovered slot and the end of the
+output buffer. It determines the path length from the queue itself. -/
+theorem linked_restore {σ : Type u} {ptr : σ → W} {pool : Mem 64 → Prop} {p : W} {path : List σ}
+    (chain : Chain ptr pool p path) (slots : List W) (size : slots.length = path.length)
+    (d : W) (R : Mem 64 → Prop) (ra : Int64) :
+    let body := fun words => pool ⋆ (wordsAt d words ⋆ R)
+    encoding code = some bytes ∧
+    CallSpec code "lasso_restore" ra
+      (fun t => @ABI@.Call 0 (body slots) ra t ∧ ArgU64 t p ∧
+        t.regs.@LEN@.toBitVec = GenericLasso.Interned.Stack.endAt d slots.length 8)
+      (fun t u => @ABI@.Ret 0 (body (path.reverse.map ptr)) ra t u ∧ RetU64 u d)
+      (by decide) := by
+  intro body
+  refine ⟨encoded,?_⟩
+  rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro t ⟨call,hp,hd⟩
+  have mem := call.2.2
+  simp only [Owned.zero,emp_sep,body] at mem
+  @{rw [sep_comm_l,sep_comm_l _ (wordsAt _ _)] at mem|}@
+  obtain ⟨out,copy,post⟩ := restore chain slots size mem
+  have fr : GenericLace.Native.@ARCH@.frame t t := by simp [GenericLace.Native.@ARCH@.frame,SavedRegs]
+  have ret : @ABI@.Call 0 (body (path.reverse.map ptr)) ra {t with dmem := out} := by
+    refine ⟨call.1,call.2.1,?_⟩
+    simp only [Owned.zero,emp_sep]
+    @{repeat rw [sep_comm_l _ (Eq _)] at post|}@
+    exact post
+  rw [size] at hd
+  exact eventually_trans _ _ _ _ (run t copy _ ⟨rfl,rfl,fr,hp,hd⟩) (finish _ _ _ d ret)
+
+end GenericLasso.Interned.@ARCH@.Path

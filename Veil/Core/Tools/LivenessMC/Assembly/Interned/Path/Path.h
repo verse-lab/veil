@@ -9,4 +9,5 @@ Word lasso_pick(const PathEdge *row, Word n, Word low, Word high);
 typedef struct PathSlot { Word *target; struct PathSlot *parent; } PathSlot;
 PathSlot *lasso_enqueue(const PathEdge *row, Word n, PathSlot *tail, PathSlot *parent, Word domain, Word visited);
 
+Word **lasso_restore(const PathSlot *tip, Word **end);
 #endif
