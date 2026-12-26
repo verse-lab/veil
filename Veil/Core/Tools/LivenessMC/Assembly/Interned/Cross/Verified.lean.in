@@ -167,26 +167,6 @@ private theorem follows
     exact eventually_trans _ _ _ _ (embed _ _ (linked_pop inv endRow atPop))
       (fun _ ret => ih keys len inv.retire.1 admit ret)
 
-private theorem from_entry {roots : List σ} {z : MachineState} (port : Port σ)
-    (embed : ∀ post s, Eventually (step1 code.toExecutable) post s → Eventually (step1 image) post s)
-    (finite : FiniteReach roots g.succs)
-    (coherent : ExpandCoherent g.succs g.marks g.expand)
-    (bound : ∀ q v, ∀ i ∈ g.marks q v, i < g.count)
-    (input : called port image g roots z)
-    (push : Add port image g) :
-    Eventually (step1 image) (returned port (g.result roots)) z := by
-  let c := port.arena
-  obtain ⟨keys,len,marks,closed,degree,_,pc,base,ext,link,admit,call⟩ := input
-  have legal : Legal c g := ⟨marks,coherent,bound,closed,degree⟩
-  rw [pc]
-  refine eventually_trans _ _ _ _ (embed _ _ (linked_entry call)) ?_
-  intro u ret
-  refine follows embed legal push (g.trace roots coherent finite) (tail := emp)
-    (phase := 0) (top := c.dfs) (base := base) keys len (.initial _) admit ?_
-  have zero : c.cursor [] = c.dfs := by simp [Search.cursor,Search.frame,Stack.endAt]
-  rw [zero,sep_emp]
-  exact ret
-
 /-- For a previously unvisited vertex, the machine itself inserts the
 live slot and the new Dijkstra root before asking for the row. The
 provider receives no ownership of older frames or open roots. -/
@@ -215,9 +195,19 @@ theorem run_search {roots : List σ} {z : MachineState} (port : Port σ)
     (coherent : ExpandCoherent g.succs g.marks g.expand)
     (bound : ∀ q v, ∀ i ∈ g.marks q v, i < g.count)
     (input : called port image g roots z) :
-    Eventually (step1 image) (returned port (g.result roots)) z :=
-  from_entry port embed finite coherent bound input
-    (add_vertex embed input.2.2.2.2.1 input.2.2.2.2.2.1)
+    Eventually (step1 image) (returned port (g.result roots)) z := by
+  let c := port.arena
+  obtain ⟨keys,len,marks,closed,degree,supply,pc,base,ext,link,admit,call⟩ := input
+  have legal : Legal c g := ⟨marks,coherent,bound,closed,degree⟩
+  have push : Add port image g := add_vertex embed degree supply
+  rw [pc]
+  refine eventually_trans _ _ _ _ (embed _ _ (linked_entry call)) ?_
+  intro u ret
+  refine follows embed legal push (g.trace roots coherent finite) (tail := emp)
+    (phase := 0) (top := c.dfs) (base := base) keys len (.initial _) admit ?_
+  have zero : c.cursor [] = c.dfs := by simp [Search.cursor,Search.frame,Stack.endAt]
+  rw [zero,sep_emp]
+  exact ret
 
 open Lean in
 run_meta do
