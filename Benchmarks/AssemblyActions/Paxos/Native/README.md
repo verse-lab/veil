@@ -206,3 +206,10 @@ with `Paxos.enumerableTransitionSystem` at the Lean level.
   no law for `filter`. The Phase 2a proof uses `FiltersInOrder`. The lemma
   `ordList_filter` discharges it by definition for the example's `OrdList`
   instance at arbitrary parameter sizes.
+
+The driver also checks the generic online FIFO storage theorem in
+[DispatchOnline.lean.in](../../../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Snapshots/DispatchOnline.lean.in).
+To connect `linked_query` to an unbounded sequence of Paxos requests,
+the remaining model obligations include the catalog of keys in discovery
+order, the initial storage layout and preservation of the cache and
+writable candidate space between requests.

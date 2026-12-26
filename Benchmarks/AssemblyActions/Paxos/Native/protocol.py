@@ -86,6 +86,7 @@ def prove(arch,root,paths,exe):
     symbols = {name:name.split('_')[1].capitalize()+'Image' for _,name,_ in routines}
     dispatch.prove_embeddings(arch,model,routines,symbols,out,local)
     dispatch.prove_wrapper(arch,out,local)
+    dispatch.prove_storage(arch,out,local)
     for module in ['Execution','Control','ControlABI','ControlCheck','ControlCache',
                    'ControlApply','ControlFinish','ControlMemory','ControlDeliver',
                    'ControlHeader','ControlExpand','ControlRefresh','ControlChoose',
