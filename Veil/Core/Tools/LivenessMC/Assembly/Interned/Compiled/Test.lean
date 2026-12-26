@@ -36,7 +36,26 @@ private def same : EmptinessResult (Nat × Nat) → EmptinessResult (Nat × Nat)
   | .nonEmpty s l, .nonEmpty t r => s == t && l == r
   | _, _ => false
 
+-- Each root stutters. State 0 gets system ID 256, on the second page.
+-- It violates X p and appears at three different automaton states in the stem.
+private def checkPairs : IO Unit := do
+  let roots := (List.range 257).reverse
+  let φ : Formula Nat := .next (.atom 0)
+  let stutter : LSys.StepFn Nat Nat := fun s => (#[(∅, s)], if s == 0 then ∅ else {0})
+  let isEdge := fun _ : Nat => false
+  let expanded ← IO.mkRef (#[] : Array UInt64)
+  let invoke : Invoke := fun config cb => native config fun request => do
+    unless config[0]! == 4 do throw <| IO.userError "Expected direct pair queries"
+    if request[0]! == 0 && request[1]! == 256 then
+      expanded.modify (·.push request[2]!)
+    cb request
+  let expected := InternNat.checkFair φ roots stutter isEdge
+  let actual ← Veil.LivenessMC.Assembly.checkFair invoke φ roots stutter isEdge
+  unless same expected actual && (← expanded.get) == #[0, 1, 2] do
+    throw <| IO.userError "Lasso lost a product state or changed the stuttering witness"
+
 def main : IO Unit := do
+  checkPairs
   let mut crossing := 0
   let rechecked ← IO.mkRef 0
   let invoke : Invoke := fun config cb => native config fun request => do

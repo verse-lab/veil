@@ -38,7 +38,7 @@ def source():
     pieces = ["\n"]
     for name in ("Pass.h", "Prune/Prune.h", "Prune/Drive.h", "Path/Path.h",
                  "Outer/Branches.h", "Compiled/Api.h", "Compiled/Search.c",
-                 "Compiled/Witness.c", "Compiled/Bridge.c"):
+                 "Compiled/Witness.c", "Compiled/PairWitness.c", "Compiled/Bridge.c"):
         text = (BASE / name).read_text()
         pieces.extend(line + "\n" for line in text.splitlines()
                       if not line.startswith(('#include "', '#pragma once')))

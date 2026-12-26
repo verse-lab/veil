@@ -5,9 +5,9 @@ import Std.Data.DHashMap.Internal.Index
 
 /-!
 The assembly checker requests one expansion at a time. System IDs are shared
-across the pruning branches, as in `InternNat.check`. The bridge also assigns
-dense IDs to product vertices for the duration of a single native search.
-These IDs do not determine the iteration order of any Lasso hash set.
+across the pruning branches, as in `InternNat.check`. A pruning search passes
+each pair of system and automaton IDs directly to the native search. Only
+the crossing route needs to assign IDs to arbitrary latched states.
 -/
 
 public section
@@ -43,84 +43,142 @@ structure Task (V τ : Type) where
 
 variable {V τ : Type} [BEq V] [Hashable V]
 
-private def pushId (words : Words) (v : V) (id : Nat) : Words :=
-  (words.push id.toUInt64).push (Std.DHashMap.Internal.scrambleHash (hash v))
+/-- The pruning route already has machine-sized keys. Crossing can have
+arbitrary Lean states, so it still needs a table for each native search. -/
+private inductive Keys (V : Type) [BEq V] [Hashable V] where
+  | pairs (h : V = Vertex)
+  | numbered (ids : IdTable V)
 
-private def config (task : Task V τ) : IO (Words × IdTable V) := do
+private def Keys.width (keys : Keys V) : Nat :=
+  match keys with
+  | .pairs _ => 2
+  | .numbered _ => 1
+
+private def tooLarge := "Lasso assembly requires vertex IDs that fit in 64 bits"
+
+@[inline] private def fits (v : Vertex) : Bool :=
+  v.1.toUInt64.toNat == v.1 && v.2.toUInt64.toNat == v.2
+
+@[inline] private def pushPair (words : Words) (v : Vertex) : Words :=
+  (words.push v.1.toUInt64).push v.2.toUInt64
+
+@[inline] private def pushHash (words : Words) (v : V) : Words :=
+  words.push (Std.DHashMap.Internal.scrambleHash (hash v))
+
+private def Keys.read (keys : Keys V) (words : Words) (i : Nat) : IO V := do
+  match keys with
+  | .pairs h => return cast h.symm (words[i]!.toNat, words[i+1]!.toNat)
+  | .numbered ids =>
+    let some v := ids.states[words[i]!.toNat]?
+      | throw <| IO.userError "Lasso assembly returned an unknown product vertex"
+    return v
+
+private def Keys.write (keys : Keys V) (words : Words) (v : V) (skipUnknown := false) : IO Words := do
+  match keys with
+  | .pairs h =>
+    let v := cast h v
+    unless fits v do throw <| IO.userError tooLarge
+    return pushPair words v
+  | .numbered ids =>
+    if let some id := ids.ids[v]? then return words.push id.toUInt64
+    if skipUnknown then return words
+    throw <| IO.userError "Lasso assembly lost a witness vertex"
+
+private def config (task : Task V τ) (keys : Keys V) : IO (Words × Keys V) := do
   if task.count ≥ 64 then
     throw <| IO.userError s!"Lasso assembly requires fewer than 64 search marks, got {task.count}"
-  let cycle := if task.mode == 0 then (1 : UInt64) <<< task.count.toUInt64 else 0
+  unless (task.mode == 4) == (keys.width == 2) do
+    throw <| IO.userError "Lasso assembly descriptor and vertex keys disagree"
+  let cycle := if task.mode == 4 then (1 : UInt64) <<< task.count.toUInt64 else 0
   let mut words := #[task.mode, task.count.toUInt64, cycle, task.options.toUInt64, task.groups.toUInt64,
     ((1 <<< task.options) - 1 : Nat).toUInt64, task.spec.size.toUInt64] ++ task.spec
-  let mut vertices : IdTable V := .empty
-  for root in task.roots do
-    let (id, updated) := vertices.intern root
-    vertices := updated
-    words := pushId words root id
-  return (words, vertices)
+  match keys with
+  | .pairs h =>
+    for root in task.roots do
+      let root := cast h root
+      unless fits root do throw <| IO.userError tooLarge
+      words := pushHash (pushPair words root) root
+    return (words, .pairs h)
+  | .numbered ids =>
+    let mut vertices := ids
+    for root in task.roots do
+      let (id, updated) := vertices.intern root
+      vertices := updated
+      words := pushHash (words.push id.toUInt64) root
+    return (words, .numbered vertices)
 
 /-- Successors retain their original multiplicity and order. The linked
-controller filters to the candidate after receiving this row. -/
-private def expand (task : Task V τ) (source committed : UInt64) (db : IdTable V × τ) :
-    Except String Words × (IdTable V × τ) := Id.run do
-  let (vertices, state) := db
-  let some v := vertices.states[source.toNat]?
-    | return (.error "Lasso assembly requested an unknown source", vertices, state)
-  let ((targets, marks, options), state) := task.expand state v committed.toNat
-  let mut ids := vertices
-  let mut words := Array.emptyWithCapacity (targets.size * 4)
-  for dst in targets, ms in marks, i in [:targets.size] do
-    let (id, updated) := ids.intern dst
-    ids := updated
-    words := ((pushId words dst id).push (options.getD i 0).toUInt64).push (marksToBitmask ms).toUInt64
-  return (.ok words, ids, state)
-
-private def vertex (ids : IdTable V) (id : UInt64) : IO V := do
-  let some v := ids.states[id.toNat]?
-    | throw <| IO.userError "Lasso assembly returned an unknown product vertex"
-  return v
+controller filters to the candidate after receiving this row. Dispatch on
+the representation once per expansion, outside the successor loop. -/
+private def expand (task : Task V τ) (request : Words) (db : Keys V × τ) :
+    Except String Words × (Keys V × τ) := Id.run do
+  let (keys, state) := db
+  match keys with
+  | .pairs h =>
+    let source := (request[1]!.toNat, request[2]!.toNat)
+    let ((targets, marks, options), state) := task.expand state (cast h.symm source) request[3]!.toNat
+    let mut words := Array.emptyWithCapacity (targets.size * 5)
+    for dst in targets, ms in marks, i in [:targets.size] do
+      let dst := cast h dst
+      unless fits dst do return (.error tooLarge, .pairs h, state)
+      let head := pushHash (pushPair words dst) dst
+      words := (head.push (options.getD i 0).toUInt64).push (marksToBitmask ms).toUInt64
+    return (.ok words, .pairs h, state)
+  | .numbered vertices =>
+    let some v := vertices.states[request[1]!.toNat]?
+      | return (.error "Lasso assembly requested an unknown source", .numbered vertices, state)
+    let ((targets, marks, options), state) := task.expand state v request[2]!.toNat
+    let mut ids := vertices
+    let mut words := Array.emptyWithCapacity (targets.size * 4)
+    for dst in targets, ms in marks, i in [:targets.size] do
+      let (id, updated) := ids.intern dst
+      ids := updated
+      let head := pushHash (words.push id.toUInt64) dst
+      words := (head.push (options.getD i 0).toUInt64).push (marksToBitmask ms).toUInt64
+    return (.ok words, .numbered ids, state)
 
 /-- Freeze the graph at a hit. Streett and Dijkstra use different initial
 hash set capacities when materializing the SCC, which affects root order. -/
-private def prepare (task : Task V τ) (ids : IdTable V) (state : τ) (request : Words) :
+private def prepare (task : Task V τ) (keys : Keys V) (state : τ) (request : Words) :
     IO (Words × Snapshot V) := do
-  let mut component := Std.HashSet.emptyWithCapacity (if task.mode == 0 then request.size - 4 else 0)
-  for i in [4:request.size] do
-    component := component.insert (← vertex ids request[i]!)
+  let width := keys.width
+  let start := 3 + width -- tag, committed, selected and anchor
+  let size := (request.size - start) / width
+  let mut component := Std.HashSet.emptyWithCapacity (if task.mode == 4 then size else 0)
+  for i in [:size] do
+    component := component.insert (← keys.read request (start + width * i))
   let snapshot := task.snapshot state request[1]!.toNat request[2]!.toNat component.contains
   let mut roots := #[snapshot.count.toUInt64]
   for v in component.toList do
-    let some id := ids.ids[v]? | throw <| IO.userError "Lasso assembly lost an SCC member"
-    roots := roots.push id.toUInt64
+    roots ← keys.write roots v
   return (roots, snapshot)
 
-private def path (ids : IdTable V) (snapshot : Snapshot V) (request : Words) : IO Words := do
-  let source ← vertex ids request[1]!
+private def path (keys : Keys V) (snapshot : Snapshot V) (request : Words) : IO Words := do
+  let source ← keys.read request 1
   match request[0]! with
   | 2 =>
     let mut row := #[]
     for (dst, marks) in snapshot.cycle source do
-      let some i := ids.ids[dst]? | throw <| IO.userError "Lasso assembly lost a cycle target"
-      row := ((row.push i.toUInt64).push marks.toUInt64).push (marks >>> 64).toUInt64
+      row := ((← keys.write row dst).push marks.toUInt64).push (marks >>> 64).toUInt64
     return row
   | 3 =>
     let mut row := #[]
     for dst in snapshot.ambient source do
-      if let some i := ids.ids[dst]? then row := row.push i.toUInt64
+      row ← keys.write row dst (skipUnknown := true)
     return row
   | 4 =>
-    let target ← vertex ids request[2]!
-    return snapshot.checkEdge source target (request[3]! == 1)
+    let target ← keys.read request (1 + keys.width)
+    return snapshot.checkEdge source target (request[1 + 2 * keys.width]! == 1)
   | _ => throw <| IO.userError "Lasso assembly sent an unknown witness query"
 
-private def search (invoke : Invoke) (task : Task V τ) (initial : τ) :
-    IO (Words × IdTable V × τ) := do
-  let (words, ids) ← config task
+private def search (invoke : Invoke) (task : Task V τ) (initial : τ)
+    (keys : Keys V := .numbered .empty) : IO (Words × Keys V × τ) := do
+  let (words, ids) ← config task keys
   let db ← IO.mkRef (ids, initial)
   let report ← IO.mkRef (none : Option (Snapshot V))
   let answer ← invoke words fun request => do
     match request[0]! with
-    | 0 => IO.ofExcept (← db.modifyGet (expand task request[1]! request[2]!))
+    | 0 => IO.ofExcept (← db.modifyGet (expand task request))
     | 1 =>
       let (ids, state) ← db.get
       let (roots, snapshot) ← prepare task ids state request
@@ -132,13 +190,16 @@ private def search (invoke : Invoke) (task : Task V τ) (initial : τ) :
       path (← db.get).1 snapshot request
   return (answer, ← db.get)
 
-private def decode (ids : IdTable V) (answer : Words) : IO (EmptinessResult V) := do
+private def decode (keys : Keys V) (answer : Words) : IO (EmptinessResult V) := do
   if answer[0]? == some 0 && answer.size == 2 then return .empty answer[1]!.toNat
   let split := answer[1]?.getD 0 |>.toNat
-  if answer[0]? != some 1 || split == 0 || split + 4 > answer.size then
+  let width := keys.width
+  let length := (answer.size - 2) / width
+  if answer[0]? != some 1 || split == 0 || split + 2 > length || 2 + width * length != answer.size then
     throw <| IO.userError "Malformed Lasso assembly witness"
-  let stem ← (answer.extract 2 (split+2)).mapM (vertex ids)
-  let loop ← (answer.extract (split+2)).mapM (vertex ids)
+  let read := fun i => keys.read answer (2 + width * i)
+  let stem ← (Array.range split).mapM read
+  let loop ← (Array.range' split (length - split)).mapM read
   return .nonEmpty stem.toList loop.toList
 
 abbrev Fair := List (List (NNF.FairDisjunct Nat))
@@ -186,7 +247,7 @@ private def prune (invoke : Invoke) (sys : InternNat.IdSys Nat τ) (initial : Li
   let ds := common ++ b.1
   let cs := CompiledSpec.of (streettRSpecOfStep tgba (fun _ : Nat => (#[], ∅)) ds)
   let task : Task Vertex (InternNat.St τ) := {
-    mode := 0, count := cs.numMarks, options := cs.numOptions, groups := cs.conjunctStart.size - 1
+    mode := 4, count := cs.numMarks, options := cs.numOptions, groups := cs.conjunctStart.size - 1
     spec := ← pack cs
     roots := TGBAProduct.initialStates tgba initial
     expand := fun state v bits =>
@@ -196,7 +257,7 @@ private def prune (invoke : Invoke) (sys : InternNat.IdSys Nat τ) (initial : Li
       else InternNat.keptExpand sys tgba cs state (cs.atBits bits).restrict v
     snapshot := fun state => streettSnapshot tgba ds (state.snapshot sys)
   }
-  let (answer, ids, next) ← search invoke task st
+  let (answer, ids, next) ← search invoke task st (.pairs rfl)
   return (← decode ids answer, next)
 
 private def latched (mode : UInt64) (count : Nat) (roots : List V) (row : V → Row V) : Task V Unit :=

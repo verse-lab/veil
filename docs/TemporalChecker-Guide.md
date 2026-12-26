@@ -58,8 +58,12 @@ checks feasibility and searches the product with Dijkstra's DFS.
 Both use assembly to reconstruct a counterexample. Veil projects the
 result back to the original model states.
 
-The [compiled adapter](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Compiled/README.md)
-grows storage during exploration. Each search can use up to 63 marks,
+The [compiled adapter](../Veil/Core/Tools/LivenessMC/Assembly/Interned/Compiled/README.md)
+grows storage during exploration. On the Streett route, each successor
+identifies both a model state and a state of the property automaton.
+The search uses those two numbers directly, so the model need not assign
+another ID to each pair. The crossing route still assigns IDs to its
+latched states. Each search can use up to 63 marks,
 including the latch mark where applicable. The Streett route can use
 up to 64 bits in total for fairness options and their marks. Exceeding
 a mask limit raises an error. The default run needs Python 3.10 or later and the usual

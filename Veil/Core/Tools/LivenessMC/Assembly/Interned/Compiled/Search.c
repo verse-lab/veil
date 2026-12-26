@@ -13,6 +13,26 @@ typedef struct { Word status, generation, hash, link, id; } VeilCell;
 enum { VEIL_PAGE = 256 };
 _Static_assert(offsetof(VeilCell, id) == 32, "vertex layout");
 
+/* Search records never move. During pruning, a system ID directly
+   indexes the head of the list of records for that system state. Store
+   both key words in the record itself. The private cell index lets the
+   existing path routines use compact queues and visit stamps on a hit. */
+typedef struct VeilPairCell {
+    VeilCell cell;
+    Word system, property;
+    struct VeilPairCell *next;
+} VeilPairCell;
+
+typedef struct {
+    void **pages;
+    size_t capacity;
+} VeilPages;
+
+struct VeilProducts {
+    VeilPages heads, cells;
+    size_t count;
+};
+
 typedef struct VeilBatches {
     struct VeilBatches *previous;
     Pending *headers;
@@ -22,8 +42,8 @@ typedef struct VeilBatches {
 
 typedef struct {
     Search search;
-    VeilCell **pages;
-    size_t numPages, vertices;
+    VeilPages cells;
+    size_t vertices;
     Word **roots;
     Live *live;
     Word *open;
@@ -44,28 +64,66 @@ static size_t veil_slots(size_t n, size_t stride) {
     return capacity < n || capacity > PTRDIFF_MAX / stride ? 0 : capacity;
 }
 
-/* Pages never move. Edges, live entries, and queued roots keep pointers to
-   the same status words even if the table grows during a model call. */
-static const char *veil_cell(VeilWorkspace *w, Word id, Word hash, Word **result) {
+/* A later branch can start with high system IDs. Allocate the pages
+   themselves only for the IDs reached in this branch. */
+static void *veil_page(VeilPages *storage, size_t page, size_t stride) {
+    if (page >= storage->capacity) {
+        size_t n = veil_slots(page + 1, sizeof(void *));
+        if (!n) return NULL;
+        void **pages = realloc(storage->pages, n * sizeof(void *));
+        if (!pages) return NULL;
+        for (size_t i = storage->capacity; i < n; ++i) pages[i] = NULL;
+        storage->pages = pages;
+        storage->capacity = n;
+    }
+    if (!storage->pages[page]) storage->pages[page] = calloc(VEIL_PAGE, stride);
+    return storage->pages[page];
+}
+
+static void veil_free_pages(VeilPages *storage) {
+    for (size_t i = 0; i < storage->capacity; ++i) free(storage->pages[i]);
+    free(storage->pages);
+}
+
+static VeilPairCell *veil_find_pair(const VeilProducts *p, Word system, Word property) {
+    size_t i = system / VEIL_PAGE;
+    if (i >= p->heads.capacity) return NULL;
+    VeilPairCell **page = p->heads.pages[i];
+    VeilPairCell *v = page ? page[system % VEIL_PAGE] : NULL;
+    while (v && v->property != property) v = v->next;
+    return v;
+}
+
+static const char *veil_pair_cell(VeilProducts *p, const Word *key, Word **result) {
+    Word system = key[0], property = key[1], hash = key[2];
+    VeilPairCell *v = veil_find_pair(p, system, property);
+    if (!v) {
+        VeilPairCell **heads = veil_page(&p->heads, system / VEIL_PAGE, sizeof(*heads));
+        if (!heads || p->count >= PTRDIFF_MAX / sizeof(*v)) return veil_no_room;
+        VeilPairCell *page = veil_page(&p->cells, p->count / VEIL_PAGE, sizeof(*page));
+        if (!page) return veil_no_room;
+        v = &page[p->count % VEIL_PAGE];
+        *v = (VeilPairCell){.cell = {.id = p->count, .hash = hash},
+                            .system = system, .property = property, .next = heads[system % VEIL_PAGE]};
+        heads[system % VEIL_PAGE] = v;
+        ++p->count;
+    }
+    if (v->cell.hash != hash) return "Lasso assembly received inconsistent product hashes";
+    *result = &v->cell.status;
+    return NULL;
+}
+
+static const char *veil_cell(VeilWorkspace *w, VeilProducts *products, const Word *key, Word **result) {
+    if (products) return veil_pair_cell(products, key, result);
+    Word id = key[0], hash = key[1];
     if (id > w->vertices) return "Lasso assembly received a non-contiguous product ID";
-    size_t page = id / VEIL_PAGE;
+    VeilCell *page = veil_page(&w->cells, id / VEIL_PAGE, sizeof(*page));
+    if (!page) return veil_no_room;
+    VeilCell *v = &page[id % VEIL_PAGE];
     if (id == w->vertices) {
-        if (page == w->numPages) {
-            size_t n = veil_slots(page + 1, sizeof(*w->pages));
-            if (!n) return veil_no_room;
-            VeilCell **pages = realloc(w->pages, n * sizeof(*pages));
-            if (!pages) return veil_no_room;
-            w->pages = pages;
-            w->numPages = n;
-        }
-        if (id % VEIL_PAGE == 0) {
-            w->pages[page] = calloc(VEIL_PAGE, sizeof(VeilCell));
-            if (!w->pages[page]) return veil_no_room;
-        }
-        w->pages[page][id % VEIL_PAGE] = (VeilCell){.id = id, .hash = hash};
+        *v = (VeilCell){.id = id, .hash = hash};
         ++w->vertices;
     }
-    VeilCell *v = &w->pages[page][id % VEIL_PAGE];
     if (v->hash != hash) return "Lasso assembly received inconsistent product hashes";
     *result = &v->status;
     return NULL;
@@ -188,13 +246,24 @@ static int veil_pending(VeilWorkspace *w) {
 static const char *veil_supply(VeilWorkspace *w, VeilJob *job) {
     Search *s = &w->search;
     Pass *p = &s->pass;
-    Word query[] = {0, veil_product_id(p->top->slot->status), p->committed};
+    Word *status = p->top->slot->status;
+    Word query[4] = {0};
+    size_t keys = job->products ? 2 : 1;
+    if (job->products) {
+        const VeilPairCell *source = (const VeilPairCell *)status;
+        query[1] = source->system;
+        query[2] = source->property;
+    } else {
+        query[1] = veil_product_id(status);
+    }
+    query[1 + keys] = p->committed;
+    size_t width = keys + 3; /* key, scrambled hash, options, marks */
     const Word *data;
     size_t length;
-    if (!job->query(job->ctx, query, 3, &data, &length))
+    if (!job->query(job->ctx, query, keys + 2, &data, &length))
         return "Lasso assembly model expansion failed";
-    if (length % 4 || (length && !data)) return "Lasso assembly received a malformed row";
-    size_t n = length / 4;
+    if (length % width || (length && !data)) return "Lasso assembly received a malformed row";
+    size_t n = length / width;
     if (!veil_stacks(w, job->mode != 0) || !veil_rows(w, n)) return veil_no_room;
     if (!job->mode) {
         if (p->groups && !veil_pending(w)) return veil_no_room;
@@ -211,16 +280,17 @@ static const char *veil_supply(VeilWorkspace *w, VeilJob *job) {
     } else {
         p->top->size = n;
     }
-    for (size_t i = 0; i < n; ++i, data += 4) {
+    for (size_t i = 0; i < n; ++i, data += width) {
         Word *target;
-        const char *err = veil_cell(w, data[0], data[1], &target);
+        const char *err = veil_cell(w, job->products, data, &target);
         if (err) return err;
-        if (data[3] >> job->markCount) return "Lasso assembly received an out-of-range mark";
+        Word marks = data[width - 1];
+        if (marks >> job->markCount) return "Lasso assembly received an out-of-range mark";
         if (!job->mode) {
-            w->row[i] = (Item){target, data[2], data[3]};
+            w->row[i] = (Item){target, data[width - 2], marks};
         } else {
             p->edges[i] = (Edge){target, 0};
-            p->marks[i] = data[3];
+            p->marks[i] = marks;
         }
     }
     return NULL;
@@ -253,8 +323,9 @@ static const char *veil_read_hit(VeilWorkspace *w, VeilJob *job) {
 static const char *veil_search_body(VeilWorkspace *w, VeilJob *job) {
     Search *s = &w->search;
     Pass *p = &s->pass;
-    if (job->mode > 2 || job->markCount >= 64 ||
-        job->numRoots > PTRDIFF_MAX / (2 * sizeof(Word)) ||
+    size_t rootWidth = job->products ? 3 : 2;
+    if (job->mode > 2 || (job->mode && job->products) || job->markCount >= 64 ||
+        job->numRoots > PTRDIFF_MAX / (rootWidth * sizeof(Word)) ||
         (job->numRoots && !job->roots) || !job->query)
         return "Lasso assembly received an invalid search descriptor";
     Word cycle = (Word)1 << job->markCount;
@@ -276,7 +347,7 @@ static const char *veil_search_body(VeilWorkspace *w, VeilJob *job) {
     w->roots = malloc((job->numRoots ? job->numRoots : 1) * sizeof(Word *));
     if (!w->roots) return veil_no_room;
     for (size_t i = 0; i < job->numRoots; ++i) {
-        const char *err = veil_cell(w, job->roots[2*i], job->roots[2*i+1], &w->roots[i]);
+        const char *err = veil_cell(w, job->products, job->roots + rootWidth*i, &w->roots[i]);
         if (err) return err;
     }
     p->root = w->roots;
@@ -291,7 +362,7 @@ static const char *veil_search_body(VeilWorkspace *w, VeilJob *job) {
         }
         if (event != EMPTY && event != FOUND)
             return "Lasso assembly exhausted its search workspace";
-        job->vertices = w->vertices;
+        job->vertices = job->products ? job->products->count : w->vertices;
         job->count = p->explored;
         job->first = job->mode ? p->explored : s->first;
         job->found = event == FOUND;
@@ -302,20 +373,24 @@ static const char *veil_search_body(VeilWorkspace *w, VeilJob *job) {
 static const char *veil_run_search(VeilJob *job) {
     VeilWorkspace w = {0};
     const char *err = veil_search_body(&w, job);
-    for (size_t i = 0; i * VEIL_PAGE < w.vertices; ++i) free(w.pages[i]);
+    veil_free_pages(&w.cells);
     while (w.batches) {
         VeilBatches *prev = w.batches->previous;
         free(w.batches->headers); free(w.batches->saved);
         free(w.batches);
         w.batches = prev;
     }
-    free(w.pages); free(w.roots); free(w.search.pass.base);
+    free(w.roots); free(w.search.pass.base);
     free(w.live); free(w.open); free(w.edges); free(w.marks);
     free(w.search.buckets); free(w.row);
     return err;
 }
 
 static void veil_free_search(VeilJob *job) {
+    if (job->products) {
+        veil_free_pages(&job->products->heads);
+        veil_free_pages(&job->products->cells);
+    }
     free(job->stem);
     free(job->scc);
     free(job->loop);

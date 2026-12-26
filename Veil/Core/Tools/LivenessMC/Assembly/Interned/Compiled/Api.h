@@ -16,14 +16,17 @@ extern void free(void *);
 extern void *memcpy(void *, const void *, size_t);
 #endif
 
-/* Model data uses dense zero-based IDs. Only the native adapter converts
-   them to pointers. One callback result lives until the next request.
+typedef struct VeilProducts VeilProducts;
+
+/* A paired pruning job uses (dense system ID, property state) as its key.
+   Other jobs supply dense IDs. Only the adapter creates native pointers.
+   One callback result lives until the next request.
    The callback returns 1 for success, 0 to propagate an IO error. */
 typedef struct {
     Word mode, markCount, cycleMask, optionCount, groupCount, allOptions;
     const Word *spec;
     size_t specWords;
-    Word *roots; /* pairs of ID and scrambled hash */
+    Word *roots; /* key followed by the scrambled product hash */
     size_t numRoots;
     void *ctx;
     int (*query)(void *, const Word *, size_t, const Word **, size_t *);
@@ -35,5 +38,6 @@ typedef struct {
     Word committed, selected;
     size_t vertices;
     Word first;
+    VeilProducts *products; /* optional, initially empty, owned by caller */
 } VeilJob;
 #endif
