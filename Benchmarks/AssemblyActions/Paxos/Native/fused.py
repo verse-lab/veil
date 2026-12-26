@@ -97,12 +97,25 @@ def render(arch, module):
             text += (HERE / (module + '.lean.in')).read_text()
     else:
         text = (HERE / (module + '.lean.in')).read_text()
+    if module == 'InsertCompare':
+        # The same lexicographic branch proof at five different offsets.
+        template = (HERE / 'InsertField.lean.in').read_text()
+        fields = [('tag',0), ('acc',16), ('bal',8), ('prior',24), ('value',32), ('equal',0)]
+        proofs = []
+        for (f, off), (nxt, _) in zip(fields, fields[1:]):
+            a,b = ('rank op','rank x') if f == 'tag' else ('op.'+f,'x.'+f)
+            proofs.append(template.replace('@NAME@',f).replace('@NEXT@',nxt)
+                          .replace('@OFF@','+'+str(off) if off else '')
+                          .replace('@A@',a).replace('@B@',b)
+                          .replace('@NUM@',('@{12|10}@' if f=='tag' else '2'))
+                          .replace('@RANK@',', rank' if f=='tag' else ''))
+        text = text.replace('-- @FIELDS@','\n'.join(proofs))
     for key, reg in zip([*(f'R{i}' for i in range(9)), 'H','D','L','V','Q','C','SP'],regs,strict=True):
         text = text.replace(f'@{key}@',reg)
     text = text.replace("@ISA@",arch).replace("@CPU@", "X64" if x else "AArch64")
     text = text.replace("@ABI@", "SysV" if x else "AAPCS64")
     lines = code(arch).splitlines()
-    for name in ['maps']:
+    for name in ['maps', 'insert']:
         if module.lower().startswith(name):
             lines = image._actions(HERE / arch / (name+'.s'), arch).splitlines()
     text = re.sub(r"@pc:(\w+)@", lambda m: str(lines.index(m[1] + ":")), text)

@@ -94,7 +94,7 @@ def main():
                  "PaxosResponderSpec", "PaxosProposeSpec", "PaxosScan"):
         library.compile_module(HERE.parent / f"{name}.lean", root, common_paths, quiet=True)
     for name in ("Rows", "Responses", "Allowed", "PaxosRows", "Tally", "Quorum", "Batch", "Expand", "ExpandMemory", "ExpandStack",
-                 "Maps", "MapsModel"):
+                 "Maps", "MapsModel", "Insert", "InsertModel"):
         library.compile_module(HERE / f"{name}.lean", root, common_paths, quiet=True)
     for isa, cross in targets.items():
         verify(isa, root, paths[isa], cross, args.qemu)

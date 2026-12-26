@@ -34,7 +34,10 @@ def verify(arch, root, paths, cross, qemu):
     out = root / (arch+'State')
     out.mkdir()
     paths = os.pathsep.join([str(out), str(root), paths])
-    for module, units in [('Maps', ['MapsCases', 'MapsProof', 'MapsLink'])]:
+    for module, units in [
+        ('Maps', ['MapsCases', 'MapsProof', 'MapsLink']),
+        ('Insert', ['InsertCompare', 'InsertStore', 'InsertProof', 'InsertLink']),
+    ]:
         exe = build(arch,out,cross,module)
         subprocess.run([*([qemu] if cross else []),exe],check=True)
         library.compile_module(out / f"{module}Image.lean", out, paths, quiet=True)

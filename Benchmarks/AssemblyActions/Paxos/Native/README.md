@@ -66,6 +66,16 @@ one exactly when the output satisfies the model's `TypeOK` invariant.
 [MapsTest.c](MapsTest.c) exercises 3,901 cases including empty inputs
 and a deliberately invalid ballot map.
 
+The paired `paxos_insert` call writes the other part of the successor,
+its ordered message array. The implementation uses one scan and preserves
+the order of constructors and fields in the original `OrdList` instance.
+An existing message is never inserted twice. [InsertLink.lean.in](InsertLink.lean.in)
+proves that the contents, length and end pointer agree with the corresponding
+Veil state. [InsertModel.lean](InsertModel.lean) supplies a verified,
+order-preserving codec for arbitrary nonempty finite domains up to the
+signed comparison bounds. [InsertTest.c](InsertTest.c) compares against
+4,096 independent insertions. It also checks the unfilled tail.
+
 ## Individual assembly routines
 
 | Function | Inputs | Result |
@@ -86,8 +96,8 @@ choices of value, quorum and selected acceptor set. [PaxosRows.lean](PaxosRows.l
 describes the encoding of input arrays and decoding of successors. These
 operations are represented by Lean functions in the proof. The C tests invoke
 the individual functions directly. This benchmark does not yet link their
-calls into a native state-space search. Message insertion and evaluation of
-`Consistency` are separate from the map update.
+calls into a native state-space search. Evaluation of `Consistency` is
+separate from the map update and message insertion.
 
 A message or successor row occupies five 64-bit words giving its tag, ballot,
 acceptor key, prior ballot and optional value key. Tags 1, 2, 3 and 4 stand for

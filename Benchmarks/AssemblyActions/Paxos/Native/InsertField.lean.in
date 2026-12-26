@@ -1,0 +1,44 @@
+private theorem test_@NAME@ (op x : Row) (rest : Ordering)
+    (arg : Cell (b.ptr@OFF@) op.@NAME@ m) (row : Cell (b.src@OFF@) x.@NAME@ m)
+    (safe : (@A@).toNat < 2 ^ 63) (small : (@B@).toNat < 2 ^ 63)
+    (h : At s b m @pc:insert_@NAME@@ t)
+    (next : ∀ u, At s b m @pc:insert_@NEXT@@ u → Run u (At s b m (branch rest))) :
+    Run t (At s b m (branch (thenCmp (@A@) (@B@) rest))) := by
+  rcases t with ⟨a,pc⟩
+  rcases h with ⟨here,hm,fr,hp,hn,ht,hd,pend⟩
+  dsimp only at here hm hp ht
+  subst pc m
+  obtain ⟨_,r⟩ := row
+  obtain ⟨_,o⟩ := arg
+  unfold Run
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ht]; exact o
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact r
+  case h_len => exact Int.toBytes_length _ _
+  kstep @NUM@
+  tactic =>
+  rename_i cmp@{ _|}@
+  have sub : cmp = (@A@) - (@B@) := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl@RANK@]
+    @{all_goals congr 1 <;> apply BitVec.toNat_inj.mp <;>
+      simp [BitVec.toNat_and,BitVec.toNat_sub,Nat.add_comm]|}@
+  have eq : (cmp == @{BitVec.zero 64|0}@) = true ↔ (@A@) = (@B@) := by
+    simp [sub,BitVec.sub_eq_iff_eq_add@{, BitVec.zero|}@]
+  simp only [eq,thenCmp]
+  split
+  · sym only => kstep 0; tactic =>
+    exact next _ ⟨rfl,rfl,fr,hp,hn,ht,hd,pend⟩
+  sym only => kstep @{1|2}@; tactic =>
+  @{have lt : cmp.msb = true ↔ (@A@) < (@B@) := sub ▸ compareWords _ _ safe small|rename_i diff
+  have lt : (diff != 0) = true ↔ (@A@) < (@B@) := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl@RANK@]
+    exact shiftedCompare _ _ safe small}@
+  simp only [lt]
+  split
+  · sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,rfl,fr,hp,hn,ht,hd,pend⟩
+  · sym only => kstep 1; tactic =>
+    exact .done _ ⟨rfl,rfl,fr,hp,hn,ht,hd,pend⟩
