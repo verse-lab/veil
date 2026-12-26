@@ -38,6 +38,12 @@ omit [Inhabited σ] in
 theorem search_eq (t : GenericLasso.Interned.Outer.Cross.Task σ) :
     (query t).result t.starts = t.search := rfl
 
+omit [Inhabited σ] in
+theorem legal {p : Cross.Port σ} {image : Executable} {z : MachineState}
+    {t : GenericLasso.Interned.Outer.Cross.Task σ} (valid : t.Valid)
+    (input : Cross.called p image (query t) t.starts z) : Legal p.arena (query t) :=
+  ⟨input.2.2.1,valid.coherent,valid.bound,input.2.2.2.1,input.2.2.2.2.1⟩
+
 open GenericLasso.Interned.Stack (status statusAt)
 
 def visit (a : DijkstraAux σ) (v : σ) : W :=
@@ -80,6 +86,72 @@ theorem reuse [LawfulBEq σ] {c : Search σ} {a : DijkstraAux σ} {f : Step σ} 
     unfold Search.reusable Search.states
     rw [Recheck.split_status c.ptr _ c.d.unique unique covered,eq,sep_assoc]
     exact ⟨_,rfl⟩
+
+variable [LawfulBEq σ] {c : Search σ} {a : DijkstraAux σ} {f : Step σ} {fs : List (Step σ)}
+    {m : Mem 64} {F : Loop.Region}
+
+private theorem live_read (inv : Invariant c a (f::fs))
+    (memory : (c.reusable a (f::fs) ⋆ F) m) (i : Nat) (lt : i < a.live.size) :
+    Outer.Cross.load m (c.ptr a.live[i]!) = some (.ofNat 64 (i+1)) := by
+  let v := a.live[i]
+  have known : [v] ⊆ c.d.keys := by
+    intro w hw
+    rw [List.mem_singleton] at hw
+    subst w
+    exact inv.live (by simp [v])
+  rw [getElem!_pos a.live i lt]
+  unfold Search.reusable Search.states at memory
+  rw [Recheck.split_status c.ptr _ c.d.unique (by simp) known] at memory
+  simp only [statusAt,sep_assoc,emp_sep] at memory
+  have read := Outer.Cross.load_cell
+    (p := c.ptr v) (v := status a.liveIndex a.dead v) ⟨_,memory⟩
+  rw [status,show a.liveIndex[v]? = some i from (inv.disjoint i lt).1] at read
+  rw [BitVec.ofNat_add]
+  exact read
+
+/-- Two distinct vertices in the open SCC have distinct pointers.
+Equality of their status addresses would force equality of their live
+indices, since neither index wraps at 64 bits. -/
+theorem distinct (inv : Invariant c a (f::fs)) (seen : Readback c a f fs m)
+    (memory : (c.reusable a (f::fs) ⋆ F) m) :
+    ∀ x ∈ dijkstraSccHint a, ∀ y ∈ dijkstraSccHint a, c.ptr x = c.ptr y ↔ x = y := by
+  intro x hx y hy
+  refine ⟨?_,congrArg _⟩
+  obtain ⟨i,_,li,rfl⟩ := (seen.hint x).mp hx
+  obtain ⟨j,_,lj,rfl⟩ := (seen.hint y).mp hy
+  intro eq
+  have one := live_read inv memory i li
+  rw [eq,live_read inv memory j lj,Option.some.injEq,←BitVec.toNat_inj,
+    BitVec.toNat_ofNat,BitVec.toNat_ofNat] at one
+  have bound := inv.count
+  rw [Nat.mod_eq_of_lt (by omega : j+1 < 2 ^ 64),
+    Nat.mod_eq_of_lt (by omega : i+1 < 2 ^ 64)] at one
+  rw [Nat.succ.inj one]
+
+/-- The caller chooses the scratch layout. The graph, threshold,
+pointer representation and row bounds come from the original search. -/
+def storage {t : GenericLasso.Interned.Outer.Cross.Task σ} (legal : Legal c (query t))
+    (inv : Invariant c a (f::fs)) (seen : Readback c a f fs m)
+    (memory : (c.reusable a (f::fs) ⋆ F) m)
+    (nonzero : ∀ v ∈ c.d.keys, c.ptr v ≠ 0)
+    (p roots queue gen base : W) (cursor : p+144 ≠ 0) :
+    GenericLasso.Interned.Outer.Cross.Task.Storage t a where
+  ptr := c.ptr
+  unique := distinct inv seen memory
+  nonzero := fun v h => nonzero v (seen.known _ h)
+  degree := by
+    intro v h
+    have le := legal.degree v (seen.known _ h)
+    rw [show ((query t).expand v).1 = (query t).succs v from congrArg Prod.fst (legal.coherent v)] at le
+    have bound := c.d.edges
+    rw [Nat.succ_mul] at bound
+    exact Nat.lt_of_le_of_lt le (by omega)
+  p := p
+  cursor := cursor
+  roots := roots
+  queue := queue
+  gen := gen
+  base := base
 
 variable {α : Type} [BEq α] [Hashable α] [Inhabited α] [LawfulBEq α]
 open GenericLasso.Interned.@ARCH@.Path.Build
@@ -126,7 +198,7 @@ theorem report {out : Outer.Cross.Output α}
 
 open Lean in
 run_meta do
-  for decl in [``report,``search_eq,``reuse] do
+  for decl in [``report,``search_eq,``reuse,``distinct,``storage,``legal] do
     let used ← collectAxioms decl
     unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
       throwError "Unexpected axioms in {decl}: {used}"

@@ -39,8 +39,11 @@ def Engine.Sound : Prop :=
   ∀ (p : e.port) {g : GenericLasso.Interned.Outer.Cross.Task σ} {z},
     g.Valid → e.called p g z → Eventually (step1 image) (e.returned p g g.search) z
 
+/-- A caller only resumes for the answer actually produced by this
+task. The equality comes from the machine proof at the call site. -/
 def Invoke (k : Task.Answer σ → MachineState → Prop) (s : MachineState) : Prop :=
-  ∃ p, e.called p t s ∧ ∀ r z, e.returned p t r z → Eventually (step1 image) (k r) z
+  ∃ p, e.called p t s ∧ ∀ r z, t.Valid → t.search = r →
+    e.returned p t r z → Eventually (step1 image) (k r) z
 
 variable {e image t} {s : MachineState}
 
@@ -49,12 +52,12 @@ theorem Invoke.run {k : Task.Answer σ → MachineState → Prop}
     (search : e.Sound image) (valid : t.Valid) (start : Invoke e image t k s) :
     Eventually (step1 image) (k t.search) s := by
   obtain ⟨p,call,resume⟩ := start
-  exact eventually_trans _ _ _ _ (search p valid call) (resume _)
+  exact eventually_trans _ _ _ _ (search p valid call) (fun z => resume _ z valid rfl)
 
 variable (image t)
 
 /-- Conditions at the entry to the actual linked path builder. A
-continuation may inspect the memory returned for any cycle. -/
+continuation receives the exact cycle and its storage bounds. -/
 def Reconstruct (aux : DijkstraAux σ) (anchor : σ) (stem : List σ)
     (k : EmptinessResult σ → MachineState → Prop) (s : MachineState) : Prop :=
   ∀ inside : anchor ∈ (t.graph aux anchor).scc, ∃ store : Task.Storage t aux,
@@ -65,7 +68,8 @@ def Reconstruct (aux : DijkstraAux σ) (anchor : σ) (stem : List σ)
       s = entry a.orig ∧ a.phase = 0 ∧
       a.Called d.p (layoutAt d (init (d.ptr d.g.anchor) d.base t.count) w (wordsAt d.base slots)) ∧
       Handler d permit image ∧ permit a ∧
-      ∀ loop z, loop.length < 2 ^ 60 → (∀ v ∈ loop, v ∈ d.g.scc) → Delivered d loop permit z →
+      ∀ loop z, loop = t.cycle aux anchor → loop.length < 2 ^ 60 →
+        (∀ v ∈ loop, v ∈ d.g.scc) → Delivered d loop permit z →
         Eventually (step1 image) (k (.nonEmpty stem (anchor :: loop))) z
 
 variable (e)
@@ -99,7 +103,7 @@ theorem Check.run {k : EmptinessResult σ → MachineState → Prop}
     rw [pc]
     exact eventually_trans _ _ _ _
       (linked_reconstruct_with_handler (store.network inside) t.count fit w space fresh slots
-        room short a phase call image path permit handler init).2 (fun z => rest _ z facts.1 facts.2)
+        room short a phase call image path permit handler init).2 (fun z => rest _ z rfl facts.1 facts.2)
 
 variable (image) (sys : Engine (σ × Bool)) (prod : Engine ((σ × Nat) × Bool))
     (initial : List σ) (step : LSys.StepFn Nat σ) (d : Disjunct) (a : TGBA Nat)

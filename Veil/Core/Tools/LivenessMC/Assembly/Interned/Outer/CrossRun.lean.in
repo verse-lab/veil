@@ -34,7 +34,7 @@ def offset (k : Nat) : EmptinessResult (Vertex σ) → EmptinessResult (Vertex �
   | .empty n => .empty (k+n)
   | .nonEmpty s l => .nonEmpty s l
 
-variable [BEq σ] [Hashable σ] (image : Executable)
+variable [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ] (image : Executable)
     (sys : Engine (σ × Bool)) (prod : Engine (Vertex σ))
     (initial : List σ) (step : LSys.StepFn Nat σ) (a : TGBA Nat)
 
@@ -63,7 +63,7 @@ def Called (φ : Formula Nat) (s : MachineState) :=
 
 variable {out image sys prod initial step a} {s : MachineState}
 
-omit [BEq σ] [Hashable σ] in
+omit [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ] in
 theorem Stop.run {stem loop : List (Vertex σ)} {total i n : Nat}
     (branch : Embedded BranchImage.code.toExecutable image) (start : Stop out stem loop total i n s) :
     Eventually (step1 image) (Returned out (.nonEmpty stem loop)) s := by
@@ -76,7 +76,7 @@ theorem Stop.run {stem loop : List (Vertex σ)} {total i n : Nat}
   repeat rw [←sep_assoc] at mem
   exact ⟨exit,code,fields _ _ mem⟩
 
-variable [LawfulBEq σ] [LawfulHashable σ] [Inhabited σ]
+variable [Inhabited σ]
 
 theorem Feed.run {ds : List Disjunct} {i total delta : Nat} {kept : Formula Nat}
     (path : Embedded PathImage.code.toExecutable image)

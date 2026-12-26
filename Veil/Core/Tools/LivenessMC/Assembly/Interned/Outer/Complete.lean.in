@@ -35,7 +35,7 @@ def readResult : {route : Bool} → Output σ route → MachineState → Option 
   | true, out => Native.readResult out
   | false, out => Outer.Cross.readResult out
 
-variable (image : Executable) (system : Engine (σ × Bool))
+variable [LawfulBEq σ] [LawfulHashable σ] (image : Executable) (system : Engine (σ × Bool))
     (product : Engine ((σ × Nat) × Bool)) (step : LSys.StepFn Nat σ)
     (φ : Formula Nat) (initial : List σ)
 
@@ -45,7 +45,7 @@ def Enter : {route : Bool} → Output σ route → MachineState → Prop
   | true, out => Native.Start out image step φ initial
   | false, out => Outer.Cross.Called out image system product initial step φ
 
-variable {image system product step φ initial} [LawfulBEq σ] [LawfulHashable σ] [Inhabited σ]
+variable {image system product step φ initial} [Inhabited σ]
     {edge : Nat → Bool} {s : MachineState}
 
 theorem run_fair {route : Bool} {out : Output σ route}
