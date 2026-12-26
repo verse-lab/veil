@@ -13,5 +13,7 @@ pick_loop:
   sub x1, x1, #1
   b pick_loop
 pick_done:
+  mov x2, x0
   mov x0, x1
+  mov x1, x2
   ret

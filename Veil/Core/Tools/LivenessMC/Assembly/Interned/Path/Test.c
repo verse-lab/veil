@@ -3,6 +3,9 @@
 #include <stdio.h>
 
 static void check_pick(void) {
+    Word src[2] = {0}, dst[2] = {0};
+    assert(lasso_probe(NULL, 0, 0, 0, src, src).match);
+    assert(!lasso_probe(NULL, 0, 0, 0, src, dst).match);
     PathEdge row[] = {{0, 0, 0}, {0, 1, 0}, {0, 1, 2}, {0, 0, UINT64_C(1) << 63}};
     assert(!lasso_pick(NULL, 0, -1, -1));
     for (Word n = 0; n <= 4; ++n) {
@@ -11,6 +14,10 @@ static void check_pick(void) {
             Word j = 0;
             while (j < n && !(row[j].low & lo) && !(row[j].high & hi)) ++j;
             assert(lasso_pick(row, n, lo, hi) == n - j);
+            Probe edge = lasso_probe(row, n, lo, hi, src, NULL);
+            assert(edge.match == n - j && edge.edge == row + j);
+            Probe first = lasso_probe(row, n, lo, hi, NULL, NULL);
+            assert(first.match == n && first.edge == row);
         }
     }
     assert(lasso_pick(row, 4, -1, -1) == 3);
@@ -56,7 +63,8 @@ static void check_bfs(void) {
             if (n == BFS_PROBE) {
                 Word *v = ctx.probe->target;
                 probes++;
-                n = lasso_bfs(NULL, v == target[test], &ctx, n, gen, stamp);
+                Probe hit = lasso_probe(NULL, 0, 0, 0, v, target[test]);
+                n = lasso_bfs(NULL, hit.match, &ctx, n, gen, stamp);
             } else {
                 Word *v = ctx.head->target;
                 expansions++;

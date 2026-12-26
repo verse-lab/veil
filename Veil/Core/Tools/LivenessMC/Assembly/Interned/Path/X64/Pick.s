@@ -14,5 +14,6 @@ pick_loop:
   subq $1, %rsi
   jmp pick_loop
 pick_done:
+  movq %rdi, %rdx
   movq %rsi, %rax
   ret

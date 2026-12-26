@@ -157,7 +157,7 @@ def Target (orig : MachineData) (c : W) (x : Cursor) (R : Region)
     (yes : Bool) (s : MachineState) :=
   s.pc = code.toExecutable.addrOf @pc:bfs_target@ ∧ frame orig s.data ∧
   (x.atMem c ⋆ R) s.data.dmem ∧ s.data.regs.@{rax|X8}@.toBitVec = c ∧
-  s.data.regs.@LEN@.toBitVec = (if yes then 1 else 0)
+  (s.data.regs.@LEN@.toBitVec ≠ 0 ↔ yes)
 
 private theorem answer (orig : MachineData) (c : W) (x : Cursor) (R : Region) (yes : Bool) :
     ∀ s, Target orig c x R yes s →
@@ -169,7 +169,7 @@ private theorem answer (orig : MachineData) (c : W) (x : Cursor) (R : Region) (y
   sym only => kstep @{2|1}@; tactic =>
   rename_i v @FLAGS@
   have hit : @NEZERO@ = true ↔ yes := by
-    cases yes <;> simp (config := {zetaDelta := true}) [hn@BV@]
+    simp (config := {zetaDelta := true}) [@{BitVec.zero|ne_eq}@];exact hn
   cases yes
   case true =>
     simp only [hit,Cursor.answer,ite_true]
@@ -241,7 +241,7 @@ def rowArgs (t : MachineData) (c p : W) (n : Nat) (gen stamp : W) (seed : Bool) 
   t.regs.@{r9|X5}@.toBitVec = stamp
 
 def replyArgs (t : MachineData) (c : W) (yes : Bool) :=
-  t.regs.@LEN@.toBitVec = (if yes then 1 else 0) ∧ t.regs.@LOW@.toBitVec = c ∧
+  (t.regs.@LEN@.toBitVec ≠ 0 ↔ yes) ∧ t.regs.@LOW@.toBitVec = c ∧
   t.regs.@ALIVE@.toBitVec = 1
 
 private theorem enter (t : MachineData) (c : W) (x : Cursor) {R : Region} (p : W)
