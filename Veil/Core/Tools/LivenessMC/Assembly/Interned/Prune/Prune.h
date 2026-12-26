@@ -1,0 +1,15 @@
+#ifndef VEIL_LASSO_PRUNE_H
+#define VEIL_LASSO_PRUNE_H
+#include "../Pass.h"
+
+typedef struct Pending Pending;
+struct Pending {
+    Pending *next;
+    Word committed, todo;
+    Word **roots, **end;
+};
+typedef struct { Pending *component; Word regions; } Candidate;
+_Static_assert(offsetof(Pending, todo) == 16 && offsetof(Pending, roots) == 24, "pending layout");
+Pending **lasso_offer(Pending **tail, Pending *fresh, Word committed, Word selected);
+Candidate lasso_next(Pending **head);
+#endif
