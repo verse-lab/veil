@@ -12,8 +12,8 @@ public import Veil.Frontend.DSL.State.Types
 /-! # Running the model checker on a Veil module
 
 The search of `Lace` runs on `toLace`. The rest is what Veil adds to it: the statistics of a
-module's labels in a vector, the progress of the search in Veil's progress registry, and the picks
-of a counterexample trace. -/
+module's labels in a vector, the progress of the search in Veil's progress registry, the picks of a
+counterexample trace, and the JSON of the result. -/
 
 namespace Veil.ModelChecker.Concrete
 
@@ -30,27 +30,43 @@ instance [instf : FinEncodableInjOnly κ] [inste : Enumeration κ] : Lace.LabelT
   zipWith f vec1 vec2 := vec1.zipWith f vec2
   toList vec := inste.allValues.map fun label => (label, vec[instf.encode label])
 
-/-- The result of a search of `toLace`, as `#model_check` gives it. The picks of the states of a trace
-come from `pickSource`, which is built only then. -/
-def ofLace {ρ σ κ σₕ : Type} [Display ρ] [Display σ] [Display κ] [Lace.StateFingerprint σ σₕ]
-    (th : ρ) (pickSource : Unit → PickSource σ κ) :
-    Lace.Result σ κ σₕ (StateViolation κ σ) → ModelCheckingResult σₕ
-  | .foundViolation x v t =>
-    .foundViolation x v.kind (some (traceToJson th t v (picksOfLast (σₕ := σₕ) (pickSource ()))))
-  | .normal distinctStates => .noViolationFound distinctStates .exploredAllReachableStates
-  | .reachedDepthBound depth distinctStates =>
-    .noViolationFound distinctStates (.earlyTermination (.reachedDepthBound depth))
-  | .cancelled => .cancelled
+/-- What `#model_check` finds. The caller makes the JSON of it, so only the caller needs `Display`
+for the theory and the states. -/
+inductive CheckResult (ρ σ κ σₕ : Type) where
+  /-- The theory violates these assumptions, and nothing was explored. -/
+  | assumptionFailure (violates : List Lean.Name)
+  /-- The result of the search. The JSON of a trace also shows the theory, and the picks that led to
+  its states, which come from `pickSource`. -/
+  | searched (result : Lace.Result σ κ σₕ (StateViolation κ σ)) (theory : ρ)
+      (pickSource : Unit → PickSource σ κ)
+
+open Lean in
+instance {ρ σ κ σₕ : Type} [Display ρ] [Display σ] [Display κ] [Lace.StateFingerprint σ σₕ] [ToJson σₕ] :
+    ToJson (CheckResult ρ σ κ σₕ) where
+  toJson
+    | .assumptionFailure violates => foundViolationJson (assumptionFailureJson violates)
+    | .searched (.foundViolation x v t) th pickSource =>
+      foundViolationJson (toJson v) (traceToJson th t v (picksOfLast (σₕ := σₕ) (pickSource ()))) (toJson x)
+    | .searched (.normal distinctStates) .. => Json.mkObj
+        [ ("result", "no_violation_found"),
+          ("explored_states", toJson distinctStates),
+          ("termination_reason", Json.mkObj [("kind", "explored_all_reachable_states")]) ]
+    | .searched (.reachedDepthBound depth distinctStates) .. => Json.mkObj
+        [ ("result", "no_violation_found"),
+          ("explored_states", toJson distinctStates),
+          ("termination_reason", Json.mkObj
+            [ ("kind", "early_termination"),
+              ("condition", Json.mkObj [("kind", "reached_depth_bound"), ("depth", toJson depth)]) ]) ]
+    | .searched .cancelled .. => Json.mkObj [("result", "cancelled")]
 
 /-- `Lace.findReachableThen` for Veil's commands. The assumptions are checked first: if the theory
 violates any, nothing is explored. The state constraints apply before the search, so a state whose
 successors are all dropped has none, which can be a deadlock. The search reports to the progress
-instance `progressInstanceId`, and `finish` gets the result as JSON, with the picks of the states of
-a trace. -/
+instance `progressInstanceId`, and `finish` gets the result, with `pickSource` restricted in the same way. -/
 def findReachableThen {ρ σ κ σₕ α : Type} {m : Type → Type}
   [Monad m] [MonadLiftT BaseIO m] [MonadLiftT IO m]
   [∀ α, Lean.Order.CCPO (m α)] [Lean.Order.MonoBind m]
-  {T : Type → Type} [Lace.LabelTable κ T] [Display ρ] [Display σ] [Display κ]
+  {T : Type → Type} [Lace.LabelTable κ T] [Display κ]
   {th : ρ}
   (sys : EnumerableTransitionSystem ρ (List ρ) σ (List σ) Int κ (Transitions κ Int σ) th)
   -- The initial states and transitions of `sys` computed with the picks logged (`LogSwitch`), which
@@ -58,20 +74,18 @@ def findReachableThen {ρ σ κ σₕ α : Type} {m : Type → Type}
   -- that it is built only when there is a trace.
   (pickSource : Unit → PickSource σ κ)
   [fp : Lace.StateFingerprint σ σₕ] {ShardOf : Type → Type} [Membership σₕ (ShardOf (Lace.LogEntry σₕ κ))]
-  [MapShard σₕ (Lace.LogEntry σₕ κ) (ShardOf (Lace.LogEntry σₕ κ))] [Inhabited σₕ] [Lean.ToJson σₕ]
+  [MapShard σₕ (Lace.LogEntry σₕ κ) (ShardOf (Lace.LogEntry σₕ κ))]
   (params : SearchParameters ρ σ)
   (parallelCfg : Option Lace.ParallelConfig)
   (progressInstanceId : Nat)
   (cancelToken : IO.CancelToken)
-  (finish : Lean.Json → m α) : m α := do
+  (finish : CheckResult ρ σ κ σₕ → m α) : m α := do
   let assumptionViolations := params.violatedAssumptions th
   unless assumptionViolations.isEmpty do
     setViolationFound progressInstanceId
-    return ← finish <| Lean.toJson <|
-      ModelCheckingResult.foundViolation (default : σₕ) (.assumptionFailure assumptionViolations) none
+    return ← finish (.assumptionFailure assumptionViolations)
   Lace.findReachableThen (σₕ := σₕ) (ShardOf := ShardOf) (monitor := progressMonitor progressInstanceId cancelToken)
     (toLace (restrictSystemByStateConstraints sys params th) params) parallelCfg fun result =>
-      let pickSource := fun _ => (pickSource ()).restrictByStateConstraints params th
-      finish (Lean.toJson (ofLace th pickSource result))
+      finish <| .searched result th fun _ => (pickSource ()).restrictByStateConstraints params th
 
 end Veil.ModelChecker.Concrete

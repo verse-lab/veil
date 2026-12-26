@@ -49,7 +49,7 @@ def checkAllWithProgress [ToJson ρ] [ToJson σ]
   | violates@(_ :: _) =>
       setViolationFound instanceId
       return Json.mkObj [("result", "found_violation"),
-        ("violation", Json.mkObj [("kind", "assumption_failure"), ("violates", toJson violates)])]
+        ("violation", assumptionFailureJson violates)]
   | [] => pure ()
   let checkpoint : HandoffCheckpoint ← do
     match ← getHandoffState instanceId with

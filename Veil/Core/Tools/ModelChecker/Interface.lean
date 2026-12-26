@@ -33,69 +33,18 @@ structure TheoryProperty (ρ : Type) where
 def TheoryProperty.holdsOn (p : TheoryProperty ρ) (th : ρ) : Bool :=
   @decide (p.property th) (p.decidable th)
 
-inductive ViolationKind where
-  | assumptionFailure (violates : List Name)
-  | safetyFailure (violates : List Name)
-  | deadlock
-  /-- An assertion (require/assert) in the code failed during execution. -/
-  | assertionFailure (exceptionId : Int)
-deriving Inhabited, Hashable, BEq, Repr
+/-- The JSON of a result that reports `violation`, itself given as JSON. `ModelCheckingResult` in
+`widget/src/traceDisplay.tsx` is the type of the results of all commands, as the widget reads them. -/
+def foundViolationJson (violation : Json) (trace stateFingerprint : Json := .null) : Json :=
+  Json.mkObj
+    [ ("result", "found_violation"),
+      ("violation", violation),
+      ("trace", trace),
+      ("state_fingerprint", stateFingerprint) ]
 
-instance : ToJson ViolationKind where
-  toJson
-    | .assumptionFailure violates => Json.mkObj [("kind", "assumption_failure"), ("violates", toJson violates)]
-    | .safetyFailure violates => Json.mkObj [("kind", "safety_failure"), ("violates", toJson violates)]
-    | .deadlock => Json.mkObj [("kind", "deadlock")]
-    | .assertionFailure exId => Json.mkObj [("kind", "assertion_failure"), ("exception_id", toJson exId)]
-
-/-- A condition under which the state exploration should be terminated early,
-i.e. before full state space is explored. -/
-inductive EarlyTerminationReason (σₕ : Type) where
-  | foundViolatingState (fp : σₕ) (violates : List Name)
-  | deadlockOccurred (fp : σₕ)
-  | assertionFailed (fp : σₕ) (exceptionId : Int)
-  | reachedDepthBound (depth : Nat)
-  | cancelled
-deriving Inhabited, Hashable, BEq, Repr
-
-instance [ToJson σₕ] : ToJson (EarlyTerminationReason σₕ) where
-  toJson
-    | .foundViolatingState fp violates => Json.mkObj [("kind", "found_violating_state"), ("state_fingerprint", toJson fp), ("violates", toJson violates)]
-    | .deadlockOccurred fp => Json.mkObj [("kind", "deadlock_occurred"), ("state_fingerprint", toJson fp)]
-    | .assertionFailed fp exId => Json.mkObj [("kind", "assertion_failed"), ("state_fingerprint", toJson fp), ("exception_id", toJson exId)]
-    | .reachedDepthBound depth => Json.mkObj [("kind", "reached_depth_bound"), ("depth", toJson depth)]
-    | .cancelled => Json.mkObj [("kind", "cancelled")]
-
-inductive TerminationReason (σₕ : Type) where
-  | exploredAllReachableStates
-  | earlyTermination (condition : EarlyTerminationReason σₕ)
-deriving Inhabited, Hashable, BEq, Repr
-
-instance [ToJson σₕ] : ToJson (TerminationReason σₕ) where
-  toJson
-    | .exploredAllReachableStates => Json.mkObj [("kind", "explored_all_reachable_states")]
-    | .earlyTermination condition => Json.mkObj [("kind", "early_termination"), ("condition", toJson condition)]
-
-/-- The result of a command, as its JSON gives it. -/
-inductive ModelCheckingResult (σₕ : Type) where
-  /-- A violation, with the JSON of the trace that leads to it, if any. -/
-  | foundViolation (fp : σₕ) (violation : ViolationKind) (viaTrace : Option Json)
-  | noViolationFound (exploredStates : Nat) (terminationReason : TerminationReason σₕ)
-  | cancelled
-deriving Inhabited
-
-instance [ToJson σₕ] : ToJson (ModelCheckingResult σₕ) where
-  toJson
-    | .foundViolation fp violation trace => Json.mkObj
-        [ ("result", "found_violation"),
-          ("violation", toJson violation),
-          ("trace", toJson trace),
-          ("state_fingerprint", toJson fp) ]
-    | .noViolationFound exploredStates reason => Json.mkObj
-        [ ("result", "no_violation_found"),
-          ("explored_states", toJson exploredStates),
-          ("termination_reason", toJson reason) ]
-    | .cancelled => Json.mkObj [("result", "cancelled")]
+/-- The JSON of a violation: the theory does not satisfy the assumptions `violates`. -/
+def assumptionFailureJson (violates : List Name) : Json :=
+  Json.mkObj [("kind", "assumption_failure"), ("violates", toJson violates)]
 
 structure SearchParameters (ρ σ : Type) where
   /-- Assumptions that the concrete theory supplied to the model checker must
@@ -145,8 +94,5 @@ def violatedInvariantNames {ρ σ : Type}
   (params : SearchParameters ρ σ) (th : ρ) (st : σ) : List Lean.Name :=
   params.invariants.filterMap fun p =>
     if !p.holdsOn th st then some p.name else none
-
--- class ModelChecker (ts : TransitionSystem ρ σ l) where
---   isReachable : SearchParameters ρ σ → Option ParallelConfig → ModelCheckingResult ρ σ l σₕ
 
 end Veil.ModelChecker
