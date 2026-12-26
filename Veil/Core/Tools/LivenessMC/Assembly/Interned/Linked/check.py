@@ -30,6 +30,7 @@ def driver(name, file):
 prune = driver("lasso_prune", "Prune/check.py")
 path = driver("lasso_path", "Path/verify.py")
 outer = driver("lasso_outer", "Outer/check.py")
+dijkstra = driver("lasso_cross", "Cross/verify.py")
 native_proofs = driver("lasso_native", "Native/proofs.py")
 
 
@@ -80,16 +81,22 @@ def sections(arch, out):
     handoff = path.handoff(arch)
     (out / "handoff.s").write_text(function(["lasso_begin_report"], handoff))
     full = complete + handoff
-    if len(labels(full)) != len(set(labels(full))):
+    crossing, _ = dijkstra.program(arch)
+    (out / "cross.s").write_text(function(["lasso_cross", "lasso_cross_update"], crossing))
+    single = full + crossing
+    if len(labels(single)) != len(set(labels(single))):
         raise ValueError("duplicate label in combined image")
     assembly = "".join((out / f"{part}.s").read_text() for part in ("search", "path", "branches"))
     assembly = function(["lasso_combined"], "lasso_combined:\n" + assembly) + (out / "handoff.s").read_text()
+    assembly = function(["lasso_full"], "lasso_full:\n" + assembly) + (out / "cross.s").read_text()
     (out / "combined.s").write_text(".text\n.balign 4\n" +
-        function(["lasso_full"], "lasso_full:\n" + assembly) +
+        function(["lasso_single"], "lasso_single:\n" + assembly) +
         '.section .note.GNU-stack,"",%progbits\n')
     programs = {
         "CombinedImage": ("lasso_combined", complete, None),
         "HandoffImage": ("lasso_full", full, None),
+        "DijkstraImage": ("lasso_cross", crossing, None),
+        "SingleImage": ("lasso_single", single, None),
         "DriveImage": ("lasso_search_image", search, 0),
         "PassImage": ("lasso_pass", code, 0),
         "PruneImage": ("lasso_offer", queue, len(code.splitlines())),
@@ -110,7 +117,7 @@ def build(arch, out, cross):
     # The existing tests run as separate commands of the same executable.
     sources = []
     for group, folder in (("pass", BASE), ("search", prune.HERE),
-                          ("path", path.HERE), ("branches", outer.HERE)):
+                          ("path", path.HERE), ("branches", outer.HERE), ("cross", dijkstra.HERE)):
         test = (folder / "Test.c").read_text()
         # A renamed C main no longer has the implicit return of zero.
         test = test.replace("int main(", f"int test_{group}(", 1).rstrip()
@@ -131,7 +138,19 @@ def build(arch, out, cross):
         text = text.replace("public import PassEncoding", "public import LinkedSize\npublic import PassEncoding")
         text = text.replace("no_overflow := by decide +kernel",
             "no_overflow := by rw [GenericLasso.Interned.LinkedSize.size]; decide +kernel")
-        if name == "HandoffImage":
+        if name == "SingleImage":
+            split = len(programs["HandoffImage"][1].splitlines())
+            text = text.replace("public import PassEncoding",
+                "public import HandoffImage\npublic import DijkstraImage\npublic import PassEncoding")
+            text = re.sub(r"def code : Program := ⸨prog\|.*?⸩",
+                "def code : Program := HandoffImage.code ++ DijkstraImage.code", text, flags=re.S)
+            if arch == "X64":
+                text = re.sub(r"def widths .*\ndef width .*", f"def width (i : Nat) := "
+                    f"if i < {split} then HandoffImage.width i else DijkstraImage.width (i - {split})", text)
+                text = text.replace("instrSize_pos _ := Nat.le_max_left _ _",
+                    "instrSize_pos i := by unfold width; split; exact HandoffImage.layout.instrSize_pos i; "
+                    f"exact DijkstraImage.layout.instrSize_pos (i - {split})")
+        elif name == "HandoffImage":
             split = len(programs["CombinedImage"][1].splitlines())
             text = text.replace("public import PassEncoding", "public import CombinedImage\npublic import PassEncoding")
             quote = re.search(r"def code : Program := ⸨prog\|(.*?)⸩", text, flags=re.S)
@@ -144,7 +163,7 @@ def build(arch, out, cross):
                     f"def width (i : Nat) := if i < {split} then CombinedImage.width i else max 1 (widths[i]?.getD 0)")
                 text = text.replace("instrSize_pos _ := Nat.le_max_left _ _",
                     "instrSize_pos i := by unfold width; split <;> exact Nat.le_max_left _ _")
-        elif arch == "X64":
+        elif arch == "X64" and name != "DijkstraImage":
             # Use one width schedule across all projections. Packed nibbles
             # avoid quadratic reduction of list indexing in the Lean kernel.
             if name == "CombinedImage":
@@ -174,7 +193,7 @@ end CombinedWidth
     for src in out.glob("Path*.lean"):
         if src.name != "PathImage.lean":
             src.write_text(rename(src.read_text(), renamed))
-    print(f"{arch} linked {len(programs['HandoffImage'][1].splitlines())} directives in {exe}", flush=True)
+    print(f"{arch} linked {len(programs['SingleImage'][1].splitlines())} directives in {exe}", flush=True)
     return exe, programs
 
 
@@ -187,7 +206,7 @@ def reference(paths, trials):
         return lines
 
     cycles = [line.split("|") for line in run(path.HERE / "Cycle.lean")]
-    return (run(BASE / "Oracle.lean"), run(prune.HERE / "Recheck.lean"),
+    return (run(BASE / "Oracle.lean"), run(prune.HERE / "Recheck.lean"), run(dijkstra.HERE / "Oracle.lean"),
             "".join(params + "\n" for params, _ in cycles), [cycle for _, cycle in cycles])
 
 
@@ -203,21 +222,22 @@ def exercise(arch, exe, cross, qemu, expected):
                 raise ValueError(f"{arch} {suite} mismatch at trial {i}\nLean {want}\nAssembly {got}")
         print(f"{arch} {suite} matched Lean for {len(actual)} trials", flush=True)
 
-    passes, searches, data, cycles = expected
+    passes, searches, crossings, data, cycles = expected
     verify("pass", str(len(passes)), passes)
     verify("search", str(len(searches)), searches)
     verify("path", "trial", cycles, data)
+    verify("cross", str(len(crossings)), crossings)
 
 
 def mutation_tests(arch, exe, out, programs):
     """Faults in any of the three ranges must invalidate the full quotation."""
     machine = image.TARGETS[arch][1]
-    full, body, _ = programs["HandoffImage"]
+    full, body, _ = programs["SingleImage"]
     original = bytearray(exe.read_bytes())
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         tmp = Path(tmp)
         changed = tmp / "changed"
-        for symbol in ("lasso_search_image", "lasso_offer", "lasso_pick", "lasso_branches", "lasso_begin_report"):
+        for symbol in ("lasso_search_image", "lasso_offer", "lasso_pick", "lasso_branches", "lasso_begin_report", "lasso_cross"):
             offset, _, _ = image.function(exe, machine, symbol)
             original[offset] ^= 1
             changed.write_bytes(original)
@@ -229,7 +249,7 @@ def mutation_tests(arch, exe, out, programs):
                     raise
             else:
                 raise ValueError(f"{arch} failed to reject modified {symbol}")
-    print(f"{arch} rejected changed search, queue, path, branch and wrapper bytes", flush=True)
+    print(f"{arch} rejected changed search, queue, path, branch, wrapper and crossing bytes", flush=True)
 
 
 def joined(root, arch, path):
@@ -240,7 +260,7 @@ def verify_image(arch, out, search, programs):
     library.compile_module(BASE / "Encoding" / f"PassEncoding{arch}.lean", out, search, quiet=True)
     if arch == "X64":
         library.compile_module(out / "CombinedWidth.lean", out, search, quiet=True)
-    aggregates = ["CombinedImage", "HandoffImage"]
+    aggregates = ["CombinedImage", "HandoffImage", "SingleImage"]
     for name in [n for n in programs if n not in aggregates] + aggregates:
         library.compile_module(out / f"{name}.lean", out, search, quiet=True)
     src = out / "Combined.lean"
@@ -251,6 +271,12 @@ def verify_image(arch, out, search, programs):
              if arch == "X64" else "rfl")
     src = out / "Handoff.lean"
     source = (HERE / "Handoff.lean.in").read_text().replace("@WIDTH@", proof)
+    src.write_text(dfs.render(arch, source, []))
+    library.compile_module(src, out, search)
+    src = out / "Single.lean"
+    source = (HERE / "Single.lean.in").read_text()
+    source = re.sub(r"@\{(.*?)\|(.*?)\}@", lambda m: m[1] if arch == "X64" else m[2], source, flags=re.S)
+    source = source.replace("@SPLIT@", str(len(programs["HandoffImage"][1].splitlines())))
     src.write_text(dfs.render(arch, source, []))
     library.compile_module(src, out, search)
 
@@ -289,14 +315,19 @@ def components(root, targets, paths, native, programs):
                    "OuterResult", "OuterCross", "OuterDijkstra", "OuterVeil", "Interner", "Branch"):
         library.compile_module(outer.HERE / f"{module}.lean", root, shared, quiet=True)
 
+    dijkstra.verify_common(root, shared)
+
     def verify_outer(arch):
         out = root / arch
         search = joined(root, arch, paths[arch])
         body = programs[arch]["BranchImage"][1]
         outer.verify_proofs(arch, out, search, body)
         path.render_handoff(arch, out, programs[arch]["HandoffImage"][1])
-        library.compile_module(out / "PathBuilderHandoff.lean", out, search, quiet=True)
+        for stem in ("Handoff", "ABI", "Adapter"):
+            library.compile_module(out / f"PathBuilder{stem}.lean", out, search, quiet=True)
+        dijkstra.verify_proofs(arch, out, search)
         native_proofs.verify(arch, out, search)
+        outer.verify_top(arch, out, search, body)
 
     together(targets, verify_outer)
 

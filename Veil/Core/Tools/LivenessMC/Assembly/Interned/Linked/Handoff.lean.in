@@ -19,7 +19,7 @@ set_option maxRecDepth 32768
 
 attribute [local instance] CombinedImage.layout HandoffImage.layout
 
-private theorem sameExecutable {p : Program} (a b : Kraken.Layout p)
+theorem sameExecutable {p : Program} (a b : Kraken.Layout p)
     (start : a.start = b.start)
     (width : ∀ i, i < p.length → a.instrSize i = b.instrSize i) :
     a.apply p = b.apply p := by
