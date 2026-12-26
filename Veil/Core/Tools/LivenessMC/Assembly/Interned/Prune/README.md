@@ -15,8 +15,11 @@ the linked search executable. The individual routine proofs lift through
 that layout. [Width.lean.in](Width.lean.in) verifies the controller's loop
 that computes the bucket count for capture. [Receive.lean.in](Receive.lean.in)
 verifies the instructions from `drive_supply` through the jump to
-`drive_resume`. The remaining branches and the call sequence still need
-a behavioral proof against `pruneLoopM`.
+`drive_resume`. [Resume.lean.in](Resume.lean.in) proves that the call at
+that address enters the linked DFS with its required stack and arguments.
+It also verifies the branches on the returned status. The remaining
+controller paths and their composition still need a behavioral proof
+against `pruneLoopM`.
 
 The [assembly](X64/Prune.s) and [ARM64 version](Arm64/Prune.s) implement
 candidate scheduling for the interned Streett search. Start each pass with

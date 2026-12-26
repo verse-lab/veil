@@ -1,0 +1,153 @@
+module
+
+public import PruneReceive
+public import PassSession
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+import Lean
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Driver
+open GenericLace.Native DriveImage GenericLasso.Interned.Loop GenericLasso.Interned.Boundary
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 600000
+set_option maxRecDepth 16384
+attribute [local instance] DriveImage.layout PassImage.layout
+
+/-- All invocations of the pass return to the same discriminator. -/
+def returnPC := code.toExecutable.addrOf @pc:drive_resume+3@
+
+def passStack (u : MachineData) := @{u.regs.rsp.toBitVec - 8|u.regs.SP.toBitVec}@
+
+def invoked (u : MachineData) (p phase f : W) (R : Region) (s : MachineState) : Prop :=
+  s.pc = (entry s.data).pc ∧
+  s.data.regs.@{rsp|SP}@.toBitVec = passStack u ∧ SavedRegs u s.data ∧
+  Called s.data returnPC p phase f R
+
+/-- This particular call instruction hands the entire DFS frame to the
+pass at its verified address, for fresh starts and both resumptions. -/
+theorem linked_resume (p phase f : W) (R : Region)
+    (u : MachineData) (ctx : u.regs.@CTX@.toBitVec = p)
+    @{(align : u.regs.rsp.toBitVec.toNat % 16 = 0) (df : u.df = false)|(align : EntryAligned u)}@
+    (mem : (scratch u ⋆ (Reserve 32 (passStack u) ⋆ (header p phase f ⋆ R))) u.dmem) :
+    Eventually (step1 code.toExecutable) (invoked u p phase f R)
+      ⟨u, code.toExecutable.addrOf @pc:drive_resume@⟩ := by
+  @{obtain ⟨bs,len,stack⟩ := Owned.elim mem|rw [scratch,emp_sep] at mem}@
+  sym only =>
+  kstep 2
+  @{case h_mem => tactic => simp (config := {zetaDelta := true}); exact stack|}@
+  @{case h_len => exact len|}@
+  kstep 0
+  tactic =>
+  refine .done _ ⟨?_,?_,?_,⟨?_,@{df|?_}@,?_⟩,?_⟩
+  · dsimp only [entry]
+    rw [Kraken.Executable.addrOf_zero,Kraken.Executable.addrOf_zero]
+    rfl
+  · simp (config := {zetaDelta := true}) [passStack]
+  · simp (config := {zetaDelta := true}) [SavedRegs]
+  · @{simp (config := {zetaDelta := true}) [EntryAligned, BitVec.toNat_sub]; simp at align; omega|exact align}@
+  @{|· simp (config := {zetaDelta := true}) [returnPC]}@
+  · @{simp (config := {zetaDelta := true}) [returnPC]; exact Mem.storeInt_sep _ 8 _ _ _ ⟨stack,len⟩ _|exact mem}@
+  · simp (config := {zetaDelta := true}) [ArgU64,ctx]
+
+variable {σ : Type u} {L : Type w} [BEq σ] [Hashable σ] (c : Arena σ L)
+    (i : Input σ) (q : σ) (f : W) (h n : Nat) (R : Region)
+
+def payload : Region :=
+  Keep.raw c.ptr i.opts i.ptr i.xs ⋆ (Keep.tags c.ptr i.tag i.keys ⋆
+    (wordAt (c.pass+240) i.ptr ⋆ (wordAt (c.pass+248) (.ofNat 64 i.xs.length) ⋆
+      wordAt (c.pass+184) i.gen)))
+
+private theorem partition (A T : Region) :
+    A ⋆ (i.source c f ⋆ (T ⋆ (wordAt c.pass 1 ⋆ R))) =
+      T ⋆ (header c.pass 1 f ⋆ (A ⋆ (payload c i ⋆ R))) := by
+  unfold Input.source Input.fields payload header
+  ac_rfl
+
+/-- Starting with the DFS request, a model row and its tags, the
+controller delivers the row and jumps back to the actual pass entry.
+The register and memory resources of the caller survive the handoff. -/
+theorem linked_delivery (room : n + i.xs.length ≤ c.capacity)
+    (u : MachineData) (ctx : u.regs.@CTX@.toBitVec = c.pass)
+    @{(align : u.regs.rsp.toBitVec.toNat % 16 = 0) (df : u.df = false)|(align : EntryAligned u)}@
+    (mem : (scratch u ⋆ (Reserve 32 (passStack u) ⋆ (header c.pass 1 f ⋆
+      (c.request q f h n ⋆ (payload c i ⋆ R))))) u.dmem) :
+    Eventually (step1 code.toExecutable) (fun s =>
+      ∃ v, passStack v = passStack u ∧ v.regs.@{r12|X20}@.toBitVec = f ∧
+        SavedRegs u {v with regs := {v.regs with @{r12 := u.regs.r12|X20 := u.regs.X20}@}} ∧
+        invoked v c.pass 1 f (c.response q f h n i.output ⋆ (payload c i ⋆ R)) s)
+      ⟨u, code.toExecutable.addrOf @pc:drive_supply@⟩ := by
+  rw [← partition c i f R] at mem
+  refine eventually_trans _ _ _ _ (linked_supply c i q f h n _ room u ctx align @FWD@mem) ?_
+  rintro ⟨v,pc⟩ ⟨atPC,sp,@DF@ saved,top,post⟩
+  dsimp only at atPC sp saved post top
+  subst pc
+  have ptr : v.regs.@CTX@.toBitVec = c.pass := by
+    have same : v.regs.@CTX@ = u.regs.@CTX@ := saved.1
+    rw [same,ctx]
+  have stack : passStack v = passStack u := by rw [passStack,passStack,sp]
+  have valid : @{v.regs.rsp.toBitVec.toNat % 16 = 0|EntryAligned v}@ := by
+    @{|unfold EntryAligned}@
+    rw [sp]
+    exact align
+  rw [partition c i f R,← stack] at post
+  refine eventually_weaken _ _ _ _ ?_ (linked_resume _ _ _ _ v ptr valid @FWD@post)
+  exact fun _ h => ⟨v,stack,top,saved,h⟩
+
+def destination (result : W) : Nat :=
+  if result = 2 then @pc:drive_pending@
+  else if result = 0 then @pc:drive_empty@
+  else if result = 3 then @pc:drive_resume+9@
+  else @pc:drive_return@
+
+/-- The caller routes PENDING and EMPTY internally. FOUND first checks
+whether to record the first pass count. EXPAND and FULL go to the
+epilogue without changing the result or any caller memory. -/
+theorem linked_route (u : MachineData) (result : W) (value : RetU64 u result) :
+    Eventually (step1 code.toExecutable) (fun s =>
+      s.pc = code.toExecutable.addrOf (destination result) ∧
+      s.data.dmem = u.dmem ∧ GenericLace.Native.@ARCH@.frame u s.data ∧ RetU64 s.data result)
+      ⟨u,returnPC⟩ := by
+  unfold returnPC destination
+  change u.regs.@FST@.toBitVec = result at value
+  sym only => kstep 2; tactic =>
+  rename_i a @FLAGS@
+  have first : (a == @ZERO@) = true ↔ result = 2 := by
+    simp (config := {zetaDelta := true}) [value@{,BitVec.zero|}@,BitVec.sub_eq_iff_eq_add]
+  simp only [first]
+  split
+  · sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,rfl,by simp,value⟩
+  sym only => kstep 2; tactic =>
+  rename_i b @FLAGS@
+  have second : (b == @ZERO@) = true ↔ result = 0 := by
+    simp (config := {zetaDelta := true}) [value@{,BitVec.zero|}@]
+  simp only [second]
+  split
+  · sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,rfl,by simp,value⟩
+  sym only => kstep 2; tactic =>
+  rename_i v @FLAGS@
+  have third : @NEZERO@ = true ↔ result ≠ 3 := by
+    simp (config := {zetaDelta := true}) [value@{,BitVec.zero|}@,BitVec.sub_eq_iff_eq_add]
+  simp only [third]
+  by_cases found : result = 3
+  · simp only [found,ne_eq,not_true_eq_false,ite_false,ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,rfl,by simp,value.trans found⟩
+  · rw [ite_eq_left found,ite_eq_right found]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,rfl,by simp,value⟩
+
+open Lean in
+run_meta do
+  for decl in [``linked_resume,``linked_delivery,``linked_route] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Driver
