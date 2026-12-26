@@ -1,0 +1,76 @@
+module
+
+public import LaceImage
+public import Append
+import Kraken.AArch64.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace RaftAppend.Arm64
+open GenericLace.Native Kraken.AArch64 Kraken.AArch64.AAPCS64 Kraken.AArch64.Stack Std.ExtHashMap LaceImage
+open RaftPackets
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+theorem append_log (base : W) (xs : List Entry) (spare : Entry) (role term count limit : W)
+    (current : count.toNat < 2 ^ 63) (maxCount : limit.toNat < 2 ^ 63)
+    (R : Mem 64 → Prop) (ra : Int64) :
+    let out := append xs role term count limit
+    CallSpec code "raft_append" ra
+      (fun a => AAPCS64.Call 0 (slots base (xs ++ [spare]) ⋆ R) ra a ∧ ArgU64 a base ∧
+        a.regs.X1.toBitVec = .ofNat 64 xs.length ∧ a.regs.X2.toBitVec = role ∧
+        a.regs.X3.toBitVec = term ∧ a.regs.X4.toBitVec = count ∧ a.regs.X5.toBitVec = limit)
+      (fun a b => AAPCS64.Ret 0 (after base spare out ⋆ R) ra a b ∧ RetU64 b out.1)
+      (by decide) := by
+  dsimp only [append]
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro a ⟨⟨-, hlr, mem⟩, hp, hn, hr, ht, hc, hl⟩
+  sym only => kstep 2; tactic =>
+  rename_i test
+  have blocked : (test != 0) = true ↔ role ≠ 2 := by
+    simp (config := {zetaDelta := true}) [hr, BitVec.xor_eq_zero_iff]
+  simp only [blocked]
+  by_cases leader : role = 2
+  case neg =>
+    simp only [leader, ne_eq, not_false_eq_true, ite_true, false_and, ite_false, after]
+    sym only => kstep 2; tactic =>
+    refine .done _ ⟨?_, ⟨rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, mem⟩, rfl⟩
+    simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, hlr]
+    exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])
+  simp only [leader, ne_eq, not_true_eq_false, ite_false, true_and]
+  sym only => kstep 3; tactic =>
+  rename_i cmp
+  have room : (cmp != 0) = true ↔ count < limit := by
+    simp (config := {zetaDelta := true}) [hc, hl]
+    exact shiftedCompare count limit current maxCount
+  simp only [room]
+  by_cases enabled : count < limit
+  case neg =>
+    simp only [enabled, ite_false, after, ite_true]
+    sym only => kstep 2; tactic =>
+    refine .done _ ⟨?_, ⟨rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, mem⟩, rfl⟩
+    simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, hlr]
+    exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])
+  simp only [enabled, ite_true, after, increment enabled, ite_false, Owned.zero, emp_sep] at *
+  obtain ⟨⟨_, first⟩, ⟨_, second⟩, saved⟩ := store (term, count) mem
+  sym only =>
+  kstep 2
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp, hn]; exact first
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp, hn, ht]; exact second
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  refine .done _ ⟨?_, ⟨rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_⟩, ?_⟩
+  · simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, hlr]
+    exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])
+  · simp (config := {zetaDelta := true}) [hp, hn, ht, hc]
+    exact saved
+  · simp (config := {zetaDelta := true}) [hc]
+
+end RaftAppend.Arm64

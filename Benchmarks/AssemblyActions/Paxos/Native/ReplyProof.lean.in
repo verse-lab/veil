@@ -1,0 +1,284 @@
+module
+
+public import Allowed
+public import AllowedImage
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Proposal
+
+open GenericLace.Native Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack
+open Std.ExtHashMap AllowedImage
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+def Base (orig : MachineData) (i : Nat) (q mp : W) (n : Nat)
+    (r : Maxima) (t : MachineState) : Prop :=
+  t.pc = (Kraken.Layout.apply code layout.toLayout).addrOf i ∧
+  t.data.dmem = orig.dmem ∧ GenericLace.Native.@ISA@.frame orig t.data ∧
+  t.data.regs.@R0@.toBitVec = q ∧ t.data.regs.@R1@.toBitVec = mp ∧
+  t.data.regs.@R8@.toBitVec = .ofNat 64 n ∧
+  t.data.regs.@R4@.toBitVec = r.high ∧ t.data.regs.@R5@.toBitVec = r.matched
+
+def Stage (orig : MachineData) (i : Nat) (q mp : W) (n : Nat)
+    (r : Tally) (t : MachineState) : Prop :=
+  Base orig i q mp n r.toMaxima t ∧ t.data.regs.@R3@.toBitVec = bit r.missing
+
+def Inner (orig : MachineData) (i : Nat) (q mp : W) (n : Nat)
+    (p : W) (r : Tally) (t : MachineState) : Prop :=
+  Stage orig i q mp n r t ∧ t.data.regs.@R2@.toBitVec = p
+
+private theorem highest (orig : MachineData) (q mp : W) (n : Nat) (p : W)
+    (r : Tally) (x : Row) (prior : Cell (p+24) x.prior orig.dmem)
+    (fit : x.prior.toNat < 2^63) (high : r.high.toNat < 2^63)
+    (t : MachineState) (h : Inner orig @pc:reply_accept@ q mp n p r t) :
+    Eventually (step1 (Kraken.Layout.apply code layout.toLayout))
+      (Inner orig @pc:test_value@ q mp n p ⟨⟨max r.high x.prior, r.matched⟩, false⟩) t := by
+  rcases t with ⟨a,pc⟩
+  rcases h with ⟨⟨⟨hpc, hm, fr, hq, ha, hn, hh, hv⟩, _⟩, hp⟩
+  dsimp only at hpc hm hp hh
+  subst pc
+  rw [← hm] at prior
+  obtain ⟨_, src⟩ := prior
+  sym only =>
+  kstep 2
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact src
+  case h_len => exact Int.toBytes_length _ _
+  kstep @{2|3}@
+  tactic =>
+  rename_i diff@{ _|}@
+  have cmp : @{diff.msb|(diff != 0)}@ = true ↔ x.prior < r.high := by
+    simp (config := {zetaDelta := true}) [hh, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact @{compareWords|shiftedCompare}@ _ _ fit high
+  simp only [cmp]
+  split
+  · rename_i low
+    rw [max_rule, ite_eq_left low]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨⟨⟨rfl, hm, fr, hq, ha, hn, hh, hv⟩, rfl⟩, hp⟩
+  rename_i large
+  rw [max_rule, ite_eq_right large]
+  sym only => kstep 1; tactic =>
+  refine .done _ ⟨⟨⟨rfl, hm, fr, hq, ha, hn, ?_, hv⟩, rfl⟩, hp⟩
+  simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+private def Updated (orig : MachineData) (q mp : W) (n : Nat) (p : W)
+    (r : Tally) (v : W) (x : Row) (t : MachineState) : Prop :=
+  Inner orig @pc:reply_next@ q mp n p
+    ⟨⟨r.high, if x.value = v then max r.matched x.prior else r.matched⟩, false⟩ t
+
+private theorem matching (orig : MachineData) (q mp : W) (n : Nat) (p : W)
+    (r : Tally) (x : Row) (v : W) (prior : Cell (p+24) x.prior orig.dmem)
+    (val : Cell (p+32) x.value orig.dmem) (target : Cell (q+40) v orig.dmem)
+    (fit : x.prior.toNat < 2^63) (small : r.matched.toNat < 2^63)
+    (clear : r.missing = false)
+    (t : MachineState) (h : Inner orig @pc:test_value@ q mp n p r t) :
+    Eventually (step1 (Kraken.Layout.apply code layout.toLayout))
+      (Updated orig q mp n p r v x) t := by
+  rcases t with ⟨a,pc⟩
+  rcases h with ⟨⟨⟨hpc, hm, fr, hq, ha, hn, hh, hv⟩, hc⟩, hp⟩
+  dsimp only at hpc hm hp hq hv
+  subst pc
+  rw [clear] at hc
+  rw [← hm] at prior val target
+  obtain ⟨_, src⟩ := prior
+  obtain ⟨_, cv⟩ := val
+  obtain ⟨_, ct⟩ := target
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact cv
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hq]; exact ct
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i k@{ _|}@
+  have same : @{(!(k == BitVec.zero 64))|(k != 0)}@ = true ↔ x.value ≠ v := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      @{BitVec.zero, BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@]
+  simp only [same]
+  split
+  · rename_i other
+    sym only => kstep 0; tactic =>
+    refine .done _ ?_
+    unfold Updated
+    rw [ite_eq_right other]
+    exact ⟨⟨⟨rfl, hm, fr, hq, ha, hn, hh, hv⟩, hc⟩, hp⟩
+  rename_i equal
+  have equal := Classical.byContradiction equal
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact src
+  case h_len => exact Int.toBytes_length _ _
+  kstep @{2|3}@
+  tactic =>
+  rename_i diff@{ _|}@
+  have cmp : @{diff.msb|(diff != 0)}@ = true ↔ x.prior < r.matched := by
+    simp (config := {zetaDelta := true}) [hv, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact @{compareWords|shiftedCompare}@ _ _ fit small
+  simp only [cmp]
+  split
+  · rename_i low
+    sym only => kstep 0; tactic =>
+    refine .done _ ?_
+    unfold Updated
+    rw [ite_eq_left equal, max_rule, ite_eq_left low]
+    exact ⟨⟨⟨rfl, hm, fr, hq, ha, hn, hh, hv⟩, hc⟩, hp⟩
+  rename_i high
+  sym only => kstep 1; tactic =>
+  refine .done _ ?_
+  unfold Updated
+  rw [ite_eq_left equal, max_rule, ite_eq_right high]
+  refine ⟨⟨⟨rfl, hm, fr, hq, ha, hn, hh, ?_⟩, hc⟩, hp⟩
+  simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+private theorem examine (orig : MachineData) (q mp : W) (n : Nat) (p stop : W)
+    (r : Tally) (x : Row) (b v a : W) (read : ReadRow p x orig.dmem)
+    (endPtr : Cell (q+8) stop orig.dmem) (more : p ≠ stop)
+    (acc : Cell mp a orig.dmem) (ballot : Cell (q+32) b orig.dmem) (val : Cell (q+40) v orig.dmem)
+    (fit : x.prior.toNat < 2^63) (small : r.toMaxima.Fits)
+    (t : MachineState) (h : Inner orig @pc:reply_loop@ q mp n p r t) :
+    Eventually (step1 (Kraken.Layout.apply code layout.toLayout))
+      (Inner orig @pc:reply_next@ q mp n p (update b v a x r)) t := by
+  rcases t with ⟨d,pc⟩
+  rcases h with ⟨⟨⟨hpc, hm, fr, hq, ha, hn, hh, hv⟩, hc⟩, hp⟩
+  dsimp only at hpc hm hq hp ha
+  subst pc
+  rcases read with ⟨tag, bal, user, prior, value⟩
+  rw [← hm] at endPtr tag bal user acc ballot
+  obtain ⟨_, ce⟩ := endPtr
+  obtain ⟨_, ct⟩ := tag
+  obtain ⟨_, cb⟩ := bal
+  obtain ⟨_, cu⟩ := user
+  obtain ⟨_, ca⟩ := acc
+  obtain ⟨_, cbal⟩ := ballot
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hq]; exact ce
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i ptr@{ _|}@
+  simp only [show (ptr == @{BitVec.zero 64|0}@) = false by
+    simp (config := {zetaDelta := true}) [hp, BitVec.ofInt_ofBytes_toBytes 64 8 rfl, more,
+      @{BitVec.zero, BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@], Bool.false_eq_true, ite_false]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact ct
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i k@{ _|}@
+  have promise : @{(!(k == BitVec.zero 64))|(k != 0)}@ = true ↔ x.tag ≠ 3#64 := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      BitVec.sub_eq_iff_eq_add@{, BitVec.zero|}@]
+  simp only [promise]
+  split
+  · rename_i other
+    rw [update, ite_eq_right (by simp [reports, other])]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨⟨⟨rfl, hm, fr, hq, ha, hn, hh, hv⟩, hc⟩, hp⟩
+  rename_i tag
+  have tag := Classical.byContradiction tag
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact cb
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hq]; exact cbal
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i diff@{ _|}@
+  have cmp : @{(!(diff == BitVec.zero 64))|(diff != 0)}@ = true ↔ x.bal ≠ b := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      @{BitVec.zero, BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@]
+  simp only [cmp]
+  split
+  · rename_i other
+    rw [update, ite_eq_right (by simp [reports, other])]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨⟨⟨rfl, hm, fr, hq, ha, hn, hh, hv⟩, hc⟩, hp⟩
+  rename_i equal
+  have equal := Classical.byContradiction equal
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact cu
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ha]; exact ca
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i diff@{ _|}@
+  have cmp : @{(!(diff == BitVec.zero 64))|(diff != 0)}@ = true ↔ x.acc ≠ a := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      @{BitVec.zero, BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@]
+  simp only [cmp]
+  split
+  · rename_i other
+    rw [update, ite_eq_right (by simp [reports, other])]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨⟨⟨rfl, hm, fr, hq, ha, hn, hh, hv⟩, hc⟩, hp⟩
+  rename_i same
+  have same := Classical.byContradiction same
+  rw [update, ite_eq_left (by simp [reports, tag, equal, same])]
+  sym only => kstep 0; tactic =>
+  refine eventually_trans _ _ _ _ (highest orig q mp n p r x prior fit small.1 _
+    ⟨⟨⟨rfl, hm, fr, hq, ha, hn, hh, hv⟩, hc⟩, hp⟩) ?_
+  intro u hu
+  exact matching orig q mp n p ⟨⟨max r.high x.prior, r.matched⟩, false⟩ x v prior value val fit
+    small.2 rfl u hu
+
+/-- The inner loop filters raw messages by kind, ballot and acceptor, and
+tracks both maxima as well as whether that acceptor replied. -/
+theorem gather_rows (orig : MachineData) (q mp : W) (n : Nat) (p : W)
+    (r : Tally) (xs : List Row) (b v a : W) (read : ReadRows orig.dmem p xs)
+    (endPtr : Cell (q+8) (endAt p xs) orig.dmem)
+    (acc : Cell mp a orig.dmem) (ballot : Cell (q+32) b orig.dmem) (val : Cell (q+40) v orig.dmem)
+    (span : xs.length * 40 < 2^64) (fit : ∀ x ∈ xs, x.prior.toNat < 2^63) (small : r.toMaxima.Fits)
+    (t : MachineState) (h : Inner orig @pc:reply_loop@ q mp n p r t) :
+    Eventually (step1 (Kraken.Layout.apply code layout.toLayout))
+      (Stage orig @pc:member_done@ q mp n (gather b v a xs r)) t := by
+  induction xs generalizing p r t with
+  | nil =>
+    rcases t with ⟨d, pc⟩
+    rcases h with ⟨⟨⟨hpc, hm, fr, hq, ha, hn, hh, hv⟩, hc⟩, hp⟩
+    dsimp only at hpc hm hq hp
+    subst pc
+    rw [← hm] at endPtr
+    obtain ⟨_, ce⟩ := endPtr
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hq]; exact ce
+    case h_len => exact Int.toBytes_length _ _
+    kstep 2
+    tactic =>
+    rename_i c@{ _|}@
+    simp only [show (c == @{BitVec.zero 64|0}@) = true by
+      simp (config := {zetaDelta := true}) [hp, endAt, BitVec.ofInt_ofBytes_toBytes 64 8 rfl@{, BitVec.zero|}@],
+      ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨⟨rfl, hm, fr, hq, ha, hn, hh, hv⟩, hc⟩
+  | cons x xs ih =>
+    obtain ⟨row, rows⟩ := read
+    obtain ⟨hx, fit⟩ := List.forall_mem_cons.mp fit
+    refine eventually_trans _ _ _ _ (examine orig q mp n p _ r x b v a row endPtr
+      (before_end p x xs span) acc ballot val hx small t h) ?_
+    rintro ⟨d,pc⟩ ⟨⟨⟨hpc, hm, fr, hq, ha, hn, hh, hv⟩, hc⟩, hp⟩
+    dsimp only at hpc hp
+    subst pc
+    rw [endAt_cons] at endPtr
+    rw [List.length_cons] at span
+    rw [gather]
+    sym only => kstep 2; tactic =>
+    apply ih (p+40) _ rows endPtr (by omega) fit (update_fit _ _ _ hx small)
+    refine ⟨⟨⟨rfl, hm, fr, hq, ha, hn, hh, hv⟩, hc⟩, ?_⟩
+    simp (config := {zetaDelta := true}) [hp@{, BitVec.add_comm|}@]
+
+end PaxosNative.@ISA@.Proposal

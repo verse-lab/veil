@@ -1,0 +1,108 @@
+module
+
+public import Images
+@WORD_IMPORTS@
+public import PaxosPrepare
+public import TimeoutWord
+import Kraken.X64.Sep
+import Kraken.Tactics
+
+@[expose] public section
+
+namespace Protocols.X64
+open GenericLace.Native Kraken.X64 Kraken.X64.SysV Kraken.X64.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+local macro "returnWord" : tactic => `(tactic|
+  (refine Eventually.done _ ⟨?_, ⟨?_, ‹_›, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_⟩, ?_⟩
+   · rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]
+   · simp (config := { zetaDelta := true })
+   · exact Owned.intro ‹_› (Int.toBytes_length _ _)))
+
+open RaftTimeoutImage in
+theorem timeout (role term : W) (R : Mem 64 → Prop) (ra : Int64) :
+    letI := layout
+    CallSpec code "raft_timeout" ra
+      (fun t => SysV.Call 0 R ra t ∧ ArgU64 t role ∧ t.regs.rsi.toBitVec = term)
+      (fun t s => SysV.Ret 0 R ra t s ∧ RetU64 s (RaftTimeout.timeout role term)) (by decide) := by
+  letI := layout
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro t ⟨⟨-, hdf, hmem⟩, hx, hy⟩
+  sym => kstep 2; tactic =>
+  rename_i a _
+  have roleTest : (a == BitVec.zero 64) = true ↔ role = 2 := by
+    simp (config := { zetaDelta := true }) [BitVec.zero, hx, BitVec.sub_eq_iff_eq_add]
+  simp only [roleTest]
+  split
+  · rename_i h
+    sym => kstep; tactic =>
+    returnWord
+    simp (config := { zetaDelta := true }) [RaftTimeout.timeout, h]
+  rename_i candidate
+  sym => kstep 2; tactic =>
+  rename_i b _
+  have termTest : (b == BitVec.zero 64) = true ↔ term = 2 := by
+    simp (config := { zetaDelta := true }) [BitVec.zero, hy, BitVec.sub_eq_iff_eq_add]
+  simp only [termTest]
+  split
+  · rename_i h
+    sym => kstep; tactic =>
+    returnWord
+    simp (config := { zetaDelta := true }) [RaftTimeout.timeout, h]
+  rename_i allowed
+  sym => kstep; tactic =>
+  returnWord
+  simp (config := { zetaDelta := true }) [RaftTimeout.timeout, hy, BitVec.add_comm]
+  exact fun h => False.elim (h.elim candidate allowed)
+
+open PaxosPrepareImage in
+theorem prepare (base present ballot : W) (R : Mem 64 → Prop) (ra : Int64) :
+    letI := layout
+    CallSpec code "paxos_prepare" ra
+      (fun t => SysV.Call 0 R ra t ∧ ArgU64 t base ∧ t.regs.rsi.toBitVec = ballot ∧
+        Cell (base + ballot * 8) present t.dmem)
+      (fun t s => SysV.Ret 0 R ra t s ∧ RetU64 s (PaxosPrepare.prepare present ballot)) (by decide) := by
+  letI := layout
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro t ⟨⟨-, hdf, hmem⟩, hx, hy, _, src⟩
+  sym =>
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hx, hy, BitVec.ofInt_mul]
+    exact src
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i a _
+  have presentTest : (!(a == BitVec.zero 64)) = true ↔ present ≠ 0 := by
+    simp (config := { zetaDelta := true }) [BitVec.zero, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  simp only [presentTest]
+  split
+  · rename_i h
+    sym => kstep; tactic =>
+    returnWord
+    simp (config := { zetaDelta := true }) [PaxosPrepare.prepare]
+    exact fun eq => (h eq).elim
+  rename_i fresh
+  sym => kstep 2; tactic =>
+  rename_i b _
+  have ballotTest : (b == BitVec.zero 64) = true ↔ ballot = 0 := by
+    simp (config := { zetaDelta := true }) [BitVec.zero, hy]
+  simp only [ballotTest]
+  split
+  · rename_i h
+    sym => kstep; tactic =>
+    returnWord
+    simp (config := { zetaDelta := true }) [PaxosPrepare.prepare, h]
+  rename_i positive
+  sym => kstep; tactic =>
+  returnWord
+  simp (config := { zetaDelta := true }) [PaxosPrepare.prepare]
+  exact ⟨Classical.byContradiction fresh, positive⟩
+
+@GUARDS@
+
+end Protocols.X64

@@ -1,0 +1,12 @@
+import Linked
+import AllowedProof
+
+open Lean PaxosNative.@ISA@ in
+run_meta do
+  for decl in [``PaxosNative.actions_eq, ``PaxosNative.transitions_eq, ``PaxosNative.ordList_filter,
+      ``linked_proposals, ``linked_prepare, ``linked_responders, ``Request.linked_request,
+      ``linked_responses, ``Proposal.linked_allowed] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"

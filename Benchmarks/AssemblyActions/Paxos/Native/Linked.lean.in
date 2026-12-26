@@ -1,0 +1,118 @@
+module
+
+public import PaxosRows
+public import ResponsesProof
+public import RequestProof
+public import Quorum
+public import AllowedProof
+import all Kraken.Separation
+
+public section
+
+namespace PaxosNative.@ISA@
+open Veil Paxos PaxosResponder GenericLace.Native Kraken.@CPU@ Kraken.@CPU@.@ABI@
+open Std.ExtHashMap
+
+variable {A V Q : Type} {n : Nat} {L C : Type} [Ord A] [TSet (PaxosMsg A V n) L]
+  [DecidableEq A] [Inhabited A] [DecidableEq V] [Inhabited V]
+  [DecidableEq Q] [Inhabited Q] [Membership A Q]
+  [DecidableEq L] [Inhabited L] [DecidableEq C] [Inhabited C]
+  [TSet A C] [Enumeration A] [Std.TransOrd A] [Std.LawfulEqOrd A]
+
+local notation "B" => BallotTy n
+local notation "S" => Paxos.State (FieldConcreteType A V Q n L C)
+
+open ResponsesImage in
+/-- Each call computes the entire extracted action for this acceptor. The list
+decoded from the output buffer includes the exact order and multiplicity. -/
+theorem linked_responders [Repr A] [Repr V] (k : Codec A V) (s : S) (a : A)
+    (voting : Bool) (bound : n + 2 ≤ 2^63) (short : (messages k s).length < 2^64)
+    (p ptr dst : W) (spare : List Row) (capacity : (messages k s).length ≤ spare.length)
+    (R : Mem 64 → Prop) (ra : Int64) :
+    letI := layout
+    let phase : W := if voting then 2 else 1
+    let xs := messages k s
+    let slot := acceptor k s a
+    GenericLace.Native.@ISA@.encoding code = some bytes ∧
+    ∃ ys : List Row,
+      (if voting then run2b a s else run1b a s) = decode k s ys ∧
+      CallSpec code "paxos_responses" ra
+        (fun t => @ABI@.Call 0 (buffer p ptr dst slot xs spare ⋆ R) ra t ∧
+          ArgU64 t p ∧ t.regs.@R1@.toBitVec = .ofNat 64 xs.length ∧
+          t.regs.@R2@.toBitVec = ptr ∧ t.regs.@R3@.toBitVec = dst ∧ t.regs.@R4@.toBitVec = phase)
+        (fun t u => @ABI@.Ret 0 (buffer p ptr dst slot xs (ys ++ spare.drop ys.length) ⋆ R) ra t u ∧
+          RetU64 u (endAt dst ys)) (by decide) := by
+  obtain ⟨encoded, call⟩ := linked_responses (if voting then 2 else 1) p ptr dst (acceptor k s a)
+    _ spare (ballot_fits bound _) (messages_fit k s bound) short capacity R ra
+  refine ⟨encoded, _, ?_, call⟩
+  cases voting
+  · exact promises k s a bound
+  · exact votes k s a bound
+
+open RequestImage in
+/-- A direct call on the raw message array produces exactly the extracted
+Phase1a list, including its empty result on disabled ballots. -/
+theorem linked_prepare (k : Codec A V) (s : S) (b : B)
+    (bound : n + 2 ≤ 2^63) (short : (messages k s).length < 2^64)
+    (p dst : W) (spare : Row) (R : Mem 64 → Prop) (ra : Int64) :
+    letI := layout
+    let xs := messages k s
+    GenericLace.Native.@ISA@.encoding code = some bytes ∧
+    ∃ ys : List Row, PaxosPrepare.run b s = decode k s ys ∧
+      CallSpec code "paxos_request" ra
+        (fun t => @ABI@.Call 0 (rowAt dst spare ⋆ (rowsAt p xs ⋆ R)) ra t ∧
+          ArgU64 t p ∧ t.regs.@R1@.toBitVec = .ofNat 64 xs.length ∧
+          t.regs.@R2@.toBitVec = 1 ∧ t.regs.@R3@.toBitVec = ballot b ∧
+          t.regs.@R4@.toBitVec = 0 ∧ t.regs.@R5@.toBitVec = dst)
+        (fun t u => @ABI@.Ret 0 (rowAt dst (ys.headD spare) ⋆ (rowsAt p xs ⋆ R)) ra t u ∧
+          RetU64 u (endAt dst ys)) (by decide) := by
+  obtain ⟨encoded, call⟩ := Request.linked_request p 1 (ballot b) 0 dst _ spare short R ra
+  exact ⟨encoded, _, prepares k s b bound, call⟩
+
+variable [Display V] [Enumeration V] [Display Q] [Enumeration Q]
+  [Display L] [Display C] [Enumeration C]
+  [∀ (a : A) (q : Q), Decidable (a ∈ q)]
+
+/-- The query and request binaries together give the exact Phase2a list for
+the model's enumeration of values, quorums and selected acceptor sets. Each
+binary call sees raw inputs. The outer enumeration is the caller's loop. -/
+theorem linked_proposals (k : Codec A V) (s : S) (b : B)
+    (bound : n + 2 ≤ 2^63) (law : FiltersInOrder (PaxosMsg A V n) L)
+    (span : (messages k s).length * 40 < 2 ^ 64)
+    (short : (Enumeration.allValues : List A).length < 2 ^ 64) :
+    let xs := messages k s
+    (letI := AllowedImage.layout
+     GenericLace.Native.@ISA@.encoding AllowedImage.code = some AllowedImage.bytes) ∧
+    (letI := RequestImage.layout
+     GenericLace.Native.@ISA@.encoding RequestImage.code = some RequestImage.bytes) ∧
+    ∃ (permit : V → Q → C → W) (emit : V → List Row),
+      (∀ (v : V) (q : Q) (c : C) (arg p mp : W) (R : Mem 64 → Prop) (ra : Int64),
+        letI := AllowedImage.layout
+        CallSpec AllowedImage.code "paxos_allowed" ra
+          (fun t => @ABI@.Call 0 R ra t ∧ ArgU64 t arg ∧ ReadQuery t.dmem arg p mp (query k s b v q c))
+          (fun t u => @ABI@.Ret 0 R ra t u ∧ u.dmem = t.dmem ∧ RetU64 u (permit v q c))
+          (by decide)) ∧
+      (∀ (v : V) (p dst : W) (spare : Row) (R : Mem 64 → Prop) (ra : Int64),
+        letI := RequestImage.layout
+        let ys := emit v
+        CallSpec RequestImage.code "paxos_request" ra
+          (fun t => @ABI@.Call 0 (rowAt dst spare ⋆ (rowsAt p xs ⋆ R)) ra t ∧
+            ArgU64 t p ∧ t.regs.@R1@.toBitVec = .ofNat 64 xs.length ∧
+            t.regs.@R2@.toBitVec = 2 ∧ t.regs.@R3@.toBitVec = ballot b ∧
+            t.regs.@R4@.toBitVec = k.val (some v) ∧ t.regs.@R5@.toBitVec = dst)
+          (fun t u => @ABI@.Ret 0 (rowAt dst (ys.headD spare) ⋆ (rowsAt p xs ⋆ R)) ra t u ∧
+            RetU64 u (endAt dst ys)) (by decide)) ∧
+      PaxosPropose.run2a b s = decode k s (
+        (Enumeration.allValues : List V).flatMap fun v =>
+          (Enumeration.allValues : List Q).flatMap fun q =>
+            (Enumeration.allValues : List C).flatMap fun c =>
+              if permit v q c = 1 then emit v else []) := by
+  refine ⟨AllowedImage.encoded, RequestImage.encoded, fun v q c => allowed (query k s b v q c),
+    fun v => request 2 (ballot b) (k.val (some v)) (messages k s), ?_, ?_, proposals_eq k s b bound law⟩
+  · intro v q c arg p mp R ra
+    exact (Proposal.linked_allowed arg p mp _ (query_fits k s b v q c bound span short) R ra).2
+  · intro v p dst spare R ra
+    exact (Request.linked_request p 2 (ballot b) (k.val (some v)) dst (messages k s)
+      spare (by omega) R ra).2
+
+end PaxosNative.@ISA@

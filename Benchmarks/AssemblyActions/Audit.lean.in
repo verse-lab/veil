@@ -1,0 +1,17 @@
+import PaxosExecution
+import RaftExecution
+import PaxosLink
+import ElectionLink
+import TimeoutLink
+import NetworkLink
+
+open Lean Protocols.@ARCH@ in
+run_meta do
+  for decl in [``PaxosExecution.transitions_correct, ``RaftExecution.transitions_correct,
+      ``linked_prepare, ``linked_respond, ``linked_propose, ``linked_invariants,
+      ``linked_timeout, ``linked_request_vote, ``linked_become_leader,
+      ``linked_client, ``linked_conflict, ``network_correct] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"

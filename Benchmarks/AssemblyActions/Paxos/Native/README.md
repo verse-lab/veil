@@ -1,0 +1,84 @@
+# Paxos action execution
+
+This benchmark checks assembly functions against the four actions extracted
+from [the original Paxos model](../../../../Examples/TLA/Paxos.lean). The same
+binaries work for different acceptor, value and ballot counts. No transition
+table or prior-vote summary is an input.
+
+## Running the checks
+
+From the repository root on Linux, run the native target with
+
+```sh
+python3 Benchmarks/AssemblyActions/Paxos/Native/check.py
+```
+
+On x86-64 Linux, use the following command for both targets. The sysroot
+needs AArch64 Linux C headers, static libc and GCC runtime objects under
+`usr/`. The QEMU option defaults to `qemu-aarch64` on PATH.
+
+```sh
+python3 Benchmarks/AssemblyActions/Paxos/Native/check.py \
+  --arm-sysroot /path/to/arm64-sysroot --qemu /path/to/qemu-aarch64
+```
+
+The driver builds the Veil example, links each architecture's assembly to
+[Test.c](Test.c) and runs the resulting binary. It then extracts the three
+function images from that same ELF file. Lean checks the instruction encodings
+against those bytes and proves the ABI calls in Kraken. The audit rejects
+dependencies beyond `propext`, `Classical.choice` and `Quot.sound`. The output
+prints the build directory containing the binaries and rendered proof files.
+
+## What runs in assembly
+
+| Function | Inputs | Result |
+| --- | --- | --- |
+| `paxos_request` | Raw messages, tag, ballot, value and one output slot | Emits a prepare or proposal on a fresh positive ballot. It scans for an existing request with the same tag and ballot, regardless of value. |
+| `paxos_responses` | Raw messages, one acceptor's key and three map entries, phase and one spare slot per input message | Emits every enabled promise or every enabled vote for that acceptor. |
+| `paxos_allowed` | Raw messages, candidate ballot and value, and one triple per acceptor giving its key, selection bit and quorum bit | Returns whether the selected replies cover the quorum and allow this value. The nested loops compute the highest prior ballot overall and the highest one matching the candidate. |
+
+The first two functions return a pointer just past the rows written and
+preserve untouched slots. One call implements the complete 1a, 1b or 2b
+action for a fixed label. Phase 2a uses both the eligibility test and request
+function for the candidate combinations.
+
+## What remains in Lean
+
+[Quorum.lean](Quorum.lean) enumerates action labels and the outer Phase 2a
+choices of value, quorum and selected acceptor set. [PaxosRows.lean](PaxosRows.lean)
+describes the encoding of input arrays and decoding of successors. These
+operations are represented by Lean functions in the proof. The C tests invoke
+the individual functions directly. This benchmark does not yet link their
+calls into a native state-space search, implement initialization or evaluate
+the two Paxos invariants in assembly.
+
+A message or successor row occupies five 64-bit words giving its tag, ballot,
+acceptor key, prior ballot and optional value key. Tags 1, 2, 3 and 4 stand for
+1a, 2a, 1b and 2b respectively. Unused fields are zero. Input messages follow
+the model's enumeration order. The `Codec` must round-trip acceptors and
+optional values, including the distinction between no value and a value.
+
+Each output row represents a change relative to the **same unchanged parent**.
+Decoding inserts the row's message. A promise additionally writes the maximum
+ballot. A vote writes the maximum ballot, vote ballot and value. For example,
+two enabled votes produce two distinct successor records. The second vote
+does not build on the first successor.
+
+## Proof statements and bounds
+
+[Linked.lean.in](Linked.lean.in) contains `linked_prepare`, `linked_responders`
+and `linked_proposals`. They connect the linked symbols to the exact ordered
+lists of the extracted actions, including multiplicity. For Phase 2a the
+theorem specifies both ABI calls and composes their results with the Lean
+enumeration. [Quorum.lean](Quorum.lean) proves `actions_eq` and `transitions_eq`
+for the row specifications used by these calls. The latter is an equality
+with `Paxos.enumerableTransitionSystem` at the Lean level.
+
+- Ballot comparisons require `maxBallot + 2 ≤ 2^63`.
+- Counts must fit in a word. The proposal scan also requires the message
+  array's byte length to be less than `2^64`. Calls require the stated
+  readable inputs, writable output slots and ABI frame.
+- The model abstracts message sets through `TSet`, whose interface supplies
+  no law for `filter`. The Phase 2a proof uses `FiltersInOrder`. The lemma
+  `ordList_filter` discharges it by definition for the example's `OrdList`
+  instance at arbitrary parameter sizes.

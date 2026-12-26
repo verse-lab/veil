@@ -1,0 +1,129 @@
+import GuardProofs
+import PaxosPrepareSpec
+import PaxosResponderSpec
+import PaxosChecksSpec
+import PaxosScan
+
+namespace Protocols.@ARCH@
+open Veil Paxos GenericLace.Native Kraken.@CPU@ Kraken.@CPU@.@ABI@
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+variable {A V Q : Type} {n : Nat} {L C : Type} [Ord A] [TSet (PaxosMsg A V n) L]
+  [DecidableEq A] [Inhabited A] [DecidableEq V] [Inhabited V]
+  [DecidableEq Q] [Inhabited Q] [Membership A Q]
+  [DecidableEq L] [Inhabited L] [DecidableEq C] [Inhabited C]
+  [TSet A C] [Enumeration A] [Std.TransOrd A] [Std.LawfulEqOrd A]
+
+local notation "B" => BallotTy n
+local notation "M" => PaxosMsg A V n
+local notation "S" => Paxos.State (FieldConcreteType A V Q n L C)
+
+open PaxosPrepare _root_.PaxosPrepareImage in
+theorem linked_prepare (s : S) (b : B) (bound : n + 2 ≤ 2^61) :
+    letI := layout
+    let index := BitVec.ofNat 64 b.val
+    GenericLace.Native.@ARCH@.encoding code = some bytes ∧
+    ∃ word : W,
+      (∀ (base : W) (R : Mem 64 → Prop) (ra : Int64),
+        CallSpec code "paxos_prepare" ra
+          (fun t => @ABI@.Call 0 R ra t ∧ t.regs.@REG0@.toBitVec = base ∧
+            t.regs.@REG1@.toBitVec = index ∧ Cell (base + index * 8) (present b s) t.dmem)
+          (fun t u => @ABI@.Ret 0 R ra t u ∧ RetU64 u word) (by decide)) ∧
+      ((word = 0 ∧ run b s = []) ∨
+       (word = 1 ∧ run b s = [([], DivM.res (.ok PUnit.unit,send b s))] ∧
+         (∀ c, present c (send b s) = if c = b then 1 else present c s) ∧
+         (∀ m : M, m ≠ .phase1a b →
+           TSet.contains m ((send b s).msgs : L) = TSet.contains m (s.msgs : L)) ∧
+         (send b s).maxBal = s.maxBal ∧ (send b s).maxVBal = s.maxVBal ∧
+         (send b s).maxVal = s.maxVal)) := by
+  letI := layout
+  exact ⟨encoded, _, fun base => Protocols.@ARCH@.prepare base _ _, execute b s (by omega)⟩
+
+private theorem ballot_fits (bound : n + 2 ≤ 2^63) (b : B) :
+    (BitVec.ofNat 64 b.val).toNat < 2^63 := by
+  rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+  omega
+
+open PaxosResponder _root_.PaxosRespondImage in
+theorem linked_respond [Repr A] [Repr V] (s : S) (a : A) (bound : n + 2 ≤ 2^63) :
+    letI := layout
+    let prior := FinmapLike.get s.maxBal a
+    GenericLace.Native.@ARCH@.encoding code = some bytes ∧
+    ∃ answer : W → M → W,
+      (∀ (stage : W) (m : M) (R : Mem 64 → Prop) (ra : Int64),
+        CallSpec code "paxos_respond" ra
+          (fun t => @ABI@.Call 0 R ra t ∧ t.regs.@REG0@.toBitVec = stage ∧
+            t.regs.@REG1@.toBitVec = tag m ∧ t.regs.@REG2@.toBitVec = ballot m.ballot ∧
+            t.regs.@REG3@.toBitVec = ballot prior)
+          (fun t u => @ABI@.Ret 0 R ra t u ∧ RetU64 u (answer stage m)) (by decide)) ∧
+      (run1b a s = ((TSet.toList (s.msgs : L)).filter fun m => decide (answer 1 m = 1)).flatMap
+        fun m => [([], DivM.res (.ok PUnit.unit, promise a m.ballot s))]) ∧
+      (run2b a s = ((TSet.toList (s.msgs : L)).filter fun m => decide (answer 2 m = 1)).flatMap
+        fun m => [([], DivM.res (.ok PUnit.unit,
+          vote a m.ballot (match m with | .phase2a _ v => v | _ => default) s))]) := by
+  letI := layout
+  let prior := FinmapLike.get s.maxBal a
+  refine ⟨encoded, fun stage m => enabled stage (tag m) (ballot m.ballot) (ballot prior), ?_,
+    promise_correct a s (by omega), vote_correct a s (by omega)⟩
+  intro stage m
+  exact (PaxosRespondImage.correct stage (tag m) (ballot m.ballot) (ballot prior)
+    (ballot_fits bound m.ballot) (ballot_fits bound prior)).2
+
+open PaxosChecks _root_.PaxosCheckImage in
+theorem linked_invariants [Enumeration Q] [∀ (a : A) (q : Q), Decidable (a ∈ q)]
+    (s : S) (bound : n + 2 ≤ 2^63) :
+    letI := layout
+    GenericLace.Native.@ARCH@.encoding code = some bytes ∧
+    ∃ answer : V → V → A → W,
+      (∀ (v w : V) (a : A) (R : Mem 64 → Prop) (ra : Int64),
+        CallSpec code "paxos_check" ra
+          (fun t => @ABI@.Call 0 R ra t ∧ t.regs.@REG0@.toBitVec = flag (chosen s v) ∧
+            t.regs.@REG1@.toBitVec = flag (decide (w ≠ v) && chosen s w) ∧
+            t.regs.@REG2@.toBitVec = word (FinmapLike.get s.maxVBal a) ∧
+            t.regs.@REG3@.toBitVec = word (FinmapLike.get s.maxBal a))
+          (fun t u => @ABI@.Ret 0 R ra t u ∧ RetU64 u (answer v w a)) (by decide)) ∧
+      ((∀ v w a, answer v w a = 1) ↔
+       Consistency ({} : Theory A V Q n L C) s ∧ TypeOK ({} : Theory A V Q n L C) s) := by
+  letI := layout
+  refine ⟨encoded, check s, ?_, checks_correct s (by omega)⟩
+  intro v w a
+  exact (PaxosCheckImage.correct (flag (chosen s v)) (flag (decide (w ≠ v) && chosen s w))
+    _ _ (ballot_fits bound (FinmapLike.get s.maxVBal a))
+    (ballot_fits bound (FinmapLike.get s.maxBal a))).2
+
+open PaxosPropose _root_.PaxosProposeImage in
+theorem linked_propose [Display V] [Enumeration V] [Display Q] [Enumeration Q]
+    [Display L] [Display C] [Enumeration C] [∀ (a : A) (q : Q), Decidable (a ∈ q)]
+    (s : S) (b : B) (bound : n + 2 ≤ 2^63) :
+    letI := layout
+    GenericLace.Native.@ARCH@.encoding code = some bytes ∧
+    ∃ answer : Q → V → List M → W,
+      (∀ (q : Q) (v : V) (xs : List M) (R : Mem 64 → Prop) (ra : Int64),
+        let r := scan v xs
+        CallSpec code "paxos_propose" ra
+          (fun t => @ABI@.Call 0 R ra t ∧
+            t.regs.@REG0@.toBitVec = flag (r.valid && covers q xs) ∧
+            t.regs.@REG1@.toBitVec = word r.greatest ∧
+            t.regs.@REG2@.toBitVec = flag r.matched ∧
+            t.regs.@REG3@.toBitVec = word b)
+          (fun t u => @ABI@.Ret 0 R ra t u ∧ RetU64 u (answer q v xs)) (by decide)) ∧
+      run2a b s =
+        if b ≠ 0 ∧ ¬ ∃ v, TSet.contains (Msg.phase2a b v : M) (s.msgs : L) = true then
+          (Enumeration.allValues : List V).flatMap fun v =>
+            (Enumeration.allValues : List Q).flatMap fun q =>
+              (Enumeration.allValues : List C).flatMap fun c =>
+                if answer q v (TSet.toList (replies b c s)) = 1 then
+                  [([], DivM.res (.ok PUnit.unit,send b v s))]
+                else []
+        else [] := by
+  letI := layout
+  refine ⟨encoded, fun q v xs => allowed q b v xs, ?_, proposals_correct b s (by omega)⟩
+  intro q v xs R ra
+  let r := scan v xs
+  exact (PaxosProposeImage.correct (flag (r.valid && covers q xs)) (word r.greatest)
+    (flag r.matched) (word b) (ballot_fits bound r.greatest) (ballot_fits bound b)).2 R ra
+
+
+end Protocols.@ARCH@

@@ -1,0 +1,55 @@
+# Verified Raft successor routines
+
+These experiments cover eight of the ten action labels in [Examples/TLA/Raft.lean](../../../Examples/TLA/Raft.lean) on x86-64 and AArch64. Each linked theorem proves an equality with `Raft.NextAct.extracted` for an arbitrary configuration and the indicated label. The code operates on the current state and action parameters without precomputed transitions.
+
+## Running the checks
+
+From the repository root on x86-64 or AArch64 Linux, run the native proofs and tests.
+
+```sh
+python3 -B Benchmarks/AssemblyActions/Raft/check.py
+```
+
+On x86-64, cross-check both targets using a Linux AArch64 sysroot with a GCC toolchain under `usr/`. The Arm test executables are statically linked.
+
+```sh
+python3 -B Benchmarks/AssemblyActions/Raft/check.py \
+  --arm-sysroot /path/to/arm64-sysroot --qemu qemu-aarch64
+```
+
+The driver uses Veil's Lake environment, Lean, the shared Kraken build, Clang and LLD. Each run prints a fresh directory under `.lake/veil-assembly/`. For each architecture it links each assembly routine to a C test harness and runs the executable at sizes 1, 3, 7, 127 and 1,021. The driver extracts the function bytes from the same ELF. Lean verifies the encoding of the Kraken quotation against those bytes and proves the ABI and memory effects. The driver rejects proofs that use axioms beyond `propext`, `Classical.choice` and `Quot.sound`. The C harness is only a test driver.
+
+## Theorems and representations
+
+Replace `<ISA>` by `X64` or `Arm64`. The theorem templates are linked below. The outputs are raw outcomes, including the term-3 candidate produced by a timeout from term 2 before Veil applies `TermBound`.
+
+| Linked theorem | Raft actions | Machine output |
+| --- | --- | --- |
+| [`RaftRows.<ISA>.linked_local`](RowsLink.lean.in) | `Restart i`, `Timeout i` | Updated 64-byte server row, history bit and enabled flag |
+| [`RaftPackets.<ISA>.linked_packets`](PacketsLink.lean.in) | `DropMessage`, `DuplicateMessage` | All enabled key and multiplicity pairs in Veil order, plus the end pointer |
+| [`RaftAppend.<ISA>.linked_append`](AppendLink.lean.in) | `ClientRequest i` | Updated log buffer and next client request number |
+| [`RaftElection.<ISA>.linked_elect`](ElectLink.lean.in) | `BecomeLeader i` | New role and both initial replication indices after the quorum test |
+| [`RaftVote.<ISA>.linked_vote`](VoteLink.lean.in) | `RequestVote i j` | Complete vote-request key and new message count |
+| [`RaftReplicate.<ISA>.linked_replicate`](ReplicateLink.lean.in) | `AppendEntries i j` | Compact message key and multiplicity, disabled result or assertion failure 4 |
+
+The assembly uses action-specific views of one immutable backing snapshot.
+
+* Server rows use copy-on-write references. A reset replication reference denotes next index 1 and match index 0 for every peer. The history flag includes all logs from the source snapshot.
+* Each packet output describes a separate successor using an immutable key vector. Dropping the last copy leaves a zero-valued entry in the map.
+* A client append takes a contiguous private log with one spare slot. A successful election replaces a pair of vote and log counts with the new replication indices shared by all peers.
+* Both senders use the same assembly dictionary scan. The index stores active message keys from the current bag and is independent of the destination query. A vote header holds the sender's ID, term and log metadata. A replication key refers to the current source log by server ID and previous index. That index identifies the previous term and a slice of at most one entry. The code handles next index zero, clips the commit index and reports the original assertion if the previous index exceeds the log length.
+
+## Scope and bounds
+
+All calls require valid disjoint memory as specified by Kraken. The source state satisfies Raft's own `TermBound` except for the packet enumerator, which needs no term bound. The server count, theory parameters and state are runtime inputs. The following limits are representation bounds.
+
+| Routine | Bounds |
+| --- | --- |
+| `raft_local` | A valid server index into the supplied table |
+| `raft_packets` | Packet counts and input length fit 64 bits. Provide at least one output slot per input entry |
+| `raft_append` | Both words of each log entry fit 64 bits. Client counter and request limit are below 2^63 |
+| `raft_elect` | Server count below 2^63 and next index fitting 64 bits |
+| `raft_vote` | Server count, log length, last term and active dictionary size fit 64 bits |
+| `raft_replicate` | Server count and active dictionary size fit 64 bits. Log length, commit index and next index are below 2^63 |
+
+`AdvanceCommitIndex` and `Receive` remain in Lean. Snapshot encoding, materializing Veil structures from the compact results, choosing labels and integrating with the checker are outside these machine-code proofs. The action equalities do not establish an end-to-end binary checker or a speedup. The [parent experiment](../README.md) checks smaller arithmetic and guard routines separately.

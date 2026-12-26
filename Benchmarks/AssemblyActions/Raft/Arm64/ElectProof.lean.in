@@ -1,0 +1,99 @@
+module
+
+public import LaceImage
+public import Election
+import Kraken.AArch64.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace RaftElection.Arm64
+open GenericLace.Native Kraken.AArch64 Kraken.AArch64.AAPCS64 Kraken.AArch64.Stack Std.ExtHashMap LaceImage
+
+set_option maxHeartbeats 3500000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+theorem elect_row (p : W) (x : Data) (n : W) (small : x.first.toNat < 2 ^ 63)
+    (R : Mem 64 → Prop) (ra : Int64) :
+    let out := elect x n
+    CallSpec code "raft_elect" ra
+      (fun a => AAPCS64.Call 0 (record p x ⋆ R) ra a ∧ ArgU64 a p ∧ a.regs.X1.toBitVec = n)
+      (fun a b => AAPCS64.Ret 0 (record p out.2 ⋆ R) ra a b ∧ RetU64 b out.1)
+      (by decide) := by
+  dsimp only [elect]
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro a ⟨⟨-, hlr, mem⟩, hp, hn⟩
+  have access := mem
+  simp only [Owned.zero, emp_sep] at access
+  obtain ⟨⟨_, role⟩, ⟨_, votes⟩, ⟨_, len⟩, ⟨_, index⟩, ⟨_, dst⟩, saved⟩ := stores access
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact role
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i test
+  have blocked : (test != 0) = true ↔ x.role ≠ 1 := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      BitVec.xor_eq_zero_iff]
+  simp only [blocked]
+  by_cases candidate : x.role = 1
+  case neg =>
+    simp only [candidate, ne_eq, not_false_eq_true, ite_true, false_and, ite_false]
+    sym only => kstep 2; tactic =>
+    refine .done _ ⟨?_, ⟨rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, mem⟩, rfl⟩
+    simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, hlr]
+    exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])
+  simp only [candidate, ne_eq, not_true_eq_false, ite_false, true_and]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact votes
+  case h_len => exact Int.toBytes_length _ _
+  kstep 4
+  tactic =>
+  rename_i cmp
+  have room : (cmp != 0) = true ↔ n >>> 1 < x.first := by
+    simp (config := {zetaDelta := true}) [hn, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    have half : (n >>> 1).toNat < 2^63 := by
+      simp [Nat.shiftRight_eq_div_pow]; omega
+    exact RaftAppend.shiftedCompare (n >>> 1) x.first half small
+  simp only [room]
+  by_cases enabled : n >>> 1 < x.first
+  case neg =>
+    simp only [enabled, ite_false]
+    sym only => kstep 2; tactic =>
+    refine .done _ ⟨?_, ⟨rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, mem⟩, rfl⟩
+    simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, hlr]
+    exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])
+  simp only [enabled, ite_true]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact len
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact votes
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hp, BitVec.ofInt_ofBytes_toBytes 64 8 rfl, -BitVec.toInt_add]
+    exact index
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hp, BitVec.ofInt_ofBytes_toBytes 64 8 rfl, -BitVec.toInt_add]
+    exact dst
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  refine .done _ ⟨?_, ⟨rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_⟩, rfl⟩
+  · simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, hlr]
+    exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])
+  · simp only [Owned.zero, emp_sep]
+    simp (config := {zetaDelta := true}) [hp, BitVec.ofInt_ofBytes_toBytes 64 8 rfl, -BitVec.toInt_add]
+    exact saved
+
+end RaftElection.Arm64
