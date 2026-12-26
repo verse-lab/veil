@@ -32,13 +32,13 @@ def build(out, proof, arch):
     src = proof / arch
     native = out / "nativebench"
     subprocess.run(["clang", "-O3", "-Wall", "-Wextra", "-Werror", "-fuse-ld=lld",
-                    "-I", PRUNE, src / "dfs/kernels.s", src / "prune.s", HERE / "Native.c",
+                    "-I", PRUNE, src / "search.s", HERE / "Native.c",
                     "-o", native], check=True)
 
-    # The proof harness and timed driver have different entry points. Both
-    # assembly images use relative branches and must be byte-identical.
+    # The proof harness and timed driver have different entry points. The
+    # complete assembly region uses only relative branches and must match.
     machine = 62 if arch == "X64" else 183
-    for name in ("lasso_pass", "lasso_offer"):
+    for name in ("lasso_search_image", "lasso_pass", "lasso_offer", "lasso_drive"):
         original = function(src / "test", machine, name)[2]
         timed = function(native, machine, name)[2]
         if not original or timed != original:
@@ -87,7 +87,7 @@ def main():
     if args.cpu not in os.sched_getaffinity(0):
         parser.error("CPU is unavailable to this process")
     proof = args.proof.resolve()
-    if not (proof / arch / "PruneLinked.olean").is_file():
+    if not all((proof / arch / src).is_file() for src in ("PruneLinked.olean", "DriveImage.olean", "search.s")):
         parser.error("pass the directory from a completed host Prune/check.py run")
     out = Path(tempfile.mkdtemp(prefix="lasso-time-", dir=ROOT / ".lake/veil-assembly"))
     print(f"Output directory: {out}", flush=True)

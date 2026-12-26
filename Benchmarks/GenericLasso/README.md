@@ -18,8 +18,8 @@ No graph is built in advance.
 These are single-threaded, synthetic, integer-key graphs. The Lean program
 uses Lean's arrays and hash tables. The assembly uses direct status pointers,
 packed masks and contiguous buffers sized from the vertex bound. The C
-driver supplies model rows, sets up these buffers, handles ABI returns and
-calls the queue routines. The difference in time includes these choices.
+driver supplies model rows and sets up these buffers. The assembly
+controller handles all pending work and restarts the search. The difference in time includes these choices.
 The harness checks the first-pass and total counts, a rolling checksum of
 expansion order and row lengths, the anchor, component size, committed mask
 and selected options. The proof driver checks full traces on smaller graphs.
@@ -35,9 +35,11 @@ python3 -B Benchmarks/GenericLasso/run.py "$BUILD_DIRECTORY" --size 250000 10000
 ```
 
 The runner uses the host architecture on Linux. It links the measured binary
-from the proof build's two assembly sources and compares both entire code
-regions byte for byte with that build. The benchmark executable has a
+from the proof build's assembly source and compares the entire search
+image byte for byte with that build. The benchmark executable has a
 different harness and load addresses. Its harness has no machine proof.
+The outer control loop has differential tests. The proofs of the DFS
+pass and queue functions do not yet imply correctness of this loop.
 
 The driver pins both processes to one allowed CPU (override with `--cpu`).
 It alternates execution order, excludes a warm-up pair per graph size and

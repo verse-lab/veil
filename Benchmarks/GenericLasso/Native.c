@@ -1,4 +1,4 @@
-#include "Prune.h"
+#include "Drive.h"
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,20 +23,25 @@ static Result run(Word mode, Word n) {
     Word **saved = malloc(2*n*sizeof(Word *));
     if (!vertices || !live || !frames || !edges || !marks || !buckets || !saved) abort();
     // Exactly two nested failures are possible for these four graph families.
-    Pending nodes[2], *head = NULL, **tail = &head;
-    Word gen = 0, used = 0, slots = 0, *root = &vertices[0].status;
+    Pending nodes[2];
+    Item input[3];
+    Word *root = &vertices[0].status;
     const Word spec[] = {1,1, 2,2, 4,4, 8,8, 3,12};
-    Pass p = {
+    Search job = {
+      .pass = {
         .root = &root, .rootsEnd = &root+1,
         .base = frames, .top = frames, .framesEnd = frames+n+1,
         .next = live, .liveEnd = live+n+1, .edges = edges, .marks = marks,
         .capacity = 3*(n+1), .cycle = 1, .full = 1,
         .spec = spec, .options = 4, .groups = 2, .allOptions = 15
+      },
+      .fresh = nodes, .freshEnd = nodes+2, .saved = saved, .savedEnd = saved+2*n,
+      .buckets = buckets, .maxSlice = n, .input = input
     };
     Result result = {0};
     for (;;) {
-        Word ev = lasso_pass(&p);
-        Frame *f = p.top;
+        Word ev = lasso_drive(&job);
+        Frame *f = job.pass.top;
         if (ev == EXPAND) {
             Vertex *src = (Vertex *)f->slot->status;
             Word q = src - vertices;
@@ -51,41 +56,23 @@ static Result run(Word mode, Word n) {
                 if (mode == 2) { label[1] = 12; label[2] = 3; }
                 if (mode == 3) { label[0] = q%2 ? 10 : 5; count = 1; }
             }
-            Item input[3];
             Word j = 0;
             for (Word i = 0; i < count; ++i)
-                if (dest[i] < n && (label[i] & p.committed) == p.committed)
+                if (dest[i] < n && (label[i] & job.pass.committed) == job.pass.committed)
                     input[j++] = (Item){&vertices[dest[i]].status,label[i]*17,0};
             result.digest = result.digest * 1000003 + q*8 + j;
-            if (j > p.capacity) abort();
-            f->size = lasso_filter(input,j,p.edges,p.marks,gen);
-        } else if (ev == PENDING) {
-            Word len = p.next - f->slot;
-            if (slots >= 2 || used+len > 2*n) abort();
-            Pending *fresh = nodes+slots++;
-            Word width = 1;
-            while (width < len*4/3) width *= 2;
-            lasso_capture(f->slot,len,buckets,width-1,saved+used,fresh);
-            used += len;
-            tail = lasso_offer(tail,fresh,p.committed,p.selection);
-        } else {
-            if (!gen) result.first = p.explored;
-            if (ev == EMPTY) {
-                Candidate next = lasso_next(&head);
-                if (next.component) {
-                    lasso_restart(&p,next.component,next.regions,++gen);
-                    tail = &head;
-                    continue;
-                }
-            } else if (ev == FOUND) {
-                result.anchor = 1 + ((Vertex *)f->slot->status - vertices);
-                result.members = p.next - f->slot;
-                result.committed = p.committed;
-                result.options = p.selection;
-            } else abort();
-            result.explored = p.explored;
-            break;
+            job.rowCount = j;
+            continue;
         }
+        if (ev == FOUND) {
+            result.anchor = 1 + ((Vertex *)f->slot->status - vertices);
+            result.members = job.pass.next - f->slot;
+            result.committed = job.pass.committed;
+            result.options = job.pass.selection;
+        } else if (ev != EMPTY) abort();
+        result.first = job.first;
+        result.explored = job.pass.explored;
+        break;
     }
     free(vertices); free(live); free(frames); free(edges);
     free(marks); free(buckets); free(saved);
