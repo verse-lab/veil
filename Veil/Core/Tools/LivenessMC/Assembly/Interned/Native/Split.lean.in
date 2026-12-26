@@ -2,6 +2,7 @@ module
 
 public import NativeSearch
 public import NativeCycle
+public import OuterBranches
 import all Lasso.InternNat.Check
 import Lean
 
@@ -35,6 +36,14 @@ variable (recover : Recover τ) (a : TGBA Nat) (ds : Fair) (roots : List Nat) (s
 abbrev Continue (τ : Type) := St τ → Resume
 
 variable (k : Continue τ)
+
+/-- A proof trace for the existing correctness lemmas. Every event is
+proved by the corresponding Kraken execution below. -/
+def trace (sys : IdSys Nat τ) : Backend sys Unit where
+  search a ds roots st _ r _ := Executes sys a ds roots st r
+  build q n _ o _ := Finish n (some q) o
+  searched h := h
+  rebuilt h := h
 
 def startWitness (r : Result Vertex (St τ)) (q : Request) : MachineState → Prop :=
   match r with
@@ -82,10 +91,11 @@ theorem split (embed : Embedded PathImage.code.toExecutable image)
     {s : MachineState} (input : Issued image sys recover ds roots st k kept s) :
     Eventually (step1 image) (fun z =>
       ∃ o last, checkSplit sys kept ds roots st = (o,last) ∧
-        Finished image sys ds roots st kept o last z ∧ k last o z) s := by
+        Finished image sys ds roots st kept o last z ∧
+        (trace sys).Split kept ds roots st () o last () ∧ k last o z) s := by
   cases input with
   | absent none returned =>
-    exact .done _ ⟨_,_,by simp [checkSplit,none],.absent none,returned⟩
+    exact .done _ ⟨_,_,by simp [checkSplit,none],.absent none,.absent none,returned⟩
   | @active a translated job call next returned =>
     obtain ⟨r,exec,run⟩ := job.run call
     refine eventually_trans _ _ _ _ run ?_
@@ -96,6 +106,7 @@ theorem split (embed : Embedded PathImage.code.toExecutable image)
       | direct | candidate => contradiction
       | empty aux mid n last =>
         exact .done _ ⟨_,_,checkSplit_of_search translated exec .exhausted,.exhausted translated job hz,
+          .checked (r := .empty aux mid n last) (y := ()) translated exec .exhausted,
           returned _ _ _ _ _ hz⟩
     | some q =>
       have hand := next r exec z hz q req
@@ -110,8 +121,12 @@ theorem split (embed : Embedded PathImage.code.toExecutable image)
       intro y prepared
       refine eventually_weaken _ _ _ _ ?_ (build embed cycles r.explored prepared)
       rintro u ⟨result,dispatch⟩
-      refine ⟨_,_,checkSplit_of_search translated exec ?_,.reported translated req result,dispatch⟩
-      rw [req]
-      exact .rebuilt rfl
+      have proof : (trace sys).Reconstruct
+          (r.request sys a ds (TGBAProduct.initialStates a roots)) r.explored ()
+          (report (q.build r.explored)) () := by
+        rw [req]
+        exact .found (Finish.rebuilt rfl)
+      exact ⟨_,_,checkSplit_of_search translated exec proof.exact,.reported translated req result,
+        .checked translated exec proof,dispatch⟩
 
 end GenericLasso.Interned.@ARCH@.Native

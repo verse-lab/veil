@@ -37,17 +37,18 @@ theorem run_check (path : Embedded PathImage.code.toExecutable image)
     (call : Called out image step φ roots table s) :
     Eventually (step1 image) (fun z => ∃ o last,
       checkNat (internSys step) φ roots table = (o,last.table,last.calls) ∧
+      (trace (internSys step)).Check φ roots table () o last () ∧
       Returned out o last z ∧ (∀ n, o = .empty n → last.calls = n)) s := by
   unfold Called at call
   dsimp only at call
   obtain ⟨size,start⟩ := call
   refine eventually_weaken _ _ _ _ ?_ (run_branches path branch (by simpa using size) (by decide) start)
-  rintro z ⟨o,last,eq,ret⟩
+  rintro z ⟨o,last,eq,events,ret⟩
   have result : checkNat (internSys step) φ roots table = (o,last.table,last.calls) := by
     unfold checkNat Lasso.InternNat.check
     dsimp only
     rw [eq]
-  refine ⟨o,last,result,ret,?_⟩
+  refine ⟨o,last,result,events,ret,?_⟩
   rintro n rfl
   exact Counts.check_calls (internSys step) φ roots table last.table n last.calls result
 

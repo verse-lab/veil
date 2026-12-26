@@ -59,7 +59,8 @@ theorem run_split {step : LSys.StepFn Nat σ} {ds : Fair} {roots : List Nat}
     (input : Issued image (internSys step) (Recovery image) ds roots st k kept s) :
     Eventually (step1 image) (fun z =>
       ∃ o last, checkSplit (internSys step) kept ds roots st = (o,last) ∧
-        Finished image (internSys step) ds roots st kept o last z ∧ k last o z) s :=
+        Finished image (internSys step) ds roots st kept o last z ∧
+        (trace (internSys step)).Split kept ds roots st () o last () ∧ k last o z) s :=
   split embed (cycles embed) (stems step embed) input
 
 open Lean in

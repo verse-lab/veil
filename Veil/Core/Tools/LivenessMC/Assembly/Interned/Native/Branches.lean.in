@@ -29,6 +29,8 @@ structure Output (σ : Type) [BEq σ] [Hashable σ] where
   report : W
   anchor : W
   read : W → Option Vertex
+  unkey : W → Option σ
+  inverse : ∀ s ∈ pool.domain, unkey (pool.key s) = some s
   exit : Int64
 
 variable (out : Output σ)
@@ -50,12 +52,14 @@ def payload (o : Outcome) (R : Mem 64 → Prop) : Prop :=
 def Returned (o : Outcome) (last : St (IdTable σ)) (z : MachineState) : Prop :=
   ∃ (total : Nat) (t : MachineData) (P R : Mem 64 → Prop),
     total < 2^64 ∧ (∀ n, o = .empty n → total = n) ∧ payload out o P ∧
+    (∀ stem loop, o = .found stem loop → last.table.states.toList ⊆ out.pool.domain) ∧
     Outer.Branch.Returned (status o, .ofNat 64 total) t out.exit
       (out.pool.memory last.table ⋆ (P ⋆ R)) z
 
 /-- Only the terminal call to lasso_branches uses the public exit PC. -/
 def Stop (o : Outcome) (last : St (IdTable σ)) (total i n : Nat) (z : MachineState) : Prop :=
   ∃ (P R : Mem 64 → Prop), z = Outer.Branch.enter z.data ∧ payload out o P ∧
+    (∀ stem loop, o = .found stem loop → last.table.states.toList ⊆ out.pool.domain) ∧
     Outer.Branch.Called (status o) (.ofNat 64 total) 0 (.ofNat 64 (i+3)) (.ofNat 64 (n+3))
       z.data out.exit (out.pool.memory last.table ⋆ (P ⋆ R))
 
@@ -88,11 +92,11 @@ theorem halt {o : Outcome} {last : St (IdTable σ)} {total i n : Nat} {s : Machi
     (embed : Embedded BranchImage.code.toExecutable image) (fit : total < 2^64)
     (terminal : status o ≠ 0) (call : Stop out o last total i n s) :
     Eventually (step1 image) (Returned out o last) s := by
-  obtain ⟨P,R,pc,pack,start⟩ := call
+  obtain ⟨P,R,pc,pack,domain,start⟩ := call
   have work := Outer.linked_branch image embed start
   rw [Branch.stop terminal] at work
   rw [pc]
-  refine eventually_weaken _ _ _ _ (fun z hz => ⟨total,s.data,P,R,fit,?_,pack,hz⟩) work
+  refine eventually_weaken _ _ _ _ (fun z hz => ⟨total,s.data,P,R,fit,?_,pack,domain,hz⟩) work
   rintro k rfl
   exact False.elim (terminal rfl)
 
@@ -105,6 +109,7 @@ theorem run_branches (path : Embedded PathImage.code.toExecutable image)
     (call : Feed out image step common roots bs i total delta st s) :
     Eventually (step1 image) (fun z => ∃ o last,
       checkBranches (internSys step) common roots bs (total+delta) st = (o,last) ∧
+      (trace (internSys step)).Branches common roots bs (total+delta) st () o last () ∧
       Returned out o last z) s := by
   induction bs generalizing i total delta st s with
   | nil =>
@@ -114,7 +119,7 @@ theorem run_branches (path : Embedded PathImage.code.toExecutable image)
     rw [Branch.next (Nat.le_refl i) (by simpa using size) fit,ite_eq_left rfl] at work
     rw [pc]
     exact eventually_weaken _ _ _ _ (fun z hz =>
-      ⟨.empty (total+delta), st, rfl, total+delta,s.data,emp,R,fit,by simp,rfl,hz⟩) work
+      ⟨.empty (total+delta), st, rfl, .done, total+delta,s.data,emp,R,fit,by simp,rfl,by simp,hz⟩) work
   | cons b bs ih =>
     rw [Feed] at call
     obtain ⟨pc,ra,R,start,dispatch⟩ := call
@@ -127,16 +132,21 @@ theorem run_branches (path : Embedded PathImage.code.toExecutable image)
     refine eventually_trans _ _ _ _ (dispatch z returned) ?_
     intro u issued
     refine eventually_trans _ _ _ _ (run_split path issued) ?_
-    rintro v ⟨o,last,eq,_,resume⟩
+    rintro v ⟨o,last,eq,_,one,resume⟩
     rw [checkBranches,eq]
     refine eventually_trans _ _ _ _ resume ?_
     intro y ready
     cases o with
     | empty k =>
       obtain ⟨bound,next⟩ := ready
-      exact ih (by simp only [List.length_cons] at size; omega) bound next
-    | found stem loop | fallback =>
-      exact eventually_weaken _ _ _ _ (fun _ hz => ⟨_,_,rfl,hz⟩)
+      refine eventually_weaken _ _ _ _ ?_ (ih (by simp only [List.length_cons] at size; omega) bound next)
+      rintro u ⟨o,final,ok,rest,ret⟩
+      exact ⟨o,final,ok,.next one rest,ret⟩
+    | found stem loop =>
+      exact eventually_weaken _ _ _ _ (fun _ hz => ⟨_,_,rfl,.found one,hz⟩)
+        (halt branch fit (by simp [status]) ready)
+    | fallback =>
+      exact eventually_weaken _ _ _ _ (fun _ hz => ⟨_,_,rfl,.fallback one,hz⟩)
         (halt branch fit (by simp [status]) ready)
 
 end GenericLasso.Interned.@ARCH@.Native
