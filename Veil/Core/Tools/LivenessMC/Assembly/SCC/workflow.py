@@ -1,4 +1,4 @@
-"""SCC variant of cycle.py. Reuse the packed model interface unchanged."""
+"""Build the generic SCC proof and check concrete executions."""
 
 import json
 import os
@@ -6,30 +6,6 @@ from pathlib import Path
 import subprocess
 
 HERE = Path(__file__).resolve().parent
-
-
-def instructions(brief):
-    return (brief.replace("the FIFO, cycle detection, acceptance, discovery log and witness decoder.",
-                         "the linear-space SCC traversal, acceptance tests and certificate checker.")
-            .replace("containing `lace`.", "containing `lasso_scc`.")
-            .replace("of marker words", "of ranks and paths")
-            + """
-## SCC proof boundaries
-
-Your model obligations are identical to the packed edge plug-in. Keep the
-generic Tarjan loop unchanged. The proof covers all linked machine calls
-whose word execution completes. Successful searches return a component
-rank and a missing-mark mask per vertex. A failure returns a component
-from which the host proposes a walk. The Lean reader checks these
-certificates against `next` before reporting a verdict. The rank check
-enumerates outgoing edges again. No input graph is built in advance.
-
-For small instances, append `--run --prove-run N` where N is the number
-of vertices allocated, including reserved ID zero and unused holes. Lean
-also proves termination and certificate acceptance for these exact inputs
-by evaluating the word program in the kernel. Include this proof for the
-worked examples. The generic simulation alone is conditional on completion.
-""")
 
 
 def compile_generic(compile, out, isa):

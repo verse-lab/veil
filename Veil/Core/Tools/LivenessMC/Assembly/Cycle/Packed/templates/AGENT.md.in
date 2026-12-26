@@ -2,10 +2,9 @@
 
 Read `@SOURCE@` and `LassoTarget.lean`. Edit only `Common.lean`, and
 `Actions.s` and `Proof.lean` for the target architectures. Veil supplies
-the FIFO, cycle detection, acceptance, discovery log and witness decoder.
+the linear-space SCC traversal, acceptance tests and certificate checker.
 Leave the generated `Witness.lean`, `Check.lean` and verifier unchanged.
-See the two worked plug-ins at `@CYCLE@/Packed/Example` and
-`@CYCLE@/Packed/Branch`.
+See the worked Rotor plug-in at `@CYCLE@/Example`.
 
 @SPEC@
 
@@ -51,9 +50,24 @@ Use Python 3.10+, Clang and LLD. Substitute arm64 for x86_64 on AArch64.
 
 The final command proves `linked_correct` and audits its axioms. On the
 Linux host use `--run` to check and execute the linked function, or use
-`--elf FILE` to check an existing unstripped ELF containing `lace`.
+`--elf FILE` to check an existing unstripped ELF containing `lasso_scc`.
 A pass means every labelled run satisfies the property. A failure supplies
 a stem and loop describing a violating run at every position. See
 `@CYCLE@/TemporalResult.lean`. The loader, initial-key export, C transfer
-of marker words and reporting runtime remain trusted. Report the commands,
+of ranks and paths and reporting runtime remain trusted. Report the commands,
 ELF path, theorem and audit outcome.
+
+## SCC proof boundaries
+
+Keep the generic Tarjan loop unchanged. The proof covers all linked machine
+calls whose word execution completes. Successful searches return a component
+rank and a missing-mark mask per vertex. A failure returns a component
+from which the host proposes a walk. The Lean reader checks these
+certificates against `next` before reporting a verdict. The rank check
+enumerates outgoing edges again. No input graph is built in advance.
+
+For small instances, append `--run --prove-run N` where N is the number
+of vertices allocated, including reserved ID zero and unused holes. Lean
+also proves termination and certificate acceptance for these exact inputs
+by evaluating the word program in the kernel. Use 16 slots for Rotor.
+The generic simulation alone is conditional on completion.

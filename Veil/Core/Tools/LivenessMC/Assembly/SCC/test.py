@@ -1,4 +1,4 @@
-"""Check actual linked SCC calls, semantic certificates and completion proofs."""
+"""Check Rotor's linked SCC calls, semantic certificates and completion proofs."""
 
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -12,80 +12,81 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 CYCLE = HERE.parent / "Cycle"
+EXAMPLE = CYCLE / "Example"
 sys.path.insert(0, str(CYCLE))
-from Packed.test import run, SOURCES, EXPECTED
 import cycle
 from SCC import workflow
 
+OFF = {"phase": False, "ready": False}
+EXPECTED = [
+    {"property": "high", "verdict": "holds", "vertices": 4},
+    {"property": "readyHigh", "verdict": "fails",
+     "stem": [OFF], "loop": [OFF, OFF, {"phase": True, "ready": False}]},
+]
+
+
+def run(task, command, *args, failure=None):
+    cmd = [sys.executable, CYCLE / "cycle.py", command, EXAMPLE / "Rotor.lean",
+           "Rotor.temporalAssemblyModel", "--out", task, "--scc", *args]
+    print(command, *args, flush=True)
+    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if failure:
+        if p.returncode == 0 or failure not in p.stdout:
+            raise RuntimeError(f"expected rejection containing '{failure}'\n{p.stdout}")
+    elif p.returncode:
+        raise RuntimeError(p.stdout)
+    return p.stdout
+
 
 def initialize(folder):
-    task = folder / "product"
-    run(task, "Rotor", "init", "--scc", "--product")
-    assert "--scc --product" in (task / "AGENT.md").read_text()
-    assert "import ProductPlugin" in (task / "Witness.lean").read_text()
-    run(task, "Rotor", "check", "--scc", "--arch", "x86_64", failure="generated shared decoder")
-    for name in SOURCES:
-        task = folder / name
-        run(task, name, "init", "--scc")
-        plugin = CYCLE / "Packed" / ("Example" if name == "Rotor" else name)
-        shutil.copyfile(plugin / "Common.lean", task / "Common.lean")
-        for isa in cycle.lace.ARCH.values():
-            for file in ("Actions.s", "Proof.lean"):
-                shutil.copyfile(plugin / isa / file, task / isa / file)
-        path = task / "X64" / "Check.lean"
-        original = path.read_text()
-        path.write_text("theorem linked_correct : True := trivial\n")
-        run(task, name, "check", "--scc", "--arch", "x86_64", failure="generated target")
-        path.write_text(original)
+    product = folder / "product"
+    run(product, "init", "--product")
+    assert "--scc --product" in (product / "AGENT.md").read_text()
+    assert "import ProductPlugin" in (product / "Witness.lean").read_text()
+    run(product, "check", "--arch", "x86_64", failure="generated shared decoder")
+    task = folder / "Rotor"
+    run(task, "init")
+    shutil.copyfile(EXAMPLE / "Common.lean", task / "Common.lean")
+    for isa in cycle.lace.ARCH.values():
+        for file in ("Actions.s", "Proof.lean"):
+            shutil.copyfile(EXAMPLE / isa / file, task / isa / file)
+    path = task / "X64" / "Check.lean"
+    original = path.read_text()
+    path.write_text("theorem linked_correct : True := trivial\n")
+    run(task, "check", "--arch", "x86_64", failure="generated target")
+    path.write_text(original)
+    return task
 
 
-def check(folder, name, arch):
+def check(task, arch):
     isa = cycle.lace.ARCH[arch]
-    host = platform.machine() == cycle.image.FIFO["TARGETS"][isa][0]
-    slots = 16 if name == "Rotor" else 6
-    args = ["--run", "--prove-run", str(slots)] if host else []
-    output = run(folder / name, name, "check", "--scc", "--arch", arch, *args)
+    target, machine = cycle.image.TARGETS[isa]
+    host = sys.platform == "linux" and platform.machine() == target
+    args = ["--run", "--prove-run", "16"] if host else []
+    output = run(task, "check", "--arch", arch, *args)
     assert "linked_correct uses" in output, output
     out = Path(output.split("Build directory: ")[1].splitlines()[0])
     elf = Path(output.split("ELF: ")[1].splitlines()[0])
-    expected = []
-    records = []
-    for index, row in enumerate(EXPECTED[name]):
-        record = {k: v for k, v in row.items() if k not in ("path", "explored_keys", "bad")}
-        if row["verdict"] == "holds":
-            record["vertices"] = 4
-        expected.append(record)
-        records.append((index, row["verdict"] == "holds", row.get("path", [])))
     if host:
         results = [json.loads(line) for line in output.splitlines() if line.startswith('{"')]
-        assert results == expected, results
+        assert results == EXPECTED, results
         assert "Checked termination and verdicts" in output, output
     else:
-        # Use the same candidate walks to prove actual machine calls on
-        # the non-host target. No execution under the emulator is needed.
+        # The kernel checks the candidate walk on the non-host target too.
         proof = out / "Completed.lean"
-        proof.write_text(workflow.completion(records, slots))
+        records = [(0, True, []), (1, False, [32, 131112, 131104])]
+        proof.write_text(workflow.completion(records, 16))
         paths = str(out) + os.pathsep + cycle.prepare(isa)
         cycle.compile_module(proof, out, paths)
-    prefix = cycle.image.FIFO["assemble"]((HERE / isa / "Engine.s").read_text(),
-                                          cycle.image.FIFO["TARGETS"][isa][0] + "-linux-gnu")
-    _, _, code = cycle.image.FIFO["function"](elf, cycle.image.FIFO["TARGETS"][isa][1], "lasso_scc")
+    prefix = cycle.image.assemble((HERE / isa / "Engine.s").read_text(), target + "-linux-gnu")
+    _, _, code = cycle.image.function(elf, machine, "lasso_scc")
     assert code.startswith(prefix) and len(code) > len(prefix)
-    print(f"Passed {name} {arch} with {len(prefix)} shared bytes and {len(code)-len(prefix)} model bytes",
+    print(f"Passed Rotor {arch} with {len(prefix)} shared bytes and {len(code)-len(prefix)} model bytes",
           flush=True)
-    return code[len(prefix):]
-
-
-def main():
-    with tempfile.TemporaryDirectory(prefix="veil-scc-") as tmp:
-        folder = Path(tmp)
-        initialize(folder)
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            jobs = {(name, arch): pool.submit(check, folder, name, arch)
-                    for name in SOURCES for arch in cycle.lace.ARCH}
-            for arch in cycle.lace.ARCH:
-                assert jobs["Rotor", arch].result() != jobs["Branch", arch].result()
 
 
 if __name__ == "__main__":
-    main()
+    with tempfile.TemporaryDirectory(prefix="veil-scc-") as tmp:
+        task = initialize(Path(tmp))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(lambda arch: check(task, arch), cycle.lace.ARCH))

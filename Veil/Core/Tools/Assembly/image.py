@@ -1,4 +1,4 @@
-"""Link a model routine with or without the generic FIFO, and bind Kraken to the ELF bytes."""
+"""Link model code with the Lace FIFO and bind Lace or Lasso to the linked ELF bytes."""
 
 from pathlib import Path
 import re
@@ -6,8 +6,6 @@ import subprocess
 
 from elf import TARGETS, assemble, function, quotation
 from library import GENERIC
-
-FIFO = {"TARGETS": TARGETS, "assemble": assemble, "function": function, "quotation": quotation}
 
 
 def _actions(path: Path, isa: str) -> str:
@@ -37,16 +35,14 @@ def _widths(body: str, target: str, linked: bytes) -> list[int]:
     marked = "".join(f".LlaceLine{i}:\n{line}\n" for i, line in enumerate(lines))
     marked += f".LlaceLine{len(lines)}:\n"
     marked += "".join(f".byte .LlaceLine{i + 1} - .LlaceLine{i}\n" for i in range(len(lines)))
-    measured = FIFO["assemble"](marked, target)
+    measured = assemble(marked, target)
     if measured[:-len(lines)] != linked:
         raise ValueError("instruction widths do not correspond to the linked x86-64 code")
     return list(measured[-len(lines):])
 
 
-def _module(isa: str, code: str, address: int, linked: bytes, widths: list[int],
-            temporal: bool = False, *, module: str | None = None) -> str:
-    module = module or ("LassoImage" if temporal else "LaceImage")
-    program = "code" if temporal else "(prog code)"
+def _module(isa: str, code: str, address: int, linked: bytes, widths: list[int], fifo: bool) -> str:
+    program = "(prog code)" if fifo else "code"
     if isa == "X64":
         arch = "X64"
         size = f"""def widths : List Nat := {widths}
@@ -62,7 +58,7 @@ public import Encoding{isa}
 import Kraken.{arch}.Parser
 
 @[expose] public section
-namespace {module}
+namespace LaceImage
 open GenericLace.Native.{isa}
 open Kraken.{arch} Kraken.{arch}.Parser
 
@@ -88,54 +84,38 @@ theorem encoded : letI := layout; encoding {program} = some bytes := by
   letI := layout
   decide +kernel
 
-end {module}
+end LaceImage
 """
 
 
-def build(isa: str, actions: Path, out: Path, elf: Path | None = None, *,
-          temporal: bool = False, bridge: Path | None = None) -> Path:
-    """Generate an image module. Typecheck it to verify the layout and encoding."""
-    arch, machine = FIFO["TARGETS"][isa]
-    target = f"{arch}-linux-gnu"
-    name = "lasso_next" if temporal else "lace"
-    module = "LassoImage" if temporal else "LaceImage"
+def build(isa: str, actions: Path, out: Path, elf: Path | None = None) -> Path:
+    """Bind the FIFO and the supplied model to an existing or newly linked lace function."""
     code = _actions(actions, isa)
-    if temporal:
-        code = body = f"{name}:\n" + code
-    else:
-        body = FIFO["quotation"](GENERIC / f"Code{isa}.lean", "fixed") + code
+    body = quotation(GENERIC / f"Code{isa}.lean", "fixed") + code
     out.mkdir(parents=True, exist_ok=True)
-    asm = out / f"{name}.s"
-    asm.write_text(f".text\n.balign 4\n.globl {name}\n.hidden {name}\n.type {name},%function\n"
-                   + body + f'.size {name},.-{name}\n.section .note.GNU-stack,"",%progbits\n')
-    if bridge:
-        # Use the same library for byte extraction, the proof and the native run.
-        elf = out / "liblasso_next.so"
-        c = out / "LassoBridge.c"
-        subprocess.run(["lean", "-R", bridge.parent, "-o", out / "LassoBridge.olean",
-                        "-c", c, bridge], check=True)
-        prefix = Path(subprocess.check_output(["lean", "--print-prefix"], text=True).strip())
-        subprocess.run(["clang", "-fuse-ld=lld", "-fPIC", "-shared", "-O2",
-                        "-I", prefix / "include", c, asm, "-o", elf], check=True)
-    elif elf is None:
+    if elf is None:
         # This ELF contains a callable function. It has no process-startup code.
-        elf = out / name
+        asm = out / "lace.s"
+        asm.write_text(".text\n.balign 4\n.globl lace\n.hidden lace\n.type lace,%function\n"
+                       + body + '.size lace,.-lace\n.section .note.GNU-stack,"",%progbits\n')
+        elf = out / "lace"
+        target = TARGETS[isa][0] + "-linux-gnu"
         subprocess.run(["clang", f"--target={target}", "-fuse-ld=lld", "-nostdlib",
-                        "-static", f"-Wl,-e,{name}", asm, "-o", elf], check=True)
-    bind(isa, elf, out, name, module, code, body, actions, temporal)
+                        "-static", "-Wl,-e,lace", asm, "-o", elf], check=True)
+    bind(isa, elf, out, "lace", body, actions, fifo_actions=code)
     return elf
 
 
-def bind(isa: str, elf: Path, out: Path, name: str, module: str, code: str,
-         body: str, actions: Path, temporal: bool) -> None:
-    """Bind the quotation to a named function at its linked address."""
-    arch, machine = FIFO["TARGETS"][isa]
+def bind(isa: str, elf: Path, out: Path, name: str, body: str, actions: Path, *,
+         fifo_actions: str | None = None) -> None:
+    """Quote the complete SCC routine or the actions appended to the fixed FIFO by Lean."""
+    arch, machine = TARGETS[isa]
     target = f"{arch}-linux-gnu"
-    _, address, linked = FIFO["function"](elf, machine, name)
+    _, address, linked = function(elf, machine, name)
     if (isa == "Arm64" and address % 4) or address + len(linked) > 2**64:
         raise ValueError(f"{elf}: invalid {name} placement")
-    if not linked or linked != FIFO["assemble"](body, target):
+    if not linked or linked != assemble(body, target):
         raise ValueError(f"{elf}: linked {name} does not match the assembled function from {actions}")
     widths = _widths(body, target, linked) if isa == "X64" else []
-    (out / f"{module}.lean").write_text(_module(isa, code, address, linked, widths,
-                                             temporal, module=module))
+    module = _module(isa, fifo_actions or body, address, linked, widths, fifo_actions is not None)
+    (out / "LaceImage.lean").write_text(module)

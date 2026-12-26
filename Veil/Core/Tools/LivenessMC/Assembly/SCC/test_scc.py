@@ -4,11 +4,32 @@ import argparse
 from pathlib import Path
 import platform
 import subprocess
-import sys
 import tempfile
 
-sys.dont_write_bytecode = True
-from callback import HERE, build_engine, run_recovery_test
+HERE = Path(__file__).resolve().parent
+FLAGS = ["-O3", "-Wall", "-Wextra", "-Werror"]
+
+
+def run_recovery_test(work):
+    test = work / "TestRecover"
+    subprocess.run(["clang", *FLAGS, HERE / "TestRecover.c", "-o", test], check=True)
+    subprocess.run([test], check=True)
+
+
+def build_engine(work, arch, cross=None):
+    asm = work / f"{arch}.s"
+    stub = (HERE / arch / "Callback.s").read_text().replace("CALLBACK", "sample_edge")
+    # Scope the function symbol to the generic code verified by verify_engine.py.
+    asm.write_text(".text\n.globl lasso_scc\n.type lasso_scc, %function\n"
+                   + (HERE / arch / "Engine.s").read_text()
+                   + "\n.size lasso_scc, lasso_edge - lasso_scc\n" + stub)
+    exe = work / arch
+    opts = []
+    if cross:
+        opts = ["--target=aarch64-linux-gnu", f"--sysroot={cross}",
+                f"--gcc-toolchain={cross / 'usr'}", "-static", "-fuse-ld=lld"]
+    subprocess.run(["clang", *opts, *FLAGS, asm, HERE / "TestScc.c", "-o", exe], check=True)
+    return exe
 
 
 def main():
@@ -25,12 +46,11 @@ def main():
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder)
         run_recovery_test(work)
-        source = [HERE / "TestScc.c"]
-        exe = build_engine(work, native, source, "sample_edge")
+        exe = build_engine(work, native)
         result = subprocess.check_output([exe, str(args.trials)], text=True)
         print(native, result, end="", flush=True)
         if args.arm_sysroot and native != "Arm64":
-            arm = build_engine(work, "Arm64", source, "sample_edge", args.arm_sysroot)
+            arm = build_engine(work, "Arm64", args.arm_sysroot)
             other = subprocess.check_output([args.qemu, arm, str(args.trials)], text=True)
             print("AArch64/QEMU", other, end="")
             if result != other:

@@ -669,14 +669,8 @@ workspace for the SCC checker and the full Lasso product. For either checker,
 `set_option veil.assembly.proofOnly true` skips the run and
 `set_option veil.assembly.workspaceDir ""` suppresses file generation.
 Default runs trust the compiled model and C bridge. The separate proof
-commands check the linked assembly plug-in. Choose the interned DFS with a Lean frame handler
-for exact results, or plug one product edge routine into the shared
-native cycle search for a proof about all runs and any reported witness.
-For the cycle search, use the default interface for state eventualities
-and `--product` for general temporal formulas. Add `--scc` to both
-setup and checking commands to use the linear-space Tarjan engine
-with the same edge plug-in and a checked rank certificate or witness.
-See the [worked examples](TemporalChecker-Guide.md#generating-an-assembly-proof-task).
+commands check the linked assembly plug-in. See the
+[worked example](TemporalChecker-Guide.md#generating-an-assembly-proof-task).
 
 ```lean
 #temporal_check [electsLeader] assembly { node := Fin 3 } as threeNodes

@@ -69,14 +69,14 @@ registers. The loop performs deduplication, logging and queue management.
 Produce 1 on a failing row, 0 past the end of a successful row, otherwise
 the key of the indexed success. Handle every 64-bit cursor. Match `answer`
 in `@GENERIC@/Protocol.lean`. Check the supported instruction forms in
-`EncodingX64.lean` or `EncodingArm64.lean` before choosing instructions.
+`@GENERIC@/EncodingX64.lean` or `@GENERIC@/EncodingArm64.lean` before choosing instructions.
 Use the image check early. It needs no completed model proof.
 
 ## 3. Prove the machine code in Proof.lean
 
 Prove `Submission.provider` for every original machine state, legal input
-key, cursor and memory. Inspect `driver` in `CodeX64.lean` or
-`CodeArm64.lean`. Split on the guards and use Kraken's `sym => kstep`
+key, cursor and memory. Inspect `driver` in `@GENERIC@/CodeX64.lean` or
+`@GENERIC@/CodeArm64.lean`. Split on the guards and use Kraken's `sym => kstep`
 to follow each branch to `lace_accept`. Prove the answer and frame
 equalities there. Reuse the generic correctness proof in `Check.lean`.
 Do not use `sorry`, new axioms or `native_decide`. Tests alone do not

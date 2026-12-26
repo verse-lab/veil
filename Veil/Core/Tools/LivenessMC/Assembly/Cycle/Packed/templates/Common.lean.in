@@ -5,7 +5,7 @@ open LassoTarget GenericLasso.Packed GenericLasso.Fast GenericLace.Native
 
 namespace Submission
 
--- See Packed/Example and Packed/Branch for complete examples.
+-- See Cycle/Example for the Rotor plug-in.
 def code (name : Lean.Name) (s : model.State) : Vertex := by exact ?_
 def view (x : W) : model.State := by exact ?_
 def edges : Edges := by exact ?_

@@ -1,23 +1,34 @@
 """Build the reusable Lean proofs separately from the owner's model and submission."""
 
+import argparse
 import fcntl
 import hashlib
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
 GENERIC = HERE.parent / "ModelChecker/Concrete/Assembly"
 TEMPORAL = HERE.parent / "LivenessMC/Assembly"
-BENCH = HERE.parents[3] / "Benchmarks"
 CACHE = Path(".lake/veil-assembly").resolve()
-COMMON = [
-    (GENERIC, "Search Result LaceSpec Contract Engine Link Fifo History Recovery "
-              "Specification Arena Seeds ArenaInit Driver Protocol Explore Refine "
-              "Correspondence Decode".split()),
-]
+COMMON = (
+    "Search Result LaceSpec Contract Engine Link Fifo History Recovery "
+    "Specification Arena Seeds ArenaInit Driver Protocol Explore Refine Correspondence Decode"
+).split()
 ISA_MODULES = ("Code", "Legal", "Driver", "Call", "Encoding")
+
+
+def parse_task(parser: argparse.ArgumentParser) -> argparse.Namespace:
+    """Resolve the owner source and validate the model name used in Lean and in file paths."""
+    args = parser.parse_args()
+    args.source = args.source.resolve()
+    if not args.source.is_file() or args.source.suffix != ".lean" or "»" in str(args.source):
+        parser.error("provide a Lean source file")
+    if not all(re.fullmatch(r"[^\W\d][\w'?!]*", part) for part in args.model.split(".")):
+        parser.error("expected a qualified Lean declaration name")
+    return args
 
 
 def compile_module(source: Path, out: Path, paths: str, *, root=None, quiet=False) -> None:
@@ -47,7 +58,7 @@ def prepare(isa: str) -> str:
                        check=True)
         subprocess.run(["lake", "--log-level=error", "build", "+Veil"], check=True)
         project = subprocess.check_output(["lake", "env", "printenv", "LEAN_PATH"], text=True).strip()
-        common = [folder / f"{m}.lean" for folder, modules in COMMON for m in modules]
+        common = [GENERIC / f"{m}.lean" for m in COMMON]
         specific = [GENERIC / f"{m}{isa}.lean" for m in ISA_MODULES]
         # Pin the cache to both ISAs so switching targets reuses the common proofs.
         inputs = [setup, Path(__file__), kraken / "lean-toolchain", *common]

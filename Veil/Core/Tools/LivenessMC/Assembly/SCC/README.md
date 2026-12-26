@@ -15,7 +15,7 @@ the smaller state-eventuality interface for Rotor.
 ## Use an existing plug-in
 
 From the repository root, initialize the SCC task and supply the
-[existing Rotor plug-in](../Cycle/Packed/Example) without editing its files.
+[existing Rotor plug-in](../Cycle/Example) without editing its files.
 
 ```sh
 cycle=Veil/Core/Tools/LivenessMC/Assembly/Cycle
@@ -23,21 +23,19 @@ model=$cycle/Example/Rotor.lean
 name=Rotor.temporalAssemblyModel
 task=assembly/$name-scc
 python3 "$cycle/cycle.py" init "$model" "$name" --scc
-cp "$cycle/Packed/Example/Common.lean" "$task/"
+cp "$cycle/Example/Common.lean" "$task/"
 for isa in X64 Arm64; do
-  cp "$cycle/Packed/Example/$isa/Actions.s" "$cycle/Packed/Example/$isa/Proof.lean" "$task/$isa/"
+  cp "$cycle/Example/$isa/Actions.s" "$cycle/Example/$isa/Proof.lean" "$task/$isa/"
 done
 python3 "$cycle/cycle.py" check "$model" "$name" --scc --arch x86_64 --run --prove-run 16
 python3 "$cycle/cycle.py" check "$model" "$name" --scc --arch arm64
 ```
 
-Use `--run` on the Linux host architecture. For Branch use
-`model=$cycle/Packed/Branch/Branch.lean`, `name=Branch.temporalAssemblyModel`,
-the files under `$cycle/Packed/Branch`, and six slots. To supply a full
-TGBA product with fairness or action atoms, pass `--product` alongside
-`--scc` to both commands. The generated brief describes the same
-[model obligations](../Cycle/Packed/ProductPlugin.lean) as the packed
-cycle search. `--elf FILE` checks an unstripped executable with the
+Use `--run` on the Linux host architecture. For a full TGBA product
+with fairness or action atoms, pass `--product` alongside `--scc`
+to both commands. The generated brief describes the required
+[model obligations](../Cycle/Packed/ProductPlugin.lean).
+`--elf FILE` checks an unstripped executable with the
 entire function, including its provider, under the symbol `lasso_scc`.
 
 ## What the proof establishes
@@ -64,8 +62,8 @@ entire function, including its provider, under the symbol `lasso_scc`.
   with N slots and up to one million abstract instructions per root.
   `Completed.lean` proves that these particular root calls yield a conclusive
   answer with the reported verdict. This is practical for small instances.
-  [The integration test](test.py) discharges these bounds for Rotor and
-  Branch on both ISAs. The generic theorem does **not** prove termination
+  [The integration test](test.py) discharges these bounds for Rotor
+  on both ISAs. The generic theorem does **not** prove termination
   or certificate acceptance for every input. An out-of-bounds execution
   or exhausted interpreter budget has no such proof. The native loop has
   no fuel check and requires a well-formed model and adequate storage.
@@ -92,7 +90,7 @@ to `lasso_resume` with the target key ORed with the required acceptance
 marks **missing** on that edge in bits 27–30, or zero to end the row.
 The engine uses bits 3–26 for keys. Existing packed plug-ins use bits 3–14,
 so the generated task preserves their 4,095-ID limit. The wide stream
-validator and benchmark handle up to 16,777,215 nonzero IDs.
+validator and compiled adapter handle up to 16,777,215 nonzero IDs.
 
 The node address is `base + 64 * id` in bytes. Zero status means unseen,
 one means closed, and larger values are live discovery numbers. Each
@@ -134,9 +132,8 @@ positive [coverage proof](SccStreamProof.lean) and negative
 [realization proof](SccWalkProof.lean) specify the connection between
 the edge stream and the product graph. Both are model-parametric.
 
-[The Paxos benchmark](../../../../../../Benchmarks/GenericLasso/Paxos/README.md) compares the generic engine with
-compiled Lean Tarjan and times the compiled Lean certificate validators.
-Its external C bridge is a benchmark adapter. The machine theorem
+Use [verify_engine.py](verify_engine.py) to check a linked engine with
+an external provider. The machine theorem
 `verified_call_with_private` permits a stack and mutable cache described
 by a private invariant. The provider must reestablish that invariant and
 preserve the complete search table and caller data at every edge request.
@@ -148,5 +145,4 @@ The C adapters have no proof of that contract.
 scc=Veil/Core/Tools/LivenessMC/Assembly/SCC
 python3 "$scc/test.py"
 python3 "$scc/test_scc.py" --trials 3000
-python3 Benchmarks/GenericLasso/Paxos/run.py --samples 7
 ```

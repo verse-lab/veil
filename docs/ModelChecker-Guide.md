@@ -12,9 +12,6 @@ Use [`#model_check assembly`](#generating-an-assembly-proof-task) to
 run the [generic sequential Lace checker](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/README.md)
 in assembly with Veil's compiled actions. It also prints a prompt for an
 agent to replace the actions with verified x86-64 or ARM64 assembly.
-The [parallel C benchmark](../Benchmarks/GenericLace/README.md#a-matched-comparison-of-the-c-implementations)
-and [specialized Paxos experiment](../Benchmarks/Paxos/README.md) run
-separately and have different proof coverage.
 
 ## Running the Checker
 
@@ -82,26 +79,6 @@ Options follow the theory, e.g.
 The `#model_check` docstring describes `fingerprintType` and `seenSet` in
 detail.
 
-For two experimental visited maps, add both imports
-alongside `public import Veil` in a `module` file.
-
-```lean
-public import Veil.Util.CachedMapShard
-public meta import Veil.Util.CachedMapShard
-```
-
-Pass `(seenSet := HashMapShard)` to use `Std.HashMap` for the parallel
-search log. It can speed up lookups at the cost of copying buckets when
-merging a layer with a shared map.
-
-With `(seenSet := CachedMapShard)`, each shard keeps
-its HAMT log and adds 65,536 fingerprint slots after 1,024 entries. This costs
-about 512 KiB per active cache on a 64-bit machine, plus any copies during
-merges. A slot hit requires equality of the whole fingerprint. Misses use
-the HAMT. The cache preserves the fingerprint collision assumptions of
-`HAMTMapShard`. [The comparison script](../Benchmarks/CachedMapShard/run.py)
-measures the tradeoff on two models.
-
 ### Theory Assumptions
 
 Before exploring, the checker evaluates the module's `assumption`s on the given
@@ -151,45 +128,12 @@ For several configurations, give each one a name.
 #model_check assembly { node := Fin 4 } { leader := 0 } as fourNodes
 ```
 
-Start with [Flip](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Example/Flip.lean) for
-an example without parameters or a theory. From the Veil repository root,
-you can try the complete workflow with the supplied solution.
-
-```sh
-tool=Veil/Core/Tools/Assembly/lace.py
-example=Veil/Core/Tools/ModelChecker/Concrete/Assembly/Example
-model="$example/Flip.lean"
-task=assembly/Flip.assemblyModel
-python3 "$tool" init "$model" Flip.assemblyModel
-
-# For this worked example only, supply the completed files.
-cp "$example/Common.lean" "$task/"
-for isa in X64 Arm64; do
-  cp "$example/$isa/Actions.s" "$example/$isa/Proof.lean" "$task/$isa/"
-done
-
-python3 "$tool" check "$model" Flip.assemblyModel --arch x86_64
-python3 "$tool" check "$model" Flip.assemblyModel --arch arm64
-```
-
-For your own model, use the workspace printed by Lean. The `init` command
-above is for manual setup. The task includes the model name, exact commands,
-register conventions, proof obligations and a worked example. You can
-start with one architecture. A suggested prompt follows.
-
-> Read AGENT.md in the task directory. Implement the x86-64 action code
-> and prove the generated theorem. Leave the owner model, correctness
-> statement and search loop unchanged. Compute successors on demand.
-> Run the full check and report the ELF path, theorem and axioms.
-
-The default location is `assembly/<qualified declaration>`. The helper
-refuses to overwrite existing work. Pass the same `--out directory` to
-`init` and `check` to choose another location. In a project using Veil as
-a Lake dependency the usual helper path starts with `.lake/packages/veil/`.
-Use Python 3.10 or later, Git, Clang and LLD on Linux. Run the commands
-in the project root. The first check builds the pinned Kraken and the
-generic proof library under `.lake/`. Each full check elaborates the model
-file again, so remove expensive unrelated commands from the file if needed.
+For a worked example, [Flip](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Example/Flip.lean)
+starts with a false bit. One toggle violates its safety property. Run
+`python3 Veil/Core/Tools/Assembly/test.py` from the repository root to
+generate the task, apply the supplied solution and verify both linked
+images. The proof tools use Python 3.10+, Git, Clang and LLD on Linux.
+The first check builds the pinned Kraken and the shared proofs.
 
 ### What the agent proves
 
@@ -212,7 +156,7 @@ entire linked `lace` symbol. The second requires a legal call and the exact
 same decoded result as sequential Lace for every 64-bit fuel value and
 legal placement of the buffers. The equality includes the counterexample
 and picks. See [the full contract](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Specification.lean)
-and [the proof obligations](../Benchmarks/GenericLace/README.md#model-and-memory-obligations).
+and [the proof obligations](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/templates/AGENT.md.in).
 The ordered initial list may be empty or contain duplicates.
 
 The model's captured safety predicates determine when the assembly
@@ -223,34 +167,9 @@ executing `toggle`, which implements the property `clear`. On failure the
 Lean decoder uses the first-discovery log to reconstruct the path and
 identify the reason. It only re-executes transitions along that path.
 
-### Optimizing the search algorithm
-
-The generated task preserves the exact sequential algorithm. For a
-different traversal use the [semantic safety contract](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Semantic.lean).
-An implementation chooses its result representation, decoder and a
-sufficient budget. For every legal call the decoded result must satisfy
-Veil's `ResultSound` on the constrained system. In particular a returned
-trace must follow real transitions and exhibit the reported violation.
-A safe answer must rule out every reachable violation and require valid
-assumptions. Only budgets below the promised bound may be inconclusive.
-There is no requirement to match the first trace, picks, count or search
-order of Lean.
-
-[ReferenceSound](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/ReferenceSound.lean)
-proves that Lean and the generic FIFO satisfy the same safety guarantee
-for models meeting the ordered-row and storage hypotheses. Each complete
-`lace.py check` also derives and audits the
-[`reference_and_fifo` theorem](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Compare.lean.in)
-automatically for the selected safety model and linked function.
-The [register-based Flip example](../Benchmarks/GenericLace/Fast/README.md)
-uses this independent target. Its decoder reads the two returned state
-keys. A separate optional proof shows exact agreement for this particular
-example.
-
-```sh
-python3 Benchmarks/GenericLace/Fast/test.py --proof-only
-python3 Benchmarks/GenericLace/Fast/test.py --exact
-```
+A full check also derives [the semantic guarantee](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Compare.lean.in)
+from the FIFO proof. This requires a safe answer to rule out all reachable
+violations and a counterexample to follow real transitions.
 
 ### Checking linked code
 

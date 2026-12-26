@@ -1066,9 +1066,7 @@ def elabTemporalCheckAssembly : CommandElab := fun stx => withStreamingInfo stx 
     {setup}\n\
     Implement the indexed product edges on demand \
     in optimized x86-64 or ARM64 assembly. Prove linked_correct against the selected Veil \
-    properties, including the acceptance marks. Keep the generic SCC engine unchanged.\n\n\
-    For exact agreement with the interned DFS including counts and witness, use\n\
-    python3 {script} init {source} {assemblyArg decl.toString} --temporal --interned"
+    properties, including the acceptance marks. Keep the generic SCC engine unchanged."
   Assembly.run mod stx em.actionLabels.toList folder
       (some properties.size) fun bridge => do
     mkExecutionCall em {} (← `(__veil_instantiation% $inst)) th

@@ -5,29 +5,28 @@ from contextlib import redirect_stdout
 import fcntl
 import os
 from pathlib import Path
-import re
 import shlex
 import sys
 import tempfile
 
 sys.dont_write_bytecode = True
 import lace
+from library import TEMPORAL, parse_task
 
-sys.path.insert(0, str(lace.TEMPORAL))
+sys.path.insert(0, str(TEMPORAL))
 from Cycle import cycle
 
 
 def validate(task: Path, source: Path, model: str, temporal: bool) -> None:
     if task.is_symlink() or not task.is_dir():
         raise ValueError(f"{task} is not a proof task directory")
+    tool = cycle if temporal else lace
+    target = "LassoTarget.lean" if temporal else "LaceTarget.lean"
+    fixed = {target: tool.owner(source, model)}
     if temporal:
-        fixed = {"LassoTarget.lean": cycle.owner(source, model),
-                 "Witness.lean": cycle.decoder(cycle.PRODUCT)}
-    else:
-        fixed = {"LaceTarget.lean": lace.owner(source, model, False)}
+        fixed["Witness.lean"] = cycle.decoder()
     for isa in lace.ARCH.values():
-        fixed[f"{isa}/Check.lean"] = (cycle.theorem(model, isa, cycle.PRODUCT, scc=True)
-                                    if temporal else lace.theorem(model, isa, False))
+        fixed[f"{isa}/Check.lean"] = tool.theorem(model, isa)
     for name, expected in fixed.items():
         file = task / name
         if not file.is_file() or file.read_text() != expected:
@@ -51,10 +50,8 @@ def ensure(task: Path, source: Path, model: str, temporal: bool) -> None:
         with tempfile.TemporaryDirectory(dir=task.parent, prefix=".veil-") as tmp:
             staged = Path(tmp) / "task"
             with redirect_stdout(None):
-                if temporal:
-                    cycle.init(source, model, staged, cycle.PRODUCT, scc=True)
-                else:
-                    lace.init(source, model, staged, False)
+                tool = cycle if temporal else lace
+                tool.init(source, model, staged)
             # init embeds the --out path in the verification commands.
             brief = staged / "AGENT.md"
             brief.write_text(brief.read_text().replace(
@@ -70,19 +67,14 @@ def main() -> None:
     parser.add_argument("model")
     parser.add_argument("--temporal", action="store_true")
     parser.add_argument("--out", type=Path)
-    args = parser.parse_args()
-    source = args.source.resolve()
-    if not source.is_file() or source.suffix != ".lean" or "»" in str(source):
-        parser.error("provide a Lean source file")
-    if not all(re.fullmatch(r"[^\W\d][\w'?!]*", part) for part in args.model.split(".")):
-        parser.error("expected a qualified Lean declaration name")
+    args = parse_task(parser)
     task = args.out or Path("assembly") / (args.model + ("-scc-product" if args.temporal else ""))
-    ensure(task, source, args.model, args.temporal)
+    ensure(task, args.source, args.model, args.temporal)
     script = cycle.__file__ if args.temporal else lace.__file__
-    cmd = ["python3", os.path.relpath(script), "check", os.path.relpath(source),
+    cmd = ["python3", os.path.relpath(script), "check", os.path.relpath(args.source),
            args.model, "--out", str(task)]
     if args.temporal:
-        cmd += ["--scc", cycle.PRODUCT]
+        cmd += ["--scc", "--product"]
     print(f"Give the agent {task / 'AGENT.md'}")
     for arch in lace.ARCH:
         print(shlex.join([*cmd, "--arch", arch]))

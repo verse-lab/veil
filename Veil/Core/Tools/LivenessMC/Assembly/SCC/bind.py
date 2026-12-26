@@ -44,15 +44,14 @@ def link(isa, actions, out, elf, run):
                         probe, "-o", elf], check=True)
     elif elf is None:
         elf = out / name
-        target = image.FIFO["TARGETS"][isa][0] + "-linux-gnu"
+        target = image.TARGETS[isa][0] + "-linux-gnu"
         subprocess.run(["clang", f"--target={target}", "-fuse-ld=lld", "-nostdlib",
                         "-static", f"-Wl,-e,{name}", asm, "-o", elf], check=True)
-    image.bind(isa, elf, out, name, "LaceImage", body, body, actions, True)
+    image.bind(isa, elf, out, name, body, actions)
     return elf
 
 
 def bind_engine(isa, out, elf):
     """For a foreign provider, bind just the generic prefix of its executable."""
     engine = generate(isa, out)
-    image.bind(isa, elf, out, "lasso_scc", "LaceImage", engine, engine,
-               out / "Engine.s", True)
+    image.bind(isa, elf, out, "lasso_scc", engine, out / "Engine.s")
