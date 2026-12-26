@@ -11,7 +11,8 @@ typedef struct {
       first, committed, success, matched;
 } Message;
 typedef struct { W current, role, size, tail, voted, known, commit, next; } Row;
-extern Pair raft_receive(const Message *, const Row *, const Entry *);
+typedef struct { const Message *msg; const Row *row; const Entry *log; } Descriptor;
+extern void raft_receive(const Descriptor *, W, Pair *);
 
 static Pair reference(const Message *p, const Row *q, const Entry *log) {
     if (!p->count) return (Pair){0,0};
@@ -54,7 +55,13 @@ void test_raft_receive(size_t n) {
     Entry *log = calloc(n, sizeof(Entry));
     assert(n && log);
     for (W i=0; i<n; ++i) log[i] = (Entry){random_word(3),i};
-    for (W i=0; i<50000; ++i) {
+    enum { total = 50000 };
+    Descriptor *src = malloc(total * sizeof(Descriptor));
+    Message *msgs = malloc(total * sizeof(Message));
+    Row *rows = malloc(total * sizeof(Row));
+    Pair *dst = malloc(total * sizeof(Pair));
+    assert(src && msgs && rows && dst);
+    for (W i=0; i<total; ++i) {
         Row q = {2, random_word(3), random_word(n+1), random_word(3),
                  random_word(n+1), random_word(2), random_word(3), random_word(n+1)};
         W prev = random_word(q.size+2);
@@ -64,11 +71,23 @@ void test_raft_receive(size_t n) {
                      random_word(2), random_word(n+1)};
         if (prev && prev<=q.size && random_word(2)) p.prior = log[prev-1].term;
         if (random_word(2)) p.prev = q.size;
-        Pair a = raft_receive(&p, &q, log), b = reference(&p, &q, log);
+        rows[i] = q;
+        msgs[i] = p;
+        src[i] = (Descriptor){msgs + i, rows + i, log};
+    }
+    raft_receive(NULL, 0, NULL);
+    for (W i=0; i<total; i+=n)
+        raft_receive(src+i, n > total-i ? total-i : n, dst+i);
+    for (W i=0; i<total; ++i) {
+        Pair a = dst[i], b = reference(msgs+i, rows+i, log);
         assert(a.status == b.status && a.index == b.index);
         seen |= 1ULL << a.status;
     }
     assert(seen == (1ULL<<14)-1);
     printf("%lu log slots, 50000 receive attempts\n", n);
+    free(src);
+    free(msgs);
+    free(rows);
+    free(dst);
     free(log);
 }

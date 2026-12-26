@@ -40,7 +40,7 @@ def policy():
 
 
 def label(name):
-    return "raft_receive" if name == "run" else f"rx_{name}"
+    return f"rx_{name}"
 
 
 def procedure(arch):
@@ -71,7 +71,7 @@ def procedure(arch):
                 field, op = {"d.matched+1": ("matched", "add"), "d.next-1": ("next", "sub")}[value]
                 out = load(field, payload)
                 out += [f"{op}q $1, {payload}" if x86 else f"{op} {payload}, {payload}, #1"]
-            return out + load(tag, status) + ["jmp rx_return" if x86 else "b rx_return"]
+            return out + load(tag, status) + ["jmp rx_emit" if x86 else "b rx_emit"]
         a, op, b, yes, no = node
         if a in ("before", "after"):
             out = load("prev", left)
@@ -98,10 +98,25 @@ def procedure(arch):
             out += [f"{'cbz' if op == '=' else 'cbnz'} {left}, {label(yes)}", f"b {label(no)}"]
         return out
 
-    code = []
+    code = ["raft_receive:"]
+    if x86:
+        code.extend(["  movq %rdi, %rcx", "  movq %rsi, %r10", "  movq %rdx, %r11",
+                     "rx_loop:", "  cmpq $0, %r10", "  jz rx_return", "  movq (%rcx), %rdi",
+                     "  movq 8(%rcx), %rsi", "  movq 16(%rcx), %rdx"])
+    else:
+        code.extend(["  mov x5, x0", "  mov x6, x1", "  mov x7, x2",
+                     "rx_loop:", "  cbz x6, rx_return", "  ldr x0, [x5]",
+                     "  ldr x1, [x5, #8]", "  ldr x2, [x5, #16]"])
     for name in reversed(nodes):
         code.append(label(name) + ":")
         code.extend("  " + inst for inst in block(nodes[name]))
+    code.append("rx_emit:")
+    if x86:
+        code.extend(["  movq %rax, (%r11)", "  movq %rdx, 8(%r11)", "  addq $24, %rcx",
+                     "  addq $16, %r11", "  subq $1, %r10", "  jmp rx_loop"])
+    else:
+        code.extend(["  str x0, [x7]", "  str x1, [x7, #8]", "  add x5, x5, #24",
+                     "  add x7, x7, #16", "  sub x6, x6, #1", "  b rx_loop"])
     code.extend(["rx_return:", "  ret"])
     return "\n".join(code) + "\n"
 
@@ -127,8 +142,8 @@ def node_proof(name, node, x86):
         emit(f"    ({var} : {condition})")
     if name == "retry":
         emit("    (large : ¬ d.next < 2)")
-    emit(f"    (s : MachineState) (inv : active orig p q log @pc:{label(name)}@ s) :")
-    emit(f"    Eventually (step1 code.toExecutable) (done orig (Policy.{name}{signature})) s := by")
+    emit(f"    (s : MachineState) (inv : active orig src count dst p q log @pc:{label(name)}@ s) :")
+    emit(f"    Eventually (step1 code.toExecutable) (done orig src count dst (Policy.{name}{signature})) s := by")
     emit("  rcases s with ⟨b,pc⟩")
     emit("  rcases inv with ⟨hpc, hm, fr, hp, hq, hl⟩")
     emit("  dsimp only at hpc hm hp hq hl")

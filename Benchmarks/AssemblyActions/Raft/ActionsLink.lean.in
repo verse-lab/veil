@@ -63,7 +63,7 @@ theorem linked_transitions (th : Config n) (s : Snapshot n)
     exact RaftCommit.@ARCH@.linked_commit th s i bounds (h.advance i) (h.append i).entries h.previous
   | DuplicateMessage => exact RaftPackets.@ARCH@.linked_packets th s true h.packets h.counts
   | DropMessage => exact RaftPackets.@ARCH@.linked_packets th s false h.packets h.counts
-  | Receive => exact RaftReceive.@ARCH@.linked_receive th s h.incoming
+  | Receive => exact RaftReceive.@ARCH@.linked_receive th s h.packets h.incoming
 
 open Lean in
 run_meta do

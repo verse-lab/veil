@@ -23,7 +23,7 @@ MODULES = [
     "ClientWord", "ClientModel", "Append", "AppendModel",
     "RaftElectionWord", "RaftElectionModel", "Election", "ElectionModel",
     "Vote", "VoteModel", "Replicate", "ReplicateModel", "Commit", "CommitModel",
-    "Receive", "ReceiveModel", "ReceiveEffects", "ReceiveDecode", "Actions",
+    "Receive", "ReceiveBatch", "ReceiveModel", "ReceiveEffects", "ReceiveDecode", "Actions",
     "InvariantWord", "InvariantModel", "Validate", "ValidateModel",
     "Initialize", "InitializeModel",
 ]
