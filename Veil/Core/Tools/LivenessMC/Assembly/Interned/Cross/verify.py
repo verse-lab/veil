@@ -1,0 +1,122 @@
+"""Eager Dijkstra DFS of the non-pruning Lasso route."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import platform
+import re
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+BASE = HERE.parent
+sys.path.insert(0, str(BASE))
+import check as dfs
+from check import image, library
+
+
+def labels(text):
+    return [s[:-1] for s in text.splitlines() if s.endswith(":")]
+
+
+def namespaced(text, mapping):
+    return re.sub(r"[a-zA-Z_][a-zA-Z0-9_]*", lambda m: mapping.get(m[0], m[0]), text)
+
+
+def program(arch):
+    driver = dfs.pass_asm.emit(arch, "Cross/Driver.txt", "cross")
+    update = image._actions(HERE / arch / "Update.s", arch)
+    helpers = {}
+    mapping = {}
+    for folder in ("Stack", "Dispatch", "Flush"):
+        op, stem, _, _ = dfs.ROUTINES[folder]
+        body = image._actions(BASE / folder / arch / f"{stem}.s", arch)
+        for label in labels(body):
+            mapping[label] = "lasso_cross_" + op if label == "lasso_" + op else "cross_" + label
+        helpers[folder] = namespaced(body, mapping)
+    return driver + update + "".join(helpers.values()), mapping
+
+
+def build(arch, out, cross):
+    out.mkdir(parents=True, exist_ok=True)
+    body, _ = program(arch)
+    asm = out / "cross.s"
+    asm.write_text(".text\n.balign 4\n.globl lasso_cross\n.type lasso_cross,%function\n"
+        ".globl lasso_cross_update\n" + body + ".size lasso_cross,.-lasso_cross\n"
+        '.section .note.GNU-stack,"",%progbits\n')
+    flags = ["-O2", "-Wall", "-Wextra", "-Werror", "-fuse-ld=lld", "-static"]
+    if cross:
+        flags.extend(["--target=aarch64-linux-gnu", f"--sysroot={cross}",
+                      f"--gcc-toolchain={cross / 'usr'}"])
+    exe = out / "test"
+    subprocess.run(["clang", *flags, asm, HERE / "Test.c", "-o", exe], check=True)
+    image.bind(arch, exe, out, "lasso_cross", body, asm)
+    text = (out / "LaceImage.lean").read_text().replace("import Encoding", "import PassEncoding")
+    text = text.replace("GenericLace.Native.", "GenericLasso.Interned.")
+    (out / "DijkstraImage.lean").write_text(text.replace("LaceImage", "DijkstraImage"))
+    return exe
+
+
+def reference(paths, trials):
+    return subprocess.check_output(["lean", "--run", HERE / "Oracle.lean", str(trials)], text=True,
+        env={**os.environ, "LEAN_PATH": paths}).splitlines()
+
+
+def run(arch, exe, cross, qemu, expected):
+    cmd = [*([qemu] if cross else []), exe, str(len(expected))]
+    got = subprocess.check_output(cmd, text=True).splitlines()
+    for i, (a, b) in enumerate(zip(expected, got, strict=True)):
+        if a != b:
+            raise ValueError(f"{arch} mismatch at trial {i}\nLean {a}\nAssembly {b}")
+    print(f"{arch} Dijkstra matched Lasso for {len(got)} trials", flush=True)
+
+
+def render(arch, out, name):
+    text = (HERE / f"{name}.lean.in").read_text()
+    text = re.sub(r"@\{(.*?)\|(.*?)\}@", lambda m: m[1] if arch == "X64" else m[2], text)
+    body, _ = program(arch)
+    mod = out / f"Cross{name}.lean"
+    mod.write_text(dfs.render(arch, text, body.splitlines()))
+    return mod
+
+
+def verify_image(arch, out, paths):
+    library.compile_module(BASE / "Encoding" / f"PassEncoding{arch}.lean", out, paths, quiet=True)
+    library.compile_module(out / "DijkstraImage.lean", out, paths, quiet=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--arm-sysroot", type=Path)
+    parser.add_argument("--qemu", default="qemu-aarch64")
+    parser.add_argument("--trials", type=int, default=1024)
+    args = parser.parse_args()
+    native = {"x86_64": "X64", "aarch64": "Arm64"}.get(platform.machine())
+    if not native or platform.system() != "Linux":
+        parser.error("requires x86-64 or AArch64 Linux")
+    if args.trials < 1:
+        parser.error("--trials must be positive")
+    targets = {native: None}
+    if native == "X64" and args.arm_sysroot:
+        targets["Arm64"] = args.arm_sysroot.resolve()
+    paths = {arch: library.prepare(arch) for arch in targets}
+    root = Path(tempfile.mkdtemp(prefix="lasso-cross-", dir=library.CACHE))
+    print(f"Build directory: {root}", flush=True)
+    expected = reference(paths[native], args.trials)
+    if len(expected) != args.trials:
+        raise ValueError(f"expected {args.trials} Lean traces")
+
+    def verify(arch):
+        out = root / arch
+        exe = build(arch, out, targets[arch])
+        run(arch, exe, targets[arch], args.qemu, expected)
+        verify_image(arch, out, os.pathsep.join([str(out), paths[arch]]))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(verify, targets))
+
+
+if __name__ == "__main__":
+    main()
