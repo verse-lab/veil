@@ -102,6 +102,27 @@ requires the branch count plus three and each running total to fit in
   [Native.readResult](../Native/Decode.lean.in). The decoder reads
   system IDs through the reverse table.
 
+### One expansion callback for both passes
+
+Use [Complete.Provider.job](Provider.lean.in) to construct
+`Native.SearchCall` with `Pool.State` and a single
+[Driver.Rechecks](../Prune/Recheck.lean.in) implementation. The callback
+reads the committed bits at pass offset 136. Zero selects the first-pass
+behavior. `Provider.unrestricted` proves that this also answers a
+restricted call with zero committed bits, preserving the row order,
+marks, options and updated table.
+
+`Supplies` quantifies over every key in the arena, including IDs the
+current table has yet to assign. Use `Provider.store` to reserve a size
+word next to the table and row scratch. Save the size returned by
+`lasso_intern` and read it with `Provider.read_size`. For an assigned ID,
+`Provider.assigned` gives the key in the reverse array. For an unassigned
+ID, `Provider.unassigned` gives the exact answer without a table read.
+Start from an empty system row and empty state label, keep the table
+unchanged and apply the usual product expansion. Totalization introduces
+a stuttering step, so the resulting product row may contain successors.
+Only the logical call count advances.
+
 ## Crossing route
 
 * [OuterCross](OuterCross.lean) derives two tasks for each fairness
