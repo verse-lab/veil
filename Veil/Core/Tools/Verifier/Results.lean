@@ -199,29 +199,33 @@ def VCManager.vcSuccessfulTime (mgr : VCManager VCMetaT ResultT) (vcId : VCId) :
 /-- Cache axiom checks only within one observation of a fixed Lean environment.
 Different proof checkpoints can give the same declaration name different bodies. -/
 structure ProofDependencyCache where
-  declarations : Std.HashMap Name Bool := {}
   /-- Key by the selected proof itself since a VC's witness can be replaced. -/
-  witnesses : ExprMap Bool := {}
+  witnesses : IO.Ref (ExprMap Bool)
+  declarations : IO.Ref (Std.HashMap Name Bool)
+
+def ProofDependencyCache.new : BaseIO ProofDependencyCache := do
+  return { witnesses := ← IO.mkRef {}, declarations := ← IO.mkRef {} }
 
 /-- Check the entire witness for a dependency on `sorryAx`, including arguments
 inferred when Lean applied a theorem to the VC. -/
-def Witness.proofHasSorry (witness : Witness) (cache? : Option (IO.Ref ProofDependencyCache) := none) :
-    CoreM Bool := do
-  if let some cache := cache? then
-    if let some found := (← cache.get).witnesses[witness]? then return found
-  let names := witness.getUsedConstants
-  let found ← if names.contains ``sorryAx then pure true else names.anyM checkDeclaration
-  if let some cache := cache? then
-    cache.modify fun c => { c with witnesses := c.witnesses.insert witness found }
-  return found
+def Witness.proofHasSorry (witness : Witness) (cache? : Option ProofDependencyCache := none) :
+    CoreM Bool :=
+  cached (·.witnesses) witness fun _ => do
+    let names := witness.getUsedConstants
+    if names.contains ``sorryAx then return true
+    names.anyM fun name =>
+      cached (·.declarations) name fun _ => do
+        return (← collectAxioms name).contains ``sorryAx
 where
-  checkDeclaration (name : Name) : CoreM Bool := do
-    if let some cache := cache? then
-      if let some found := (← cache.get).declarations[name]? then return found
-    let found := (← collectAxioms name).contains ``sorryAx
-    if let some cache := cache? then
-      cache.modify fun c => { c with declarations := c.declarations.insert name found }
-    return found
+  -- Delay even the pure getUsedConstants traversal until a cache miss.
+  cached {α : Type} [BEq α] [Hashable α] (table : ProofDependencyCache → IO.Ref (Std.HashMap α Bool))
+      (key : α) (check : Unit → CoreM Bool) : CoreM Bool := do
+    let some cache := cache? | check ()
+    let ref := table cache
+    if let some result := (← ref.get)[key]? then return result
+    let result ← check ()
+    ref.modify (·.insert key result)
+    return result
 
 /-- Build `TimingData` for a specific VC. -/
 def mkTimingData [Monad m] [MonadError m] [MonadLiftT BaseIO m] (mgr : VCManager VCMetaT ResultT) (vc : VerificationCondition VCMetaT ResultT) : m (TimingData ResultT) := do
@@ -254,7 +258,7 @@ the theorem statement is pretty-printed (needed for click-to-insert stubs);
 callers that render repeatedly while verification is running should pass
 `false`, since pretty-printing every VC is expensive. -/
 def mkVCResult [Monad m] [MonadError m] [MonadLiftT BaseIO m] [MonadLiftT CoreM m] (mgr : VCManager VCMetadata ResultT) (vcId : VCId) (includeTheoremText : Bool := true)
-    (cache? : Option (IO.Ref ProofDependencyCache) := none) : m (VCResult VCMetadata ResultT) := do
+    (cache? : Option ProofDependencyCache := none) : m (VCResult VCMetadata ResultT) := do
   let .some vc := mgr.nodes[vcId]? | throwError s!"mkVCResult: VC {vcId} not found in manager"
   let timing ← mkTimingData mgr vc
   let proofHasSorry ← match mgr.provenWitness? vcId with
@@ -277,11 +281,9 @@ def mkVCResult [Monad m] [MonadError m] [MonadLiftT BaseIO m] [MonadLiftT CoreM 
 `VCManager.matchingVCs`). -/
 def VCManager.toResultsOf [Monad m] [MonadError m] [MonadLiftT BaseIO m] [MonadLiftT CoreM m]
     (mgr : VCManager VCMetadata ResultT) (ids : Array VCId)
-    (includeTheoremText : Bool := true) (cache? : Option (IO.Ref ProofDependencyCache) := none)
+    (includeTheoremText : Bool := true) (cache? : Option ProofDependencyCache := none)
     : m (VerificationResults VCMetadata ResultT) := do
-  let cache ← match cache? with
-    | some cache => pure cache
-    | none => IO.mkRef {}
+  let cache ← cache?.getDM ProofDependencyCache.new
   let vcResults ← ids.mapM fun vcId => mkVCResult mgr vcId includeTheoremText (some cache)
 
   let totalTime := ids.foldl (init := 0) fun acc uid =>
