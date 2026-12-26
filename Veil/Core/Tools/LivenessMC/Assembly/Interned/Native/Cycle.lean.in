@@ -2,6 +2,7 @@ module
 
 public import NativeValidation
 public import PathBuilderContract
+public import WitnessTransfer
 import all Lasso.InternNat.Check
 import all Lasso.SCC.WitnessExtraction
 
@@ -41,11 +42,12 @@ structure CycleCall (q : Request) where
 
 /-- Only the descriptor handoff is needed between controllers. It
 preserves the output of the builder for any loop the builder returns. -/
-inductive Building (q : Request) : MachineState → Prop where
+inductive Building (q : Request) (resume : Resume) : MachineState → Prop where
   | start (j : CycleCall image q)
-      (transfer : ∀ loop z, Delivered j.d loop j.admit z →
-        Eventually (step1 image) (Validating image q loop) z) :
-      Building q (entry j.a.orig)
+      (transfer : ∀ (loop : List Vertex) z, loop.length < 2 ^ 60 →
+        (∀ v ∈ loop, v ∈ j.d.g.scc) → Delivered j.d loop j.admit z →
+        Eventually (step1 image) (Validating image q loop resume) z) :
+      Building q resume (entry j.a.orig)
 
 def Cycles :=
   ∀ (q : Request) (j : CycleCall image q),
@@ -54,13 +56,17 @@ def Cycles :=
 variable {image} {q : Request}
 
 theorem build (embed : Embedded PathImage.code.toExecutable image)
-    (cycles : Cycles image) (n : Nat) {s : MachineState} (input : Building image q s) :
-    Eventually (step1 image) (validated q (report (q.build n))) s := by
+    (cycles : Cycles image) (n : Nat) {s : MachineState} {resume : Resume} (input : Building image q resume s) :
+    Eventually (step1 image) (fun z => validated q (report (q.build n)) z ∧
+      resume (report (q.build n)) z) s := by
   cases input with
   | start j transfer =>
     refine eventually_trans _ _ _ _ (cycles q j) ?_
     intro z delivered
-    refine eventually_trans _ _ _ _ (transfer q.snapshot.cycle z delivered) ?_
+    have facts := j.d.loopFacts q.snapshot.count j.fit (Nat.lt_of_le_of_lt j.room j.short)
+    rw [j.graph] at facts
+    refine eventually_trans _ _ _ _ (transfer q.snapshot.cycle z facts.1 ?_ delivered) ?_
+    · rw [j.graph]; exact facts.2
     exact fun _ args => validate embed n args
 
 end GenericLasso.Interned.@ARCH@.Native

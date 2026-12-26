@@ -1,0 +1,142 @@
+module
+
+public import NativeRecovery
+public import OuterBranch
+public import OuterPool
+import all Lasso.InternNat.Check
+import all Kraken.Separation
+import Lean
+
+/-! Composition at the public branch ABI. Each request is serviced in
+the same executable. The controller adds counts, asks for the next
+translated split, or stops with the first witness or retry. -/
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Native
+open GenericLace.Native Lasso Lasso.InternNat GenericLasso.Interned.Outer
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 16384
+attribute [local instance] BranchImage.layout PathImage.layout
+
+variable {σ : Type} [BEq σ] [Hashable σ]
+
+/-- Fixed observation points, chosen before executing the first branch.
+The table, report vector lengths and anchor remain available on return. -/
+structure Output (σ : Type) [BEq σ] [Hashable σ] where
+  pool : Pool σ
+  report : W
+  anchor : W
+  read : W → Option Vertex
+  exit : Int64
+
+variable (out : Output σ)
+
+def status : Outcome → W
+  | .empty _ => 0
+  | .found .. => 1
+  | .fallback => 2
+
+def payload (o : Outcome) (R : Mem 64 → Prop) : Prop :=
+  match o with
+  | .empty _ | .fallback => R = emp
+  | .found stem loop =>
+    ∃ j : Report, stem = j.stem ∧ loop = j.s.anchor :: j.loop ∧
+      (∀ v ∈ stem ++ loop, out.read (j.ptr v) = some v) ∧
+      j.stem.length < 2^60 ∧ j.loop.length < 2^60 ∧
+      R = j.paths out.report ⋆ (wordAt out.anchor (j.ptr j.s.anchor) ⋆ j.arrays)
+
+def Returned (o : Outcome) (last : St (IdTable σ)) (z : MachineState) : Prop :=
+  ∃ (total : Nat) (t : MachineData) (P R : Mem 64 → Prop),
+    total < 2^64 ∧ (∀ n, o = .empty n → total = n) ∧ payload out o P ∧
+    Outer.Branch.Returned (status o, .ofNat 64 total) t out.exit
+      (out.pool.memory last.table ⋆ (P ⋆ R)) z
+
+/-- Only the terminal call to lasso_branches uses the public exit PC. -/
+def Stop (o : Outcome) (last : St (IdTable σ)) (total i n : Nat) (z : MachineState) : Prop :=
+  ∃ (P R : Mem 64 → Prop), z = Outer.Branch.enter z.data ∧ payload out o P ∧
+    Outer.Branch.Called (status o) (.ofNat 64 total) 0 (.ofNat 64 (i+3)) (.ofNat 64 (n+3))
+      z.data out.exit (out.pool.memory last.table ⋆ (P ⋆ R))
+
+variable (image : Executable) (step : LSys.StepFn Nat σ) (common : Fair) (roots : List Nat)
+
+/-- The only transfers here are from a branch request to a split's ABI
+entry and from that split's ABI return to the branch registers. No
+property of the outcome or the remainder of the search is an input. -/
+def Feed : List Branch → Nat → Nat → Nat → St (IdTable σ) → MachineState → Prop
+  | [], i, total, delta, st, z =>
+    z = Outer.Branch.enter z.data ∧ ∃ R : Mem 64 → Prop,
+      Outer.Branch.Called 0 (.ofNat 64 total) (.ofNat 64 delta) (.ofNat 64 (i+3)) (.ofNat 64 (i+3))
+        z.data out.exit (out.pool.memory st.table ⋆ (emp ⋆ R))
+  | b::bs, i, total, delta, st, z =>
+    z = Outer.Branch.enter z.data ∧ ∃ ra R,
+      Outer.Branch.Called 0 (.ofNat 64 total) (.ofNat 64 delta)
+        (.ofNat 64 (i+3)) (.ofNat 64 (i+(b::bs).length+3)) z.data ra R ∧
+      ∀ u, Outer.Branch.Returned (.ofNat 64 (i+4), .ofNat 64 (total+delta)) z.data ra R u →
+        Eventually (step1 image) (Issued image (internSys step) (Recovery image)
+          (common ++ b.1) roots st (fun last o v =>
+            Eventually (step1 image) (match o with
+            | .empty k => fun y => total + delta + k < 2^64 ∧
+                Feed bs (i+1) (total+delta) k last y
+            | _ => Stop out o last (total+delta) (i+1) (i+(b::bs).length)) v)
+          (keptProperty b.2)) u
+
+variable {out image step common roots}
+
+theorem halt {o : Outcome} {last : St (IdTable σ)} {total i n : Nat} {s : MachineState}
+    (embed : Embedded BranchImage.code.toExecutable image) (fit : total < 2^64)
+    (terminal : status o ≠ 0) (call : Stop out o last total i n s) :
+    Eventually (step1 image) (Returned out o last) s := by
+  obtain ⟨P,R,pc,pack,start⟩ := call
+  have work := Outer.linked_branch image embed start
+  rw [Branch.stop terminal] at work
+  rw [pc]
+  refine eventually_weaken _ _ _ _ (fun z hz => ⟨total,s.data,P,R,fit,?_,pack,hz⟩) work
+  rintro k rfl
+  exact False.elim (terminal rfl)
+
+variable [LawfulBEq σ] [LawfulHashable σ]
+
+theorem run_branches (path : Embedded PathImage.code.toExecutable image)
+    (branch : Embedded BranchImage.code.toExecutable image)
+    {bs : List Branch} {i total delta : Nat} {st : St (IdTable σ)} {s : MachineState}
+    (size : i + bs.length + 3 < 2^64) (fit : total + delta < 2^64)
+    (call : Feed out image step common roots bs i total delta st s) :
+    Eventually (step1 image) (fun z => ∃ o last,
+      checkBranches (internSys step) common roots bs (total+delta) st = (o,last) ∧
+      Returned out o last z) s := by
+  induction bs generalizing i total delta st s with
+  | nil =>
+    rw [Feed] at call
+    obtain ⟨pc,R,start⟩ := call
+    have work := Outer.linked_branch image branch start
+    rw [Branch.next (Nat.le_refl i) (by simpa using size) fit,ite_eq_left rfl] at work
+    rw [pc]
+    exact eventually_weaken _ _ _ _ (fun z hz =>
+      ⟨.empty (total+delta), st, rfl, total+delta,s.data,emp,R,fit,by simp,rfl,hz⟩) work
+  | cons b bs ih =>
+    rw [Feed] at call
+    obtain ⟨pc,ra,R,start,dispatch⟩ := call
+    have work := Outer.linked_branch image branch start
+    have ne : i ≠ i + (b::bs).length := by simp
+    rw [Branch.next (Nat.le_add_right ..) size fit, ite_eq_right ne] at work
+    rw [pc]
+    refine eventually_trans _ _ _ _ work ?_
+    intro z returned
+    refine eventually_trans _ _ _ _ (dispatch z returned) ?_
+    intro u issued
+    refine eventually_trans _ _ _ _ (run_split path issued) ?_
+    rintro v ⟨o,last,eq,_,resume⟩
+    rw [checkBranches,eq]
+    refine eventually_trans _ _ _ _ resume ?_
+    intro y ready
+    cases o with
+    | empty k =>
+      obtain ⟨bound,next⟩ := ready
+      exact ih (by simp only [List.length_cons] at size; omega) bound next
+    | found stem loop | fallback =>
+      exact eventually_weaken _ _ _ _ (fun _ hz => ⟨_,_,rfl,hz⟩)
+        (halt branch fit (by simp [status]) ready)
+
+end GenericLasso.Interned.@ARCH@.Native
