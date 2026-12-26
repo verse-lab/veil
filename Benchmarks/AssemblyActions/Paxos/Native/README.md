@@ -76,6 +76,22 @@ order-preserving codec for arbitrary nonempty finite domains up to the
 signed comparison bounds. [InsertTest.c](InsertTest.c) compares against
 4,096 independent insertions. It also checks the unfilled tail.
 
+## Consistency
+
+`paxos_consistent` consumes the message array and the same quorum nodes
+used during expansion. It uses both fields of each member entry. It scans
+votes, tests each quorum for a matching vote from every member and rejects
+two different chosen values. A successful quorum must contain a vote by
+the original model's `quorum_intersection` assumption. Thus candidate
+ballots and values can come directly from the vote rows, even in arbitrary
+states. The ABI represents `none` by zero.
+
+[ConsistentLink.lean.in](ConsistentLink.lean.in) proves equivalence to
+`Paxos.Consistency` for the bytes of the linked function, including both
+nested scans. [ConsistentTest.c](ConsistentTest.c) independently quantifies
+over all values and ballots on 4,096 random inputs, including 2,424
+conflicting states.
+
 ## Individual assembly routines
 
 | Function | Inputs | Result |
@@ -96,8 +112,7 @@ choices of value, quorum and selected acceptor set. [PaxosRows.lean](PaxosRows.l
 describes the encoding of input arrays and decoding of successors. These
 operations are represented by Lean functions in the proof. The C tests invoke
 the individual functions directly. This benchmark does not yet link their
-calls into a native state-space search. Evaluation of `Consistency` is
-separate from the map update and message insertion.
+calls into a native state-space search.
 
 A message or successor row occupies five 64-bit words giving its tag, ballot,
 acceptor key, prior ballot and optional value key. Tags 1, 2, 3 and 4 stand for

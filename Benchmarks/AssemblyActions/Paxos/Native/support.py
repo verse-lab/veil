@@ -37,6 +37,8 @@ def verify(arch, root, paths, cross, qemu):
     for module, units in [
         ('Maps', ['MapsCases', 'MapsProof', 'MapsLink']),
         ('Insert', ['InsertCompare', 'InsertStore', 'InsertProof', 'InsertLink']),
+        ('Consistent', ['ConsistentVote', 'ConsistentMembers', 'ConsistentQuorum',
+                        'ConsistentScan', 'ConsistentLink']),
     ]:
         exe = build(arch,out,cross,module)
         subprocess.run([*([qemu] if cross else []),exe],check=True)

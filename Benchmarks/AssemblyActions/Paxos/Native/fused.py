@@ -115,7 +115,7 @@ def render(arch, module):
     text = text.replace("@ISA@",arch).replace("@CPU@", "X64" if x else "AArch64")
     text = text.replace("@ABI@", "SysV" if x else "AAPCS64")
     lines = code(arch).splitlines()
-    for name in ['maps', 'insert']:
+    for name in ['maps', 'insert', 'consistent']:
         if module.lower().startswith(name):
             lines = image._actions(HERE / arch / (name+'.s'), arch).splitlines()
     text = re.sub(r"@pc:(\w+)@", lambda m: str(lines.index(m[1] + ":")), text)
