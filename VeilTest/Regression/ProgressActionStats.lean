@@ -42,6 +42,8 @@ info: flip 0/0: [] 0/0
 set 2/1: [v=false] 0/0, [v=true] 2/1
 never enabled: [flip]
 step 1 1/1: [] 1/1
+flip 4/1: [] 4/1
+set 11/5: [v=false] 5/2, [v=true] 6/3
 -/
 #guard_msgs in
 #eval do
@@ -58,4 +60,12 @@ step 1 1/1: [] 1/1
   groups.forM fun g => IO.println (describe g)
   IO.println s!"never enabled: {getNeverEnabledActions groups ["flip", "set"]}"
   (groupActionStats [{ statesGenerated := 1, distinctStates := 1, label := .str "step 1" }]).forM
+    fun g => IO.println (describe g)
+  -- The parallel search keeps the two counts in tables of their own, and combines them label by label
+  let table (counts : List (ProgressActionStats.Label × Nat)) :=
+    counts.foldl (init := Lace.LabelTable.replicate (κ := ProgressActionStats.Label) 0)
+      fun t ((label, n) : ProgressActionStats.Label × Nat) => Lace.LabelTable.modify label (· + n) t
+  let s := Lace.LabelTable.zipWith (κ := ProgressActionStats.Label) Lace.ActionStat.mk
+    (table [(.flip, 4), (.set false, 5), (.set true, 6)]) (table [(.flip, 1), (.set false, 2), (.set true, 3)])
+  (groupActionStats (ActionStatDisplay.ofTable (κ := ProgressActionStats.Label) s)).forM
     fun g => IO.println (describe g)
