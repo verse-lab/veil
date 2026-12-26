@@ -12,17 +12,19 @@ reports the same violations (`StateViolation`), with a trace that is valid in `t
 
 namespace Veil.ModelChecker
 
-/-- What can be wrong with a state. Unlike `ViolationKind`, this has no failed assumptions, which
-are about the theory, and an assertion failure comes with the transition that fails. -/
+/-- What can be wrong with a state. This has no failed assumptions, which are about the theory. An
+assertion failure comes with the transition that fails. -/
 inductive StateViolation (κ σ : Type) where
   | safetyFailure (violates : List Lean.Name)
   | assertionFailure (failed : FailedTransition κ Int σ)
   | deadlock
 
-def StateViolation.kind {κ σ : Type} : StateViolation κ σ → ViolationKind
-  | .safetyFailure violates => .safetyFailure violates
-  | .assertionFailure failed => .assertionFailure failed.error
-  | .deadlock => .deadlock
+open Lean in
+instance {κ σ : Type} : ToJson (StateViolation κ σ) where
+  toJson
+    | .safetyFailure violates => Json.mkObj [("kind", "safety_failure"), ("violates", toJson violates)]
+    | .assertionFailure failed => Json.mkObj [("kind", "assertion_failure"), ("exception_id", toJson failed.error)]
+    | .deadlock => Json.mkObj [("kind", "deadlock")]
 
 section
 
