@@ -41,8 +41,8 @@ theorem linked_candidateRunM (m : μ) :
           (wordAt (c.pass+136) (.ofNat 64 batch.regions) ⋆
           (statusAt c.ptr (fun _ => 0) roots ⋆ (wordAt (c.pass+152) (.ofNat 64 prior) ⋆
           (c.pool old ⋆ (c.rootArray base roots ⋆ (R ⋆ external m #[])))))))) →
-        Execution d (restricted c.cs expand batch) external answer
-          (c.rootArray base roots ⋆ R) m #[] t ra (entry t) := by
+        Execution d (restricted c.cs expand batch) answer
+          (c.rootArray base roots ⋆ R) external m #[] t ra 0 (entry t) := by
   intro d roots
   have ready : ∀ x q, q ∈ d.d.keys →
       Legal d.d d.cs (restricted c.cs expand batch x q).1.val := by

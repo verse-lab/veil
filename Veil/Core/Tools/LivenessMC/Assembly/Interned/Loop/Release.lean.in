@@ -49,7 +49,7 @@ theorem after_release (h : Invariant c.d c.cs a (f::fs) bits) :
     exact ⟨rfl,rfl⟩
 
 theorem follow_release
-    (ih : Earlier c expand external answer a (f::fs))
+    (ih : Earlier c expand answer a (f::fs))
     (h : Invariant c.d c.cs a (f::fs) bits) (allowed : roots ⊆ c.d.keys) (short : roots.length < 2^61)
     (done : f.val.idx = f.val.succ.size)
     (v : (c.closing a f fs bits mask).Valid c.cs.numMarks)
@@ -64,7 +64,14 @@ theorem follow_release
               Active t ra c.pass phase initial x.pending.top
                 (x.pending.after (c.atSelection h mask selected kept
                   (c.unread base roots ⋆ (R ⋆ external m ps)))) z.data) :
-    Execution c expand external answer (c.rootArray base roots ⋆ R) m ps t ra z := by
+    Execution c expand answer (c.rootArray base roots ⋆ R) external m ps t ra
+      (a.dead.size + (a.live.size - f.val.pos)) z := by
+  have pos := h.history.pos (f := f) List.mem_cons_self
+  have size : (History.retire a f ps).live.size = f.val.pos :=
+    liveFlush_size _ _ _ _ (Nat.le_of_lt pos)
+  have count := h.history.retire_count ps
+  dsimp only at count
+  rw [show a.dead.size + (a.live.size - f.val.pos) = (History.retire a f ps).dead.size by omega]
   rcases z with ⟨s,pc⟩
   obtain ⟨pcEq,inside⟩ := post
   dsimp only at pcEq inside
@@ -80,6 +87,6 @@ theorem follow_release
     omega
   exact ih (History.retire a f ps) fs
     (.inr ⟨History.retire_budget ps,decrease⟩)
-    _ roots m base selected R t ra phase initial s (h.pop ps) allowed short result ready
+    external _ roots m base selected R t ra phase initial s (h.pop ps) allowed short result ready
 
 end GenericLasso.Interned.@ARCH@

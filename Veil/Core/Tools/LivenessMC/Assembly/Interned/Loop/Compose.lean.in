@@ -73,21 +73,22 @@ variable {c expand external admit}
 
 omit [LawfulBEq σ] [LawfulHashable σ] in
 theorem Execution.compose {answer : Answer σ μ} {owned : Loop.Region}
-    {m ps t ra u} {image : Executable}
-    (run : Execution c expand external answer owned m ps t ra u)
+    {m ps t ra used u} {image : Executable}
+    (run : Execution c expand answer owned external m ps t ra used u)
     (handlers : Handlers c expand external admit image)
     (embedded : ∀ p z, Eventually (step1 code.toExecutable) p z → Eventually (step1 image) p z)
     (caller : admit m ps t ra) :
     Eventually (step1 image) (Observed c external admit answer owned) u := by
   induction run with
+  | retire _ _ ih => exact ih handlers caller
   | step p one _ ih =>
     refine eventually_trans _ _ _ _ (embedded p _ (.step _ p one (fun z hz => .done z hz))) ?_
-    exact fun z hz => ih z hz caller
-  | empty a eq pending fits current stop old ret =>
+    exact fun z hz => ih z hz handlers caller
+  | empty a eq pending _ fits current stop old ret =>
     subst answer
     rw [←pending] at caller ret
     exact .done _ ⟨fits,_,_,caller,current,stop,old,ret⟩
-  | found a x path pass l eq pending fits tail ret read stem =>
+  | found a x path pass l eq pending _ fits tail ret read stem =>
     subst answer
     rw [←pending] at caller ret
     exact .done _ ⟨fits,_,_,caller,x,path,tail,pass,l,rfl,rfl,ret,read,stem⟩
@@ -96,13 +97,13 @@ theorem Execution.compose {answer : Answer σ μ} {owned : Loop.Region}
     rintro z ⟨pc,ra',next,call⟩
     rw [pc]
     rw [sep_assoc (Arena.response _ _ _ _ _ _)] at call
-    exact ih z.data ra' call next
-  | pending x pass l domain v unique present prior mask status chosen failed saved ret read _ ih =>
+    exact ih _ z.data ra' call handlers next
+  | pending x pass l domain v unique present prior _ mask status chosen failed saved ret read _ ih =>
     refine eventually_trans _ _ _ _ (handlers.pending x pass l domain v unique present prior
       mask status chosen failed saved caller ret read) ?_
     rintro z ⟨pc,ra',next,call⟩
     rw [pc]
-    exact ih z.data ra' call next
+    exact ih _ z.data ra' call handlers next
 
 /-- Embedding in a larger program whose executable prefix is exactly
 the proved pass. Kraken checks label closure on the pass itself. -/

@@ -28,7 +28,7 @@ variable {c expand external answer}
   {t s : MachineData} {ra : Int64} {phase initial : W} {mask : Nat}
 
 theorem follow_pending
-    (ih : Earlier c expand external answer a (f::fs))
+    (ih : Earlier c expand answer a (f::fs))
     (h : Invariant c.d c.cs a (f::fs) bits) (allowed : roots ⊆ c.d.keys) (short : roots.length < 2^61)
     (done : f.val.idx = f.val.succ.size)
     (v : (c.closing a f fs bits mask).Valid c.cs.numMarks)
@@ -44,19 +44,24 @@ theorem follow_pending
            Returned t ra c.pass 2 x.frame
              (x.pending.before (c.atSelection h mask selected kept
                (c.unread base roots ⋆ (R ⋆ external m a.pending)))) z) :
-    Execution c expand external answer (c.rootArray base roots ⋆ R) m a.pending t ra z := by
+    Execution c expand answer (c.rootArray base roots ⋆ R) external m a.pending t ra a.dead.size z := by
   let x := c.closing a f fs bits mask
   obtain ⟨tail,separated⟩ := c.separate_pending h mask selected kept (c.unread base roots) R
   dsimp only at ret
   rw [separated] at ret
+  have len : x.a.live.size = a.live.size := congrArg Array.size (Recorded.preserved a fs).1
+  have bound : a.dead.size + (x.a.live.size - x.step.pos) ≤ c.d.keys.length := by
+    have := h.history.budget
+    omega
   refine .pending x rfl rfl rfl v (live_nodup c h) (Loop.nonempty x v)
-    (pending_materialize a fs) selected status chosen failed tail ret
+    (pending_materialize a fs) bound selected status chosen failed tail ret
     (pending_mask (x := x) ret rfl) ?_
-  intro ps t' ra' reply
+  intro ps nextFrame t' ra' reply
+  rw [len]
   unfold Called at reply
   rw [←separated] at reply
   have call := (linked_pending x.pending v.valid ra' (c.atSelection h mask selected kept
-    (c.unread base roots ⋆ (R ⋆ external m ps)))).2
+    (c.unread base roots ⋆ (R ⋆ nextFrame m ps)))).2
   rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl] at call
   refine Execution.chain (call t' reply) ?_
   exact fun _ post => follow_release (phase := 2) (initial := x.frame)
@@ -65,7 +70,7 @@ theorem follow_pending
 /-- An SCC root either retires immediately, yields a new pending
 candidate batch, or terminates with the component and exact stem. -/
 theorem continue_component
-    (ih : Earlier c expand external answer a (f::fs))
+    (ih : Earlier c expand answer a (f::fs))
     (done : f.val.idx = f.val.succ.size)
     (top : a.dstack.back? = some (f.val.pos,mask)) (fit : mask < 2^64) :
     Continue c expand external answer a (f::fs) := by
@@ -82,7 +87,7 @@ theorem continue_component
     have run := (linked_discard c.cs c.committed x (fun _ => #[])
       (fun _ _ => Std.HashSet.emptyWithCapacity 0) expand m fs v full t s ra phase initial _ inside).2.2
     refine Execution.chain run ?_
-    exact fun _ post => follow_release (phase := phase) (initial := initial) ih h allowed short
+    exact fun _ post => .retire (Nat.le_add_right _ _) <| follow_release (phase := phase) (initial := initial) ih h allowed short
       done v result old a.pending (discard_pop c top full) kept links base R post
   obtain ⟨rows,legal,inv⟩ := h.history.observed
   have run := (linked_packed_finish c.cs c.committed x (fun _ => #[])
@@ -101,7 +106,7 @@ theorem continue_component
     obtain ⟨tail,shape⟩ := c.separate_found h mask selected kept (c.unread base roots)
       R (external m a.pending)
     refine .found (streettPopF c.cs c.committed a f.val).1 x (fs.map (fun g : Frame σ Nat => g.val.state)) rfl rfl
-      (Option.some.inj result).symm pending (by rw [count];exact c.countFits h)
+      (Option.some.inj result).symm pending (by rw [count];exact Nat.le_add_left _ _) (by rw [count];exact c.countFits h)
       tail ?_ read stem
     rw [count,←shape]
     exact ⟨pc,ret,value⟩
@@ -111,7 +116,7 @@ theorem continue_component
   · subst selected
     rw [ite_eq_left rfl] at out
     rw [quiet c _ f status found,pending_materialize] at pop
-    exact follow_release (phase := phase) (initial := initial) ih h allowed short
+    exact .retire (Nat.le_add_right _ _) <| follow_release (phase := phase) (initial := initial) ih h allowed short
       done v result 0 a.pending pop kept links base R out
   rw [ite_eq_right none'] at out
   exact follow_pending ih h allowed short done v result selected status none' found

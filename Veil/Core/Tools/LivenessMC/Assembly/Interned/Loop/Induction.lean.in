@@ -32,14 +32,14 @@ def Continue (a : StreettAuxF σ) (fs : Frames σ) :=
     c.run expand roots m a fs = some answer →
     Active t ra c.pass phase initial (c.cursorFrame fs)
       (c.loop a fs bits old (c.unread base roots ⋆ (R ⋆ external m a.pending))) s →
-    Execution c expand external answer (c.rootArray base roots ⋆ R) m a.pending t ra ⟨s,loopPC fs⟩
+    Execution c expand answer (c.rootArray base roots ⋆ R) external m a.pending t ra a.dead.size ⟨s,loopPC fs⟩
 
 /-- Either discover a fresh key, or consume a successor or pop a frame
 without increasing the number of undiscovered keys. -/
 def Earlier (a : StreettAuxF σ) (fs : Frames σ) :=
   ∀ b gs, (Pass.remaining c.d.keys b < Pass.remaining c.d.keys a ∨
     (Pass.remaining c.d.keys b ≤ Pass.remaining c.d.keys a ∧ Pass.work gs < Pass.work fs)) →
-      Continue c expand external answer b gs
+      ∀ external, Continue c expand external answer b gs
 
 variable {c expand external answer}
   {a : StreettAuxF σ} {f : Frame σ Nat} {fs cur : Frames σ} {bits : List W}
@@ -50,7 +50,7 @@ variable {c expand external answer}
 argument covers a new root and the child of any live frame. -/
 theorem follow_need
     (legal : ∀ m q, q ∈ c.d.keys → Legal c.d c.cs (expand m q).1.val)
-    (ih : Earlier c expand external answer a cur)
+    (ih : Earlier c expand answer a cur)
     (h : Invariant c.d c.cs a fs bits) (allowed : roots ⊆ c.d.keys) (short : roots.length < 2^61)
     (q : σ) (hq : q ∈ c.d.keys) (fresh : liveStatusOfP a.liveIndex a.dead q = .unknown)
     (ms : Std.HashSet Nat) (fit : marksToBitmask ms < 2^64)
@@ -62,25 +62,25 @@ theorem follow_need
            Returned t ra c.pass 1 p
              (c.request q p b.live.size bits.length ⋆
               (c.preserved b fs bits old (c.unread base roots ⋆ R) q ms ⋆ external m a.pending)) u) :
-    Execution c expand external answer (c.rootArray base roots ⋆ R) m a.pending t ra u := by
+    Execution c expand answer (c.rootArray base roots ⋆ R) external m a.pending t ra a.dead.size u := by
   let b := Recorded.materialize a fs
   let p := c.frame b.dstack.size
   refine .need q hq p b.live.size bits.length _ h.extent ret ?_
-  intro t' ra' reply
+  intro nextFrame t' ra' reply
   have ok := legal m q hq
   have call := linked_receive c h q ms (expand m q).1 ok old
-    (c.unread base roots ⋆ (R ⋆ external (expand m q).2 a.pending)) ra'
+    (c.unread base roots ⋆ (R ⋆ nextFrame (expand m q).2 a.pending)) ra'
   rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl,c.separate_model] at call
   refine Execution.chain (call t' reply) ?_
   rintro ⟨s,pc⟩ ⟨eq,inside⟩
   dsimp only at eq inside
   subst pc
-  exact ih _ _ (.inl (History.push_budget (d := c.d) hq fresh ms)) _ _ _ base old R
+  exact ih _ _ (.inl (History.push_budget (d := c.d) hq fresh ms)) nextFrame _ _ _ base old R
     t' ra' 1 p s (h.push hq fresh ms fit (expand m q).1 ok) allowed short next inside
 
 theorem continue_roots
     (legal : ∀ m q, q ∈ c.d.keys → Legal c.d c.cs (expand m q).1.val)
-    (ih : Earlier c expand external answer a []) :
+    (ih : Earlier c expand answer a []) :
     Continue c expand external answer a [] := by
   intro bits roots m base old R t ra phase initial s h allowed short result inside
   rcases linked_roots_next c expand roots m base h allowed short inside with
@@ -89,7 +89,7 @@ theorem continue_roots
     refine Execution.chain run ?_
     intro z ret
     rw [←sep_assoc (c.rootArray base roots)] at ret
-    exact .empty a (Option.some.inj result).symm rfl (c.countFits h) current stop old ret
+    exact .empty a (Option.some.inj result).symm rfl (Nat.le_add_left _ _) (c.countFits h) current stop old ret
   · rw [eq] at result
     rw [split,sep_assoc,sep_comm_l past]
     rw [c.separate_root] at run
@@ -99,7 +99,7 @@ theorem continue_roots
 
 theorem continue_edge
     (legal : ∀ m q, q ∈ c.d.keys → Legal c.d c.cs (expand m q).1.val)
-    (ih : Earlier c expand external answer a (f::fs))
+    (ih : Earlier c expand answer a (f::fs))
     (ix : f.val.idx < f.val.succ.size) :
     Continue c expand external answer a (f::fs) := by
   intro bits roots m base old R t ra phase initial s h allowed short result inside
@@ -112,21 +112,22 @@ theorem continue_edge
     exact fun _ ret => follow_need legal ih (h.bump ix) allowed short _
       (row.closed _ (Array.getElem_mem ix)) fresh _ (row.marks _ (Array.getElem_mem _))
       result base old R ret
-  obtain ⟨b,hb,remains,pending,eq,run⟩ := linked_again c expand roots m h ix fresh inside
+  obtain ⟨b,hb,remains,pending,dead,eq,run⟩ := linked_again c expand roots m h ix fresh inside
   rw [eq] at result
   refine Execution.chain run ?_
   rintro ⟨z,pc⟩ ⟨pcEq,live⟩
   dsimp only at pcEq live
   subst pc
   rw [←pending] at live ⊢
+  rw [←dead]
   have less : Pass.work (advance f::fs) < Pass.work (f::fs) := by
     simp only [Pass.work,advance]
     omega
-  exact ih _ _ (.inr ⟨Nat.le_of_eq remains,less⟩) _ _ _ base old R
+  exact ih _ _ (.inr ⟨Nat.le_of_eq remains,less⟩) external _ _ _ base old R
     t ra phase initial z hb allowed short result live
 
 theorem continue_parent
-    (ih : Earlier c expand external answer a (f::fs))
+    (ih : Earlier c expand answer a (f::fs))
     (done : f.val.idx = f.val.succ.size) {ll mm : Nat}
     (top : a.dstack.back? = some (ll,mm)) (child : ll ≠ f.val.pos) :
     Continue c expand external answer a (f::fs) := by
@@ -138,14 +139,15 @@ theorem continue_parent
     cases top'
     exact False.elim (root child rfl)
   | cons g gs =>
-    obtain ⟨b,hb,remains,pending,eq,run⟩ := linked_up c expand roots m h done top child inside
+    obtain ⟨b,hb,remains,pending,dead,eq,run⟩ := linked_up c expand roots m h done top child inside
     rw [eq] at result
     refine Execution.chain run ?_
     rintro ⟨z,pc⟩ ⟨pcEq,live⟩
     dsimp only at pcEq live
     subst pc
     rw [←pending] at live ⊢
+    rw [←dead]
     exact ih _ _ (.inr ⟨Nat.le_of_eq remains,by simp only [Pass.work];omega⟩)
-      _ _ _ base old R t ra phase initial z hb allowed short result live
+      external _ _ _ base old R t ra phase initial z hb allowed short result live
 
 end GenericLasso.Interned.@ARCH@
