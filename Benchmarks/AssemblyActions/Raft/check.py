@@ -28,7 +28,7 @@ MODULES = [
     "Vote", "VoteModel", "Replicate", "ReplicateModel", "Commit", "CommitModel",
     "Receive", "ReceiveBatch", "ReceiveModel", "ReceiveEffects", "ReceiveDecode", "Actions",
     "InvariantWord", "InvariantModel", "Validate", "ValidateModel",
-    "Initialize", "InitializeModel", "StateWords", "StateModel", "StateInit", "StateStorage", "StateRead",
+    "Initialize", "InitializeModel", "StateWords", "StateModel", "StateInit", "StateStorage", "StateRead", "StateIntern",
     "Gather", "GatherModel",
 ]
 ROUTINES = [
@@ -107,8 +107,7 @@ def verify(arch, root, paths, cross, qemu):
     for size in (1, 3, 7, 127, 1021):
         subprocess.run([*([qemu] if cross else []), exe, str(size)], check=True)
     path = os.pathsep.join([str(out), str(root), paths])
-    intern.bind(arch, out, exe)
-    library.compile_module(out / "InternImage.lean", out, path, quiet=True)
+    intern.verify(arch, root, paths, exe, out)
     for name, module, body, template, asm in units:
         image.bind(arch, exe, out, name, body, asm)
         # Each quotation gets its own namespace so all call specifications
@@ -120,7 +119,7 @@ def verify(arch, root, paths, cross, qemu):
             file = out / f"{module}{suffix}.lean"
             file.write_text(source.replace("LaceImage", f"{module}Image"))
             library.compile_module(file, out, path, quiet=suffix != "Link")
-    for module in ["Actions", "State"]:
+    for module in ["Actions", "State", "Interned"]:
         link = out / f"{module}Link.lean"
         link.write_text(render(arch, module))
         library.compile_module(link, out, path)
@@ -143,7 +142,8 @@ def main():
     root = Path(tempfile.mkdtemp(prefix="raft-", dir=library.CACHE))
     print(f"Build directory: {root}", flush=True)
     common = os.pathsep.join([str(root), paths[native]])
-    library.compile_module(SNAPSHOTS / "Intern.lean", root, common, quiet=True)
+    for module in ["Intern", "InternTable"]:
+        library.compile_module(SNAPSHOTS / f"{module}.lean", root, common, quiet=True)
     for module in MODULES:
         library.compile_module(HERE / f"{module}.lean", root, common, quiet=True)
     with ThreadPoolExecutor(max_workers=2) as pool:
