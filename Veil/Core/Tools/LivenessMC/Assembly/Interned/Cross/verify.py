@@ -126,13 +126,13 @@ def verify_image(arch, out, paths):
 def verify_common(root, paths):
     for name in ("Trace", "RootStack", "RootMemory", "Heap", "Invariant", "RootCursor",
                  "PushMemory", "FlushMemory", "PopMemory", "Readback", "RouteMemory",
-                 "MergeMemory", "RequestMemory"):
+                 "MergeMemory", "RequestMemory", "RetainMemory"):
         library.compile_module(HERE / f"{name}.lean", root, paths, quiet=True)
 
 
 def verify_proofs(arch, out, paths):
     for name in ("Api", "Boundary", "Roots", "Push", "Flush", "Dispatch", "Update", "Route",
-                 "DispatchRun", "Result", "Pop", "Merge", "Invoke", "Request"):
+                 "DispatchRun", "Result", "Pop", "Merge", "Invoke", "Request", "Retain", "Verified"):
         library.compile_module(render(arch, out, name), out, paths, quiet=True)
 
 
