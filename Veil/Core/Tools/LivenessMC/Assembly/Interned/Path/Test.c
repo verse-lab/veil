@@ -177,7 +177,28 @@ static void check_accept(void) {
     assert(!lasso_accept(NULL,0,0,&x,0).failed);
 }
 
+static void check_validate(void) {
+    Word a = 0, b = 1, c = 2;
+    Word *cycle[] = {&a,&b,&c};
+    for (Word n = 0; n <= 3; n++) for (Word closed = 0; closed < 2; closed++) {
+        Validation v = {cycle,cycle+n,closed ? &a : NULL,NULL,{0,7,0}};
+        Word phase = lasso_validate(&v,1,1,0,UINT64_MAX,0), i = 0;
+        while (phase == VERIFY_EDGE) {
+            assert(i < n && v.head[-1] == cycle[i] && v.target == cycle[(i+1)%n]);
+            Validation bad = v;
+            assert(lasso_validate(&bad,0,1,0,0,0) == INVALID);
+            assert(lasso_validate(&bad,1,0,0,0,0) == INVALID);
+            phase = lasso_validate(&v,1,1,1ULL << i,~(1ULL << i),2ULL << i);
+            i++;
+        }
+        assert(phase == VERIFIED && i == (n && !closed ? n-1 : n));
+        Word low = (1ULL << i)-1;
+        assert(v.tally.property == low && v.tally.alive == (7^low) && v.tally.seen == (low << 1));
+    }
+}
+
 int main(void) {
+    check_validate();
     check_accept();
     check_cycle(0);
     check_cycle(1);

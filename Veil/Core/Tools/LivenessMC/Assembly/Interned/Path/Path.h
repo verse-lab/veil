@@ -29,4 +29,8 @@ typedef struct { Word property, alive, seen; } Summary;
 typedef struct { Word selected, failed; } Selection;
 Selection lasso_accept(const Word *packed, Word options, Word groups, const Summary *summary, Word required);
 
+typedef struct { Word **head, **stop, *close, *target; Summary tally; } Validation;
+enum { INVALID, VERIFY_EDGE, VERIFIED };
+Word lasso_validate(Validation *v, Word present, Word admitted, Word property, Word alive, Word seen);
+
 #endif

@@ -1,0 +1,110 @@
+module
+
+public import WitnessReport
+public import PathValidate
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Validate
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+namespace Walk
+
+variable {σ : Type u} {L : Type w} [BEq σ] (s : Stitch.Snapshot σ L)
+    (ptr : σ → W) (closing : Option σ) (c : W) (pool : Region)
+
+def entry (t : MachineData) : MachineState := ⟨t,code.toExecutable.addrOf @pc:lasso_validate@⟩
+
+def Called (t : MachineData) (ra : Int64) (x : Walker) (a : Answer) (ext : Region) :=
+  @ABI@.Call 0 (x.atMem c ⋆ (pool ⋆ ext)) ra t ∧ args t c a
+
+def Returned (t : MachineData) (ra : Int64) (out : Walker × Status)
+    (ext : Region) (u : MachineState) :=
+  u.pc = ra ∧ @ABI@.Ret 0 (out.1.atMem c ⋆ (pool ⋆ ext)) ra t u.data ∧
+  RetU64 u.data out.2.word
+
+/-- Each request reads its source at head[-1] and target from the
+descriptor. Replies refer to exactly this pair in the reporting snapshot.
+Ambient successor membership suffices on the stem. On the loop we also
+need the reporting restriction, property marks and option labels. -/
+inductive Execution (result : Option Summary) : Region → MachineData → Int64 → MachineState → Prop
+  | step {t ra u ext} (post : MachineState → Prop)
+      (run : step1 code.toExecutable u post)
+      (rest : ∀ z, post z → Execution result ext t ra z) : Execution result ext t ra u
+  | done {t ra u x ext}
+      (same : result = some x.tally)
+      (ret : Returned c pool t ra (x,.done) ext u) : Execution result ext t ra u
+  | invalid {t ra u x ext}
+      (same : result = none)
+      (ret : Returned c pool t ra (x,.invalid) ext u) : Execution result ext t ra u
+  | ask {t ra u x ext} (a b : σ)
+      (source : ∃ T, pool = wordAt (x.cur.head-8) (ptr a) ⋆ T)
+      (target : x.cur.probe = ptr b)
+      (ret : Returned c pool t ra (x,.ask) ext u)
+      (reply : ∀ t' ra' extra, Called c pool t' ra' x (answer s closing (a,b)) extra →
+        Execution result extra t' ra' (entry t')) : Execution result ext t ra u
+
+variable {s ptr closing c pool} {t : MachineData} {ra : Int64} {result : Option Summary}
+
+theorem Execution.chain {ext : Region} {u : MachineState} {post : MachineState → Prop}
+    (run : Eventually (step1 code.toExecutable) post u)
+    (rest : ∀ z, post z → Execution s ptr closing c pool result ext t ra z) :
+    Execution s ptr closing c pool result ext t ra u := by
+  induction run with
+  | done z hit => exact rest z hit
+  | step z mid one _ ih => exact .step mid one ih
+
+omit [BEq σ] in
+private theorem invoke {x : Walker} {a : Answer} {dst : W} {ext : Region}
+    (neighbor : x.Neighbor dst pool)
+    (call : Called c pool t ra x a ext) :
+    Eventually (step1 code.toExecutable) (Returned c pool t ra (x.step a dst) ext) (entry t) := by
+  have n : x.Neighbor dst (pool ⋆ ext) := by
+    intro open' two
+    obtain ⟨T,eq⟩ := neighbor open' two
+    exact ⟨T ⋆ ext,by rw [eq,sep_assoc]⟩
+  have work := (linked_validate c x a (pool ⋆ ext) dst n ra).2
+  rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl] at work
+  exact work t call
+
+theorem execute {out : Walker × Status} (plan : Pending s ptr closing pool result out)
+    {ext : Region} {u : MachineState} (ret : Returned c pool t ra out ext u) :
+    Execution s ptr closing c pool result ext t ra u := by
+  induction plan generalizing t ra ext u with
+  | done eq => exact .done eq ret
+  | invalid eq => exact .invalid eq ret
+  | @ask x a b dst src target neighbor _ ih =>
+    refine .ask a b src target ret ?_
+    intro t' ra' extra call
+    exact Execution.chain (invoke neighbor call) (fun _ ret' => ih ret')
+
+end Walk
+
+theorem linked_validationWalk {σ : Type u} {L : Type w} [BEq σ] (s : Stitch.Snapshot σ L)
+    (ptr : σ → W) (closing : Option σ) (c p : W) (xs : List σ)
+    (small : xs.length < 2 ^ 60) (close : ∀ a ∈ closing, ptr a ≠ 0) :
+    let pool := wordsAt p (xs.map ptr)
+    let initial := beginWalk s ptr p closing xs
+    encoding code = some bytes ∧
+    ∀ ext t ra, Walk.Called c pool t ra initial .init ext →
+      Walk.Execution s ptr closing c pool (walk s closing xs) ext t ra (Walk.entry t) := by
+  intro pool initial
+  refine ⟨encoded,?_⟩
+  intro ext t ra call
+  obtain ⟨dst,neighbor,cert⟩ := plan (x := initial) s xs small close rfl rfl
+    (pool := pool) ⟨emp,(sep_emp _).symm⟩ .init
+  have skip : initial.tally.add Answer.init.edge = Summary.start s :=
+    congrArg Walker.tally (Walker.merge_init initial)
+  rw [ite_eq_left (by rfl),skip] at cert
+  exact Walk.Execution.chain (Walk.invoke neighbor call) (fun _ ret => Walk.execute cert ret)
+
+end GenericLasso.Interned.@ARCH@.Path
