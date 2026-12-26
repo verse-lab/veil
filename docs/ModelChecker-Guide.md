@@ -167,9 +167,10 @@ executing `toggle`, which implements the property `clear`. On failure the
 Lean decoder uses the first-discovery log to reconstruct the path and
 identify the reason. It only re-executes transitions along that path.
 
-A full check also derives [the semantic guarantee](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Compare.lean.in)
-from the FIFO proof. This requires a safe answer to rule out all reachable
-violations and a counterexample to follow real transitions.
+A full check also proves [`binary_correct`](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Compare.lean.in)
+from the FIFO proof. The linked binary returns a conclusive answer at
+maximum fuel. A safe answer rules out all reachable violations and a
+counterexample follows real transitions.
 
 ### Checking linked code
 

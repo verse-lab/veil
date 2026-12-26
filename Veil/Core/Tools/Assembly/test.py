@@ -45,6 +45,8 @@ def test(folder: Path) -> None:
         assert f"Checked linked_correct for {MODEL} on {isa}" in result
         assert "linked_correct uses #[" in result
         assert "reference_and_fifo uses #[" in result
+        assert "binary_correct uses #[" in result
+        assert "Checked binary_correct in " in result
         elf = Path(next(line[5:] for line in result.splitlines() if line.startswith("ELF: ")))
         assert elf.is_file()
         run("check", *args, "--until", "image", "--elf", elf)

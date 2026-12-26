@@ -7,9 +7,15 @@ requested. Do not precompute the graph, rows, verdict or fuel thresholds.
 
 ## What counts as complete
 
+The final theorem `binary_correct` in `@GENERIC@/Compare.lean.in` states
+that the linked `lace` function returns a conclusive answer with the maximum
+64-bit fuel value. The answer satisfies the same safety contract as
+sequential Lace. Every reported trace must be valid and a safe verdict must
+rule out every reachable violation. See `@GENERIC@/Semantic.lean`.
+
 Read `LaceTarget.lean` and the selected `Check.lean` first. Leave both,
-the owner model, the verifier and the trusted encoders unchanged. The final
-theorem binds the entire linked `lace` function to Kraken. For **every** fuel
+the owner model, the verifier and the trusted encoders unchanged.
+`linked_correct` binds the entire linked function to Kraken. For **every** fuel
 word its returned registers and marker array must decode to exactly
 `LaceTarget.model.check fuel.toNat`, including discovery count, violation
 reason, trace and optional picks. See `@GENERIC@/Specification.lean`.
@@ -83,9 +89,8 @@ Do not use `sorry`, new axioms or `native_decide`. Tests alone do not
 establish this theorem.
 
 Run the full check for each requested architecture. It checks the linked
-bytes and layout, compiles the final theorem and audits its axioms. It
-also derives and audits `reference_and_fifo`, which proves safety of
-completed results and a sufficient budget for both implementations.
+bytes and layout, then compiles and audits `linked_correct`,
+`reference_and_fifo` and `binary_correct`.
 The default ELF contains a callable routine without process startup code.
 When deploying, repeat the check with `--elf path/to/unstripped-binary`
 to verify that binary's `lace` symbol. Report the exact command, ELF path,

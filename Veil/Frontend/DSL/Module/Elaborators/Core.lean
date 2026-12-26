@@ -1057,16 +1057,17 @@ def elabTemporalCheckAssembly : CommandElab := fun stx => withStreamingInfo stx 
   let props := String.intercalate ", " (properties.map fun p => p.name.toString).toList
   let cycle := script.replace "Assembly/lace.py" "LivenessMC/Assembly/Cycle/cycle.py"
   let mode := if veil.assembly.proofOnly.get (← getOptions) then "Proof target only."
-    else "Running assembly SCC search with the trusted compiled Veil model and Lasso product."
+    else "Running experimental SCC search with the trusted compiled model. The proof task uses verified cycle search."
   let folder := (System.FilePath.mk script).parent.get!
   let setup ← Assembly.workspace folder decl true
-    s!"python3 {cycle} init {source} {assemblyArg decl.toString} --scc --product"
+    s!"python3 {cycle} init {source} {assemblyArg decl.toString} --product"
   logInfo m!"Temporal assembly proof task for {decl}. {mode}\n\
     Properties in declaration order: {props}\nActions: {String.intercalate ", " em.actionLabels.toList}\n\n\
     {setup}\n\
+    The linked function must return a decoded answer satisfying model.Sound for every selected property.\n\
     Implement the indexed product edges on demand \
     in optimized x86-64 or ARM64 assembly. Prove linked_correct against the selected Veil \
-    properties, including the acceptance marks. Keep the generic SCC engine unchanged."
+    properties, including the acceptance marks. Keep the generic FIFO and cycle monitor unchanged."
   Assembly.run mod stx em.actionLabels.toList folder
       (some properties.size) fun bridge => do
     mkExecutionCall em {} (← `(__veil_instantiation% $inst)) th

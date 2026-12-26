@@ -15,7 +15,7 @@ def exercise(project: Path, temporal: bool) -> None:
     (project / source).parent.mkdir(exist_ok=True)
     (project / source).write_text("module\npublic import Veil\n")
     model = "User.temporalAssemblyModel" if temporal else "User.safety'"
-    task = Path("assembly") / (model + ("-scc-product" if temporal else ""))
+    task = Path("assembly") / (model + ("-product" if temporal else ""))
     args = ["--temporal"] if temporal else []
 
     def run(*extra, owner=source, reject=None):
@@ -39,9 +39,15 @@ def exercise(project: Path, temporal: bool) -> None:
     for cmd, arch in zip(commands, ["x86_64", "arm64"], strict=True):
         python, script, *opts = shlex.split(cmd)
         assert python == "python3" and (project / script).is_file()
-        flags = ["--scc", "--product"] if temporal else []
+        flags = ["--product"] if temporal else []
         assert opts == ["check", str(source), model, "--out", str(task), *flags, "--arch", arch]
     assert commands[0] in brief and ".veil-" not in brief
+    if temporal:
+        for isa in ("X64", "Arm64"):
+            goal = (directory / isa / "Check.lean").read_text().split(":= by", 1)[0]
+            assert "∀ p ∈ m.properties, ∃ raw answer" in goal
+            assert "Returns program" in goal and "m.Sound p answer" in goal
+            assert "→" not in goal
 
     edits = ["Common.lean", "Arm64/Actions.s", "X64/Proof.lean"]
     for name in edits:

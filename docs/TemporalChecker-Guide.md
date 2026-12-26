@@ -35,19 +35,19 @@ or `compiled`. Put any property selection before it.
 The experimental command captures the concrete theory, constrained model
 and selected property formulas. Without `as` it defines
 `temporalAssemblyModel` in the current namespace. **The default runs the
-assembly SCC checker** with Veil's model and temporal product compiled
+experimental assembly SCC checker** with Veil's model and temporal product compiled
 through Lean's C backend. As for compiled checks, start your Lean file
 with `module` and `public import Veil`. The checker interns vertices as
 it encounters them and evaluates rows on demand. It handles multiple
 roots, fairness and deadlock stuttering. Products with more than four
 acceptance sets track the next required mark in the vertex.
 
-The command generates `assembly/<qualified declaration>-scc-product/`.
+The command generates `assembly/<qualified declaration>-product/`.
 Give its `AGENT.md` to an agent to implement the model, property atoms
 and acceptance marks as an optimized assembly plug-in. The generated
 `Check.lean` in each architecture directory fixes the theorem for the
 selected properties. The commands printed by Lean verify this workspace
-with `--scc --product`. Re-elaboration preserves edits. Use
+with `--product`. Re-elaboration preserves edits. Use
 `set_option veil.assembly.workspaceDir "my-tasks"` to change the directory
 or `""` to suppress file generation.
 
@@ -65,31 +65,31 @@ product IDs and up to four acceptance sets.
 The model routine computes one product edge at a time. Its Lean proof
 relates the initial keys, transitions and acceptance marks to the
 [product of Veil and the negated property](../Veil/Core/Tools/LivenessMC/Assembly/Cycle/Packed/ProductPlugin.lean).
-The generated [theorem](../Veil/Core/Tools/LivenessMC/Assembly/SCC/Check.lean.in)
-links the entire function to its ELF bytes. A checked success establishes
-the property on every run. A checked failure returns a genuine violating
-run. Counts and witness choice may differ from Lean's interned DFS.
+The generated [theorem](../Veil/Core/Tools/LivenessMC/Assembly/Cycle/Packed/templates/Check.lean.in)
+links the entire function to its ELF bytes. It proves that for every
+selected property the function returns and the decoded answer satisfies
+the [same predicate as Lean Lasso](../Veil/Core/Tools/LivenessMC/Assembly/Cycle/TemporalResult.lean).
+A pass establishes the property on every run. A failure supplies a real
+violating run at every index of the reported stem and repeating loop.
 
-For a worked example, [Rotor](../Veil/Core/Tools/LivenessMC/Assembly/Cycle/Example/Rotor.lean)
+The proof workspace uses a FIFO that tracks candidate cycle starts
+and outstanding marks. The finite key space bounds the search and
+makes it possible to prove termination. Tracking pairs of vertices
+can require quadratic space. For a worked example,
+[Rotor](../Veil/Core/Tools/LivenessMC/Assembly/Cycle/Example/Rotor.lean)
 starts with either value of `ready` and alternates the phase. It reaches
 a high phase but can keep cycling with `ready` false. This example uses
 the simpler interface for state eventualities. Run
-`python3 Veil/Core/Tools/LivenessMC/Assembly/SCC/test.py` to check both
-architectures. The [SCC guide](../Veil/Core/Tools/LivenessMC/Assembly/SCC/README.md)
-explains the proof commands and bounds.
+`python3 Veil/Core/Tools/LivenessMC/Assembly/Cycle/test.py` to check both
+architectures.
 
-The checker asks for edges on demand. A positive result leaves a rank
-and a missing-mark mask in each closed node. Lean checks the ranks on
-outgoing edges, ruling out any cycle covering all required marks. A
-negative result leaves an accepting component. The host reconstructs a
-walk and Lean checks its edges, closure and marks before reporting a
-counterexample. Certification requires no stored graph.
-
-The generic Kraken theorem covers complete machine calls for successful
-bounded executions of the word program. It does not guarantee completion
-or certificate acceptance on all inputs. On small models, `--prove-run N`
-also proves these facts in the Lean kernel for the requested properties
-with N slots, including the reserved zero slot and unused IDs.
+The default native run uses a separate linear-space Tarjan implementation.
+Its [experimental proof workflow](../Veil/Core/Tools/LivenessMC/Assembly/SCC/README.md)
+uses the same plug-in interface with `--scc`. The Tarjan theorem applies
+to completed executions with an accepted rank certificate or witness.
+It does not establish termination or acceptance for every input.
+For small instances, `--run --prove-run N` proves both facts for the
+requested properties with N slots, including the reserved zero slot.
 
 Run the proof tools on Linux with Python 3.10+, Git, Clang and LLD.
 Only run Lean and assembly submissions you trust. Use `--run` on the host

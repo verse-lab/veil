@@ -8,7 +8,10 @@ key, zero at the end of a row, or one for a violation.
 
 ## What must be proved
 
-Start with [MatchesLace](Specification.lean) and the [generated theorem](templates/Check.lean.in).
+Start with [`binary_correct`](Compare.lean.in). The linked function returns
+a conclusive answer satisfying the [same safety predicate](Semantic.lean)
+as sequential Lace at maximum fuel. The [exact equality](Specification.lean)
+is proved separately in the [generated theorem](templates/Check.lean.in).
 For every fuel word, decoding a legal machine call gives exactly the result
 of sequential Lace, including the trace and nondeterministic picks. The
 encoding equation ties this statement to the linked ELF.

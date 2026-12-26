@@ -31,10 +31,10 @@ temporal [trivial] □ ⊤
 #temporal_check [eventual] [notEnabled] [steps] assembly { node := Fin 2 } { allowed := true }
 
 #guard temporalAssemblyModel.properties.map (·.name) == [`steps, `notEnabled, `eventual]
-/-- TemporalAssembly.sccModel' --scc -/
+/-- TemporalAssembly.cycleModel' --product -/
 #guard_msgs (substring := true) in
-#temporal_check [eventual] assembly { node := Fin 2 } { allowed := true } as sccModel
-#guard sccModel.properties.map (·.name) == [`eventual]
+#temporal_check [eventual] assembly { node := Fin 2 } { allowed := true } as cycleModel
+#guard cycleModel.properties.map (·.name) == [`eventual]
 #guard match temporalAssemblyModel.successors ⟨false⟩ with
   | [(.idle, ⟨false⟩), (.idleAgain, ⟨false⟩)] => true
   | _ => false

@@ -665,7 +665,7 @@ in `electsLeader`. See the [Temporal Checker Guide](TemporalChecker-Guide.md).
 
 Use `#temporal_check assembly` to run the assembly SCC checker with the
 compiled model and selected temporal properties. It generates a proof
-workspace for the SCC checker and the full Lasso product. For either checker,
+workspace for the verified accepting-cycle checker and the full Lasso product. For either checker,
 `set_option veil.assembly.proofOnly true` skips the run and
 `set_option veil.assembly.workspaceDir ""` suppresses file generation.
 Default runs trust the compiled model and C bridge. The separate proof

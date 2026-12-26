@@ -112,7 +112,8 @@ def check(source: Path, model: str, task: Path, isa: str, until: str,
     for source_file in (GENERIC / "FifoComplete.lean", GENERIC / "Semantic.lean",
                         GENERIC / "ReferenceSound.lean", compare):
         compile(source_file)
-    print(f"Checked linked_correct for {model} on {isa}\nELF: {elf}\n"
+    print(f"Checked linked_correct for {model} on {isa}\n"
+          f"Checked binary_correct in {compare}\nELF: {elf}\n"
           f"Layout and bytes: {module}", flush=True)
 
 

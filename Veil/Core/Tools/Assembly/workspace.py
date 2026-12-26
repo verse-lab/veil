@@ -68,13 +68,13 @@ def main() -> None:
     parser.add_argument("--temporal", action="store_true")
     parser.add_argument("--out", type=Path)
     args = parse_task(parser)
-    task = args.out or Path("assembly") / (args.model + ("-scc-product" if args.temporal else ""))
+    task = args.out or Path("assembly") / (args.model + ("-product" if args.temporal else ""))
     ensure(task, args.source, args.model, args.temporal)
     script = cycle.__file__ if args.temporal else lace.__file__
     cmd = ["python3", os.path.relpath(script), "check", os.path.relpath(args.source),
            args.model, "--out", str(task)]
     if args.temporal:
-        cmd += ["--scc", "--product"]
+        cmd += ["--product"]
     print(f"Give the agent {task / 'AGENT.md'}")
     for arch in lace.ARCH:
         print(shlex.join([*cmd, "--arch", arch]))

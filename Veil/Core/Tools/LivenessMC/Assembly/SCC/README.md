@@ -1,4 +1,4 @@
-# Linear-space SCC search for Lasso
+# Experimental linear-space SCC search for Lasso
 
 The sequential x86-64 and AArch64 functions implement the same iterative
 Tarjan search. The only model operation is `lasso_edge(vertex, cursor)`.
@@ -9,8 +9,9 @@ numbers of roots, and models.
 
 [`#temporal_check assembly {}`](../../../../../../docs/TemporalChecker-Guide.md#generating-an-assembly-proof-task)
 runs this engine with a [trusted compiled model](../../../ModelChecker/Concrete/Assembly/Compiled/README.md)
-and generates a workspace for the full product. The example below uses
-the smaller state-eventuality interface for Rotor.
+and generates a workspace for the [verified FIFO cycle search](../README.md).
+Use the explicit `--scc` flag below for the conditional Tarjan proof.
+The example uses the smaller state-eventuality interface for Rotor.
 
 ## Use an existing plug-in
 

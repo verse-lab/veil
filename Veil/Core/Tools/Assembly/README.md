@@ -2,13 +2,15 @@
 
 The engines and their Lean proofs live with the corresponding model checker.
 
-| Command | Assembly for x86-64 | Assembly for ARM64 | Theorem for a linked model |
+| Command | Verified x86-64 code | Verified ARM64 code | Theorem for a linked model |
 | --- | --- | --- | --- |
-| [`#model_check assembly`](../ModelChecker/Concrete/Assembly/README.md) | [FIFO](../ModelChecker/Concrete/Assembly/CodeX64.lean) | [FIFO](../ModelChecker/Concrete/Assembly/CodeArm64.lean) | [`linked_correct`](../ModelChecker/Concrete/Assembly/templates/Check.lean.in) |
-| [`#temporal_check assembly`](../LivenessMC/Assembly/README.md) | [SCC](../LivenessMC/Assembly/SCC/X64/Engine.s) | [SCC](../LivenessMC/Assembly/SCC/Arm64/Engine.s) | [`linked_correct`](../LivenessMC/Assembly/SCC/Check.lean.in) |
+| [`#model_check assembly`](../ModelChecker/Concrete/Assembly/README.md) | [FIFO](../ModelChecker/Concrete/Assembly/CodeX64.lean) | [FIFO](../ModelChecker/Concrete/Assembly/CodeArm64.lean) | [`binary_correct`](../ModelChecker/Concrete/Assembly/Compare.lean.in) |
+| [`#temporal_check assembly`](../LivenessMC/Assembly/README.md) | [FIFO monitor](../LivenessMC/Assembly/Cycle/Packed/X64/Monitor.s) | [FIFO monitor](../LivenessMC/Assembly/Cycle/Packed/Arm64/Monitor.s) | [`linked_correct`](../LivenessMC/Assembly/Cycle/Packed/templates/Check.lean.in) |
 
 After `#gen_spec`, either command runs the host assembly with a trusted
-compiled model. It also creates a task under `assembly/`. Give the task's
+compiled model. The temporal command runs the experimental linear-space
+SCC search. Its generated proof task uses the accepting-cycle search
+with a proof of completion. Both commands create a task under `assembly/`. Give the task's
 `AGENT.md` to an agent to write and prove a faster model implementation.
 The generated `Check.lean` files fix the theorem for each architecture.
 
@@ -26,5 +28,6 @@ Clang, LLD and the project's Lean toolchain.
 lake build VeilTest.Regression.AssemblyCompiled
 python3 Veil/Core/Tools/Assembly/test_workspace.py
 python3 Veil/Core/Tools/Assembly/test.py
+python3 Veil/Core/Tools/LivenessMC/Assembly/Cycle/test.py
 python3 Veil/Core/Tools/LivenessMC/Assembly/SCC/test.py
 ```

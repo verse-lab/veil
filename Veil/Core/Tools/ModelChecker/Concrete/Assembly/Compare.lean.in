@@ -18,9 +18,30 @@ theorem reference_and_fifo :
     fifo_checks Submission.valid Submission.size Submission.member
       Submission.small Submission.implements linked_correct.2⟩
 
+/-- The linked function returns a conclusive answer on every legal call
+with the maximum fuel word. The answer satisfies the same safety contract
+as sequential Lace, including the validity of any violation trace. -/
+theorem binary_correct :
+    letI := LaceImage.layout
+    let m := LaceTarget.model
+    let initial := LaceTarget.roots.map Submission.pack
+    encoding (prog LaceImage.code) = some LaceImage.bytes ∧
+    ∃ raw answer,
+      Returns (prog LaceImage.code) Submission.keys initial 0xffffffffffffffff#64 raw ∧
+      decode m initial.length raw = some answer ∧
+      Sound m answer := by
+  letI := LaceImage.layout
+  have enough (budget : W) : budget ≤ 0xffffffffffffffff#64 := by
+    rw [BitVec.le_def]
+    exact Nat.le_sub_one_of_lt budget.isLt
+  obtain ⟨raw, answer, call, decoded, sound, _⟩ :=
+    Checks.conclusive reference_and_fifo.2 _ (enough _)
+  exact ⟨linked_correct.1, raw, answer, call, decoded, sound⟩
+
 open Lean in
 run_meta do
-  let used ← collectAxioms ``reference_and_fifo
-  unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
-    throwError "Unexpected axioms in reference_and_fifo: {used}"
-  IO.println s!"reference_and_fifo uses {used}"
+  for decl in [``reference_and_fifo, ``binary_correct] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"

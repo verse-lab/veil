@@ -116,7 +116,7 @@ end AssemblyAlternating
 
 run_cmd do
   for (model, owner) in [("AssemblySmoke.assemblyModel", "LaceTarget.lean"),
-                          ("AssemblySmoke.temporalAssemblyModel-scc-product", "LassoTarget.lean")] do
+                          ("AssemblySmoke.temporalAssemblyModel-product", "LassoTarget.lean")] do
     let task := System.FilePath.mk ".lake/assembly-smoke" / model
     for file in ["AGENT.md", owner, "Common.lean", "X64/Check.lean", "Arm64/Check.lean",
                  "X64/Actions.s", "Arm64/Actions.s", "X64/Proof.lean", "Arm64/Proof.lean"] do
