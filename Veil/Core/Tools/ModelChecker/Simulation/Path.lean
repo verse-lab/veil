@@ -2,7 +2,6 @@ module
 
 import all Init.Data.Random
 public import Veil.Core.Tools.ModelChecker.Simulation.Basic
-public import Veil.Core.Tools.ModelChecker.Concrete.Core
 
 @[expose] public section
 
@@ -23,24 +22,23 @@ def simulateOnceLoop {ρ σ κ : Type} {th₀ : ρ}
   (th : ρ)
   (stepsLeft : Nat)
   (currSt : σ)
-  (trace : Trace ρ σ κ)
-  : StateM StdGen (Option (SimulationResult ρ σ κ) × Nat) := do
+  (trace : Lace.Trace σ κ)
+  (depth : Nat)
+  : StateM StdGen (Option (SimulationResult σ κ) × Nat) := do
   match stepsLeft with
-  | 0 => return (none, trace.steps.size)
+  | 0 => return (none, depth)
   | stepsLeft + 1 =>
     let trs := sys.tr th currSt
     let nexts := trs.successes
     match trs.failures with
-    | ⟨label, exId, st⟩ :: _ =>
-        let failedTrace := { trace with failingStep := some { transitionLabel := label, nextState := st } }
-        return (some (.foundViolation (.assertionFailure exId) failedTrace), failedTrace.steps.size + 1)
+    | failed :: _ => return (some (.foundViolation (.assertionFailure failed) trace), depth + 1)
     | [] =>
       match nexts with
       | [] =>
           if !params.terminating.holdsOn th currSt then
-            return (some (.foundViolation .deadlock trace), trace.steps.size)
+            return (some (.foundViolation .deadlock trace), depth)
           else
-            return (none, trace.steps.size)
+            return (none, depth)
       | hd :: tl =>
         let nexts := hd :: tl
         have hNonempty : nexts ≠ [] := by simp
@@ -53,12 +51,12 @@ def simulateOnceLoop {ρ σ κ : Type} {th₀ : ρ}
           exact randNat_lt_length nexts hNonempty gen
         set gen'
         let (label, nextSt) := nexts.get ⟨idx, hlt⟩
-        let trace := trace.push { transitionLabel := label, nextState := nextSt }
+        let trace := trace.step idx label nextSt
         let violations := violatedInvariantNames params th nextSt
         if !violations.isEmpty then
-          return (some (.foundViolation (.safetyFailure violations) trace), trace.steps.size)
+          return (some (.foundViolation (.safetyFailure violations) trace), depth + 1)
         else
-          simulateOnceLoop sys params th stepsLeft nextSt trace
+          simulateOnceLoop sys params th stepsLeft nextSt trace (depth + 1)
 termination_by stepsLeft
 
 @[inline, specialize]
@@ -67,7 +65,7 @@ def simulateOnce {ρ σ κ : Type} {th₀ : ρ}
   (params : SearchParameters ρ σ)
   (th : ρ)
   (maxSteps : Nat)
-  : StateM StdGen (Option (SimulationResult ρ σ κ) × Nat) := do
+  : StateM StdGen (Option (SimulationResult σ κ) × Nat) := do
   let initStates := sys.initStates
   match initStates with
   | [] => return (none, 0)
@@ -83,12 +81,12 @@ def simulateOnce {ρ σ κ : Type} {th₀ : ρ}
         exact randNat_lt_length initStates hNonempty gen
       set gen'
       let initSt := initStates.get ⟨idx, hlt⟩
-      let initTrace : Trace ρ σ κ := { theory := th, initialState := initSt, steps := #[] }
+      let initTrace := Lace.Trace.init idx initSt
       let initViolations := violatedInvariantNames params th initSt
       if !initViolations.isEmpty then
         return (some (.foundViolation (.safetyFailure initViolations) initTrace), 0)
       else
-        simulateOnceLoop sys params th maxSteps initSt initTrace
+        simulateOnceLoop sys params th maxSteps initSt initTrace 0
 
 /--
 Simulates the trace identified by `traceIndex` using seed `cfg.seed + traceIndex`.
@@ -102,7 +100,7 @@ def simulateTraceAtIndex {ρ σ κ : Type} {th₀ : ρ}
   (th : ρ)
   (cfg : SimulateConfig)
   (traceIndex : Nat)
-  : Option (SimulationResult ρ σ κ) × Nat :=
+  : Option (SimulationResult σ κ) × Nat :=
   let traceSeed := cfg.seed + traceIndex
   let (outcome, _) := (simulateOnce sys params th cfg.maxSteps).run (mkStdGen traceSeed)
   outcome
