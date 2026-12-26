@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 
+import receive
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2] / "Veil/Core/Tools/Assembly"))
 import image
@@ -21,11 +23,12 @@ MODULES = [
     "ClientWord", "ClientModel", "Append", "AppendModel",
     "RaftElectionWord", "RaftElectionModel", "Election", "ElectionModel",
     "Vote", "VoteModel", "Replicate", "ReplicateModel", "Commit", "CommitModel",
+    "Receive", "ReceiveModel", "ReceiveEffects", "ReceiveDecode",
 ]
 ROUTINES = [
     ("raft_local", "Rows"), ("raft_packets", "Packets"), ("raft_append", "Append"),
     ("raft_elect", "Elect"), ("raft_vote", "Vote"), ("raft_replicate", "Replicate"),
-    ("raft_commit", "Commit"),
+    ("raft_commit", "Commit"), ("raft_receive", "Receive"),
 ]
 
 
@@ -45,14 +48,18 @@ def render(arch, module):
 
 
 def routine(arch, module, source):
-    body = image._actions(source, arch)
-    shared = HERE / f"{module}Proof.lean.in"
-    proof = specialize(arch, shared.read_text()) if shared.exists() else (source.parent / shared.name).read_text()
+    if module == "Receive":
+        body = receive.procedure(arch)
+        proof = specialize(arch, receive.proof(arch))
+    else:
+        body = image._actions(source, arch)
+        shared = HERE / f"{module}Proof.lean.in"
+        proof = specialize(arch, shared.read_text()) if shared.exists() else (source.parent / shared.name).read_text()
     if "@LOOKUP@" in proof:
         body += image._actions(source.parent / "Lookup.s", arch)
         proof = proof.replace("@LOOKUP@", (source.parent / "Lookup.lean.in").read_text())
     lines = body.splitlines()
-    proof = re.sub(r"@pc:([a-z0-9_]+)@", lambda m: str(lines.index(m[1] + ":")), proof)
+    proof = re.sub(r"@pc:([a-zA-Z0-9_]+)@", lambda m: str(lines.index(m[1] + ":")), proof)
     return body, proof
 
 
@@ -75,7 +82,7 @@ def verify(arch, root, paths, cross, qemu):
             subprocess.run([*([qemu] if cross else []), exe, str(size)], check=True)
         proof = out / module
         proof.mkdir()
-        image.bind(arch, exe, proof, name, body, src)
+        image.bind(arch, exe, proof, name, body, asm)
         path = os.pathsep.join([str(proof), str(root), paths])
         (proof / f"{module}Proof.lean").write_text(template)
         (proof / f"{module}Link.lean").write_text(render(arch, module))

@@ -1,0 +1,85 @@
+module
+
+public import LaceImage
+public import Receive
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace RaftReceive.@ARCH@
+open GenericLace.Native Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap LaceImage
+open RaftCommit (word position)
+
+set_option maxHeartbeats 1500000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+private theorem wordMod (n : Nat) : BitVec.ofNat 64 (n % 18446744073709551616) = word n := by
+  apply BitVec.eq_of_toNat_eq; simp [word]
+
+private theorem predecessor (n : Nat) (nz : n ≠ 0) : word n - 1 = word (n-1) := by
+  cases n
+  · contradiction
+  · exact RaftPackets.pred _
+
+private theorem index (base : W) (i : Nat) :
+    BitVec.ofNat 64 ((base.toNat + (i % 18446744073709551616) <<< 4) %
+      18446744073709551616) = position base i := by
+  apply BitVec.eq_of_toNat_eq
+  simp [position, word, Nat.shiftLeft_eq, Nat.mul_mod]
+private theorem priorIndex (i : Nat) (nz : i ≠ 0) :
+    (18446744073709551615 + i) % 18446744073709551616 =
+    (i - 1) % 18446744073709551616 := by
+  rw [show 18446744073709551615 + i = (i - 1) + 18446744073709551616 by omega]
+  exact Nat.add_mod_right _ _
+private theorem indexArm (base : W) (i : Nat) : base + (word i <<< 4) = position base i := by
+  rw [BitVec.shiftLeft_eq_mul_twoPow]; rfl
+private theorem beforeArm (base : W) (i : Nat) (nz : i ≠ 0) :
+    base + ((word i - 1#64) <<< 4) = position base (i-1) := by
+  have eq : word i - 1#64 = word (i-1) := by
+    cases i
+    · contradiction
+    · exact RaftPackets.pred _
+  rw [eq, indexArm]
+
+private def active (orig : MachineData) (p q log : W) (pc : Nat) (s : MachineState) : Prop :=
+  s.pc = code.toExecutable.addrOf pc ∧ s.data.dmem = orig.dmem ∧
+  GenericLace.Native.@ARCH@.frame orig s.data ∧
+  s.data.regs.@REG0@.toBitVec = p ∧ s.data.regs.@REG1@.toBitVec = q ∧
+  s.data.regs.@REG2@.toBitVec = log
+
+private def done (orig : MachineData) (out : Policy.Delta) (s : MachineState) : Prop :=
+  s.pc = code.toExecutable.addrOf @pc:rx_return@ ∧ s.data.dmem = orig.dmem ∧
+  GenericLace.Native.@ARCH@.frame orig s.data ∧
+  s.data.regs.@{rax|X0}@.toBitVec = word out.1 ∧ s.data.regs.@{rdx|X1}@.toBitVec = word out.2
+
+variable {orig : MachineData} {p q log : W} {d : Data}
+
+@BRANCHES@
+
+theorem receive (p q log : W) (d : Data) (fit : Fits d) (R : Mem 64 → Prop) (ra : Int64) :
+    CallSpec code "raft_receive" ra
+      (fun t => @ABI@.Call 0 R ra t ∧ ArgU64 t p ∧ t.regs.@REG1@.toBitVec = q ∧
+        t.regs.@REG2@.toBitVec = log ∧ Read t.dmem p q log d)
+      (fun t u => @ABI@.Ret 0 R ra t u ∧ u.dmem = t.dmem ∧
+        RetU64 u (words (Policy.run d)).1 ∧ u.regs.@{rdx|X1}@.toBitVec = (words (Policy.run d)).2)
+      (by decide) := by
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro t ⟨⟨-, hret, mem⟩, hp, hq, hl, read⟩
+  have fr : GenericLace.Native.@ARCH@.frame t t := by
+    simp [GenericLace.Native.@ARCH@.frame, SavedRegs]
+  refine eventually_trans _ _ _ _ (do_run read fit _ ⟨rfl, rfl, fr, hp, hq, hl⟩) ?_
+  rintro ⟨u,pc⟩ ⟨hpc, hm, ⟨sp, ret, regs⟩, tag, index⟩
+  dsimp only at hpc hm sp ret tag index
+  subst pc
+  rw [← hm] at mem
+  @{rw [← sp] at mem|skip}@
+  sym only => kstep 1; tactic =>
+  @{refine .done _ ⟨?_, ⟨?_, ret.trans hret, regs, ?_⟩, hm, tag, index⟩|refine .done _ ⟨?_, ⟨?_, regs, mem⟩, hm, tag, index⟩}@
+  @{· simp only [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]|· simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, ret, hret]}@
+  @{· simp (config := {zetaDelta := true}) [sp]|  exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])}@
+  @{· rw [← sp]; exact Owned.intro mem (Int.toBytes_length _ _)|· exact congrArg UInt64.toBitVec sp}@
+
+end RaftReceive.@ARCH@
