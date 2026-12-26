@@ -31,3 +31,10 @@ python3 -B Veil/Core/Tools/LivenessMC/Assembly/Interned/Prune/check.py --arm-sys
 Omit the sysroot to check just the host. The test binary exercises nested
 insertions, empty and exhausted batches, high bits and already committed
 options. Both scheduling functions are quoted together from the same ELF.
+
+[Drain.lean](Drain.lean) proves that the reference `pruneLoopM` always
+finishes for a well-formed compiled spec and any initial queue. The
+expansion function can update an arbitrary table. Each candidate restricts
+the search to its own finite state set, and every new candidate adds a
+previously uncommitted option. This gives a finite trace of restricted
+passes with the exact returned count, witness data and final table.

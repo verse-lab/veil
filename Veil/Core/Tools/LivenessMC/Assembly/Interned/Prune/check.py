@@ -71,9 +71,9 @@ def main():
     root = Path(tempfile.mkdtemp(prefix="prune-", dir=library.CACHE))
     print(f"Build directory: {root}", flush=True)
     common = os.pathsep.join([str(root), paths[native]])
-    for module in ("Scan/Scan", "Scan/ScanFrame", "Select/Select", "Close"):
+    for module in ("Scan/Scan", "Scan/ScanFrame", "Select/Select", "Close", "Pass"):
         library.compile_module(HERE.parent / f"{module}.lean", root, common, quiet=True)
-    for name in ("Options", "Queue", "Schedule"):
+    for name in ("Options", "Queue", "Schedule", "Drain"):
         library.compile_module(HERE / f"{name}.lean", root, common)
     with ThreadPoolExecutor(max_workers=2) as pool:
         jobs = [pool.submit(verify, a, root, paths[a], cross, args.qemu) for a, cross in targets.items()]
