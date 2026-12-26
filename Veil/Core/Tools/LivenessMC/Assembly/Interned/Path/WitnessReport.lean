@@ -79,16 +79,17 @@ def closePtr (ptr : σ → W) (closing : Option σ) := (closing.map ptr).getD 0
 def beginWalk (ptr : σ → W) (p : W) (closing : Option σ) (xs : List σ) : Walker :=
   ⟨⟨p,endAt p xs.length 8,closePtr ptr closing,0⟩,.start s⟩
 
-inductive Pending (ptr : σ → W) (closing : Option σ) (pool : Region) (result : Option Summary) :
+inductive Pending (ptr : σ → W) (closing : Option σ) (pool : Region) (edges : List (σ × σ))
+    (result : Option Summary) :
     Walker × Status → Prop
-  | done {x} (eq : result = some x.tally) : Pending ptr closing pool result (x,.done)
-  | invalid {x} (eq : result = none) : Pending ptr closing pool result (x,.invalid)
-  | ask {x a b dst}
+  | done {x} (eq : result = some x.tally) : Pending ptr closing pool edges result (x,.done)
+  | invalid {x} (eq : result = none) : Pending ptr closing pool edges result (x,.invalid)
+  | ask {x a b dst} (edge : (a,b) ∈ edges)
       (src : ∃ T, pool = wordAt (x.cur.head-8) (ptr a) ⋆ T)
       (target : x.cur.probe = ptr b)
       (neighbor : x.Neighbor dst pool)
-      (more : Pending ptr closing pool result (x.step (answer s closing (a,b)) dst)) :
-      Pending ptr closing pool result (x,.ask)
+      (more : Pending ptr closing pool edges result (x.step (answer s closing (a,b)) dst)) :
+      Pending ptr closing pool edges result (x,.ask)
 
 variable {s} {ptr : σ → W} {closing : Option σ} {pool : Region} {x : Walker}
 
@@ -104,9 +105,10 @@ theorem suffix_mem {a : σ} {xs : List σ} {p : W}
 theorem plan (s : Snapshot σ L) (xs : List σ) (small : xs.length < 2 ^ 60)
     (close : ∀ a ∈ closing, ptr a ≠ 0) (tail : x.cur.tail = closePtr ptr closing)
     (stop : x.cur.stop = endAt x.cur.head xs.length 8)
-    (mem : ∃ T, pool = wordsAt x.cur.head (xs.map ptr) ⋆ T) (reply : Answer) :
+    (mem : ∃ T, pool = wordsAt x.cur.head (xs.map ptr) ⋆ T) (reply : Answer)
+    {edges : List (σ × σ)} (covered : pairs closing xs ⊆ edges) :
     ∃ dst, x.Neighbor dst pool ∧
-    Pending s ptr closing pool (if reply.present && reply.admitted then
+    Pending s ptr closing pool edges (if reply.present && reply.admitted then
       evaluate s closing (x.tally.add reply.edge) (pairs closing xs) else none) (x.step reply dst) := by
   induction xs generalizing x reply with
   | nil =>
@@ -125,7 +127,7 @@ theorem plan (s : Snapshot σ L) (xs : List σ) (small : xs.length < 2 ^ 60)
         (pair : pairs closing (a::xs) = (a,b) :: pairs closing xs)
         (ask : (x.merge reply).next word = ((x.merge reply).advance (ptr b),.ask))
         (neighbor : x.Neighbor word pool) : ∃ dst, x.Neighbor dst pool ∧
-          Pending s ptr closing pool (if reply.present && reply.admitted then
+          Pending s ptr closing pool edges (if reply.present && reply.admitted then
             evaluate s closing (x.tally.add reply.edge) (pairs closing (a::xs)) else none) (x.step reply dst) := by
       refine ⟨word,neighbor,?_⟩
       rw [Walker.step]
@@ -134,9 +136,11 @@ theorem plan (s : Snapshot σ L) (xs : List σ) (small : xs.length < 2 ^ 60)
         have readable : ∃ T, pool = wordAt (y.cur.head-8) (ptr a) ⋆ T := by
           simp only [y,Walker.advance,Walker.merge,BitVec.add_sub_cancel]
           exact src
-        obtain ⟨next,h,plan⟩ := ih (x := y) (by simp at small;omega) tail stop rest (answer s closing (a,b))
+        rw [pair] at covered
+        obtain ⟨next,h,plan⟩ := ih (x := y) (by simp at small;omega) tail stop rest
+          (answer s closing (a,b)) (fun e he => covered (List.mem_cons_of_mem _ he))
         rw [ask,pair,evaluate]
-        exact .ask readable rfl h plan
+        exact .ask (covered List.mem_cons_self) readable rfl h plan
       exact .invalid rfl
     cases xs with
     | nil =>

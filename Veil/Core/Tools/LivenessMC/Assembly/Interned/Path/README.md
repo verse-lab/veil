@@ -113,7 +113,10 @@ starting at its public entry. The wrapper reserves 64 bytes on the stack,
 including space for the nested calls. Direct report calls reserve 32 bytes.
 The `Rows` and `Edges` contracts require an executable handler at the
 external caller's return address. Each request supplies memory containing
-the actual source or endpoint pointers. The caller chooses two predicates
+the actual source or endpoint pointers. Each requested pair belongs to
+the stem or loop being validated, including the closing edge of the loop.
+The model only has to decode pointers in these paths.
+The caller chooses two predicates
 over the caller and its private memory, `outer` for the wrapper and
 `direct` for subsequent report calls. Reserve a reusable row buffer in
 `outer`. The current row is part of this buffer when the model replies.

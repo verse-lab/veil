@@ -179,7 +179,7 @@ def Answered (phase : W) (x : Walker) (src dst : σ) (s : MachineState) :=
 The source and target addresses survive both kinds of return. -/
 def Edges :=
   ∀ {s x a phase} (src dst : σ), (phase = 1 ∨ phase = 2) →
-    Exited outer direct r p ⟨phase,phase,x⟩ a s →
+    (src,dst) ∈ r.edges phase → Exited outer direct r p ⟨phase,phase,x⟩ a s →
     Cell (p+104) x.cur.head s.data.dmem →
     Cell (x.cur.head-8) (r.ptr src) s.data.dmem →
     Cell (p+128) (r.ptr dst) s.data.dmem →
@@ -210,11 +210,11 @@ omit [Hashable σ] in
 theorem edge_handler (embed : Embedded code.toExecutable image)
     (edges : Edges outer direct image r p) :
     Driver.Handler r p (Allowed outer direct) image := by
-  intro ext t ra u x a phase src dst which ok ret head left right
+  intro ext t ra u x a phase src dst which edge ok ret head left right
   refine eventually_trans _ _ _ _ (exit_report embed ok ret) ?_
   rintro z ⟨done,mem⟩
   rw [←mem] at head left right
-  refine eventually_weaken _ _ _ _ ?_ (edges src dst which done head left right)
+  refine eventually_weaken _ _ _ _ ?_ (edges src dst which edge done head left right)
   rintro y ⟨pc,extra,link,valid,call⟩
   exact ⟨pc,extra,link,.inr valid,call⟩
 

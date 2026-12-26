@@ -44,7 +44,7 @@ inductive Execution (verdict : Bool) : Region → MachineData → Int64 → Mach
       (same : x.code = if verdict then 4 else 0)
       (ret : Returned j p x a ext t ra u) : Execution verdict ext t ra u
   | ask {t ra u x a ext phase} (src dst : σ)
-      (which : phase = 1 ∨ phase = 2)
+      (which : phase = 1 ∨ phase = 2) (edge : (src,dst) ∈ j.edges phase)
       (source : ∃ T, j.walkAt phase = wordAt (x.cur.head-8) (j.ptr src) ⋆ T)
       (target : x.cur.probe = j.ptr dst)
       (ret : Returned j p ⟨phase,phase,x⟩ a ext t ra u)
@@ -74,11 +74,11 @@ theorem execute (valid : j.Valid) {phase : W} {x : Walker} {a : Answer} {ext : R
     have run := (linked_report_invoke j valid step p ext ra).2
     rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl] at run
     exact Execution.chain (run t call) (fun _ ret => .done same ret)
-  | ask step which source target _ ih =>
+  | ask step which edge source target _ ih =>
     have run := (linked_report_invoke j valid step p ext ra).2
     rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl] at run
     exact Execution.chain (run t call)
-      (fun _ ret => .ask _ _ which source target ret (fun _ _ _ reply => ih reply))
+      (fun _ ret => .ask _ _ which edge source target ret (fun _ _ _ reply => ih reply))
 
 end Driver
 

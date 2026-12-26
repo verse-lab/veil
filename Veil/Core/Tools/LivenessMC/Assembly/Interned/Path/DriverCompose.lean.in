@@ -32,10 +32,11 @@ def Reentry (phase : W) (x : Walker) (src dst : σ) (u : MachineState) :=
 
 /-- A handler must run at the actual return PC of the report function,
 write the requested labels and reenter with the same ranges and cursor.
-The cursor's previous source slot and saved target are both readable. -/
+The request is an actual edge of the current path. The cursor's previous
+source slot and saved target are both readable. -/
 def Handler (image : Executable) : Prop :=
   ∀ {ext t ra u x a phase} (src dst : σ), (phase = 1 ∨ phase = 2) →
-    admit ext t ra → Returned j p ⟨phase,phase,x⟩ a ext t ra u →
+    (src,dst) ∈ j.edges phase → admit ext t ra → Returned j p ⟨phase,phase,x⟩ a ext t ra u →
     Cell (p+104) x.cur.head u.data.dmem →
     Cell (x.cur.head-8) (j.ptr src) u.data.dmem →
     Cell (p+128) (j.ptr dst) u.data.dmem →
@@ -72,9 +73,9 @@ theorem Execution.compose {verdict : Bool} {ext t ra u} {image : Executable}
     refine eventually_trans _ _ _ _ (embedded post _ (.step _ post one (fun z hz => .done z hz))) ?_
     exact fun z hz => ih z hz caller
   | done same ret => exact .done _ ⟨_,_,_,_,_,caller,ret,same⟩
-  | ask src dst which source target ret _ ih =>
+  | ask src dst which edge source target ret _ ih =>
     obtain ⟨slot,sourceCell,dstCell⟩ := read ret source target
-    refine eventually_trans _ _ _ _ (handler src dst which caller ret slot sourceCell dstCell) ?_
+    refine eventually_trans _ _ _ _ (handler src dst which edge caller ret slot sourceCell dstCell) ?_
     rintro z ⟨hz,ext',ra',ok,call⟩
     rw [hz]; exact ih ext' z.data ra' call ok
 
