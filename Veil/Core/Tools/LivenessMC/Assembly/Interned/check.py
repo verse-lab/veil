@@ -176,6 +176,7 @@ def combined(arch, root, paths):
         ("Boundary", "Begin", "BoundaryBegin"), ("Flush", "Finish", "Finish"), ("Boundary", "Packed", "BoundaryPacked"),
         ("Loop", "Again", "PassAgain"),
         ("Loop", "Fresh", "PassFresh"),
+        ("Loop", "Begin", "PassBegin"),
     ]:
         src = out / f"{module}.lean"
         source = HERE / folder / arch / f"{name}.lean.in"
@@ -194,6 +195,7 @@ import BoundaryParent
 import BoundaryBegin
 import PassAgain
 import PassFresh
+import PassBegin
 
 open Lean GenericLasso.Interned.{arch} in
 run_meta do
@@ -203,7 +205,7 @@ run_meta do
       ``linked_discard, ``linked_finish, ``linked_skip, ``linked_seen, ``linked_child,
       ``linked_materialize, ``linked_expand_child, ``linked_packed_finish,
       ``linked_begin, ``linked_parent, ``linked_again, ``linked_up,
-      ``linked_request, ``linked_receive] do
+      ``linked_request, ``linked_receive, ``linked_roots_next] do
     let used ← collectAxioms decl
     unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
       throwError "Unexpected axioms in {{decl}}: {{used}}"
@@ -253,7 +255,8 @@ def main():
                      "Boundary/Cut", "Boundary/Witness", "Boundary/Stem", "Boundary/RootList", "Boundary/ParentMemory",
                      "Loop/PassTrace", "Loop/PassHistory", "Loop/PassBuffer", "Loop/PassInvariant",
                      "Loop/PassArena", "Loop/PassControl", "Loop/PassEdgeMemory",
-                     "Loop/PassLease", "Loop/PassChild", "Loop/PassDelivery", "Loop/PassAppend"):
+                     "Loop/PassLease", "Loop/PassChild", "Loop/PassDelivery", "Loop/PassAppend",
+                     "Loop/PassRoots"):
             # A common module shadowing an imported library can create a cycle
             # during .olean loading, before Lean has a chance to diagnose it.
             for path in shared.split(os.pathsep):
