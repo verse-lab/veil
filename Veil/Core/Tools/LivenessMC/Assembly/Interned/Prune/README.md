@@ -21,6 +21,9 @@ It also verifies the branches on the returned status. [Caller.lean.in](Caller.le
 splits the controller’s 64 bytes of stack between its own saves and
 the nested DFS call. The [x86-64](X64/Shell.lean.in) and [ARM64](Arm64/Shell.lean.in)
 proofs check the prologue, phase dispatch, and epilogue at the linked addresses.
+[Launch.lean.in](Launch.lean.in) proves that a fresh call initializes the queue
+tail, an expansion reply delivers the filtered row, and both reach the linked
+DFS entry. The nested return restores the controller before status dispatch.
 The remaining
 controller paths and their composition still need a behavioral proof
 against `pruneLoopM`.
