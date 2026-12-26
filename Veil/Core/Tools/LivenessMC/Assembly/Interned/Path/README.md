@@ -30,6 +30,8 @@ outside the proof. [Path.h](Path.h) defines the call arguments.
 | Traverse both paths and their exact on-demand edge requests | [linked_validationWalk](Report.lean.in) |
 | Check the final property mask and fairness options | [linked_accept](Accept.lean.in) |
 | Relate the assembled verdict to Lean’s report builder | [build_iff](WitnessVerdict.lean) |
+| Execute the complete report driver between edge requests | [linked_report_invoke](DriverInvoke.lean.in) |
+| Relate the final return code and exact witness to Lean | [linked_buildResult](DriverComplete.lean.in) |
 
 The BFS queue stores one vertex pointer and one parent pointer per slot.
 The domain stamp and visit stamp are separate. A probe runs before expansion
@@ -41,6 +43,14 @@ and its selected option marks. Validation uses the original successor
 function for the stem and loop. For every loop edge, it also checks that
 the reporting candidate admits the edge. A rejected witness triggers the
 fallback in Lean's `checkSplit`.
+
+[Driver.txt](Driver.txt) runs validation as one assembly entry point.
+Initialize `Report.phase` and `Report.round` to zero and call `lasso_report`.
+On `STEM_EDGE` supply ambient membership for the edge from `cursor.head[-1]`
+to `cursor.target`. On `LOOP_EDGE` also supply restricted membership and
+the three edge masks. The same call then resumes the walker. `ACCEPTED`
+and `REJECTED` are terminal. The linked report proof starts from vectors
+containing the stem and the exact cycle described by `stitchCycleAt`.
 
 The linked search and stitch theorems describe executions that request
 replies through the ABI. They quantify over all replies meeting the stated
