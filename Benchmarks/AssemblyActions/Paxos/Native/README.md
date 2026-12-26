@@ -53,6 +53,19 @@ message for each promise and vote label. [ExpandTest.c](ExpandTest.c) compares t
 executable against an independent implementation of the original ballot
 condition for 8,192 randomized expansion requests.
 
+## Snapshot construction and TypeOK
+
+The same driver links and verifies `paxos_maps` in the `X64State` and
+`Arm64State` directories. [MapsLink.lean.in](MapsLink.lean.in) proves that a
+zero-tag operation initializes the three maps of the exact initial state.
+For every typed change, the binary constructs the three maps of the
+corresponding successor from the unchanged parent. The returned word is
+one exactly when the output satisfies the model's `TypeOK` invariant.
+[MapsModel.lean](MapsModel.lean) proves that every row emitted by
+`paxos_expand` is typed and that the initial message list is empty.
+[MapsTest.c](MapsTest.c) exercises 3,901 cases including empty inputs
+and a deliberately invalid ballot map.
+
 ## Individual assembly routines
 
 | Function | Inputs | Result |
@@ -73,8 +86,8 @@ choices of value, quorum and selected acceptor set. [PaxosRows.lean](PaxosRows.l
 describes the encoding of input arrays and decoding of successors. These
 operations are represented by Lean functions in the proof. The C tests invoke
 the individual functions directly. This benchmark does not yet link their
-calls into a native state-space search, implement initialization or evaluate
-the two Paxos invariants in assembly.
+calls into a native state-space search. Message insertion and evaluation of
+`Consistency` are separate from the map update.
 
 A message or successor row occupies five 64-bit words giving its tag, ballot,
 acceptor key, prior ballot and optional value key. Tags 1, 2, 3 and 4 stand for

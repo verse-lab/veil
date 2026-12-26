@@ -1,0 +1,132 @@
+module
+
+public import MapsCases
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.MapsRun
+open GenericLace.Native Maps MapsImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {s : MachineData} {b : Cursor} {m : Mem 64} {t : MachineState}
+
+theorem validate (x : Slot) (small : fits x) (h : Ready s b m @pc:maps_check@ x t) :
+    Run t (Ready s { b with ok := check x b.ok } m @pc:maps_store@ x) := by
+  rcases t with ⟨a,pc⟩
+  rcases h with ⟨⟨here,hm,fr,hp,hn,ht,hd,ok⟩,key,high,prior,value⟩
+  dsimp only at here hm high prior
+  subst pc m
+  unfold Run
+  sym only => kstep @{2|3}@; tactic =>
+  rename_i cmp@{ _|}@
+  have lt : @{cmp.msb|(cmp != 0)}@ = true ↔ x.maximum < x.prior := by
+    simp (config := {zetaDelta := true}) [high,prior]
+    exact @{compareWords|shiftedCompare}@ _ _ small.1 small.2
+  simp only [lt, check]
+  split
+  · sym only => kstep 1; tactic =>
+    exact .done _ ⟨⟨rfl,rfl,fr,hp,hn,ht,hd,rfl⟩,key,high,prior,value⟩
+  · sym only => kstep 1; tactic =>
+    exact .done _ ⟨⟨rfl,rfl,fr,hp,hn,ht,hd,ok⟩,key,high,prior,value⟩
+
+theorem store (x : Slot) (n : Nat) (count : b.count = n+1)
+    (can : WritableSlot b.dst x m) (h : Ready s b m @pc:maps_store@ x t) :
+    Run t (At s ⟨b.src+32,b.ptr,b.dst+32,n,b.ok⟩ (putSlot b.dst x m) @pc:maps_loop@) := by
+  rcases t with ⟨a,pc⟩
+  rcases h with ⟨⟨here,hm,fr,hp,hn,ht,hd,ok⟩,key,high,prior,value⟩
+  dsimp only at here hm hp hn hd key high prior value
+  subst pc m
+  obtain ⟨_,⟨_,w0⟩,⟨_,w1⟩,⟨_,w2⟩,⟨_,w3⟩⟩ := can
+  unfold Run
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hd]; exact w0
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hd,key]; exact w1
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hd,key,high]; exact w2
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hd,key,high,prior]; exact w3
+  case h_len => exact Int.toBytes_length _ _
+  kstep 4
+  tactic =>
+  refine .done _ ⟨rfl,?_,fr,?_,?_,ht,?_,ok⟩
+  all_goals simp (config := {zetaDelta := true}) [putSlot,write,hd,hp,key,high,prior,value@{, BitVec.add_comm|}@]
+  rw [hn,count]
+  exact PaxosNative.pred _
+
+abbrev Finish (s : MachineData) (m : Mem 64) (ans : W) (u : MachineState) :=
+  u.pc = code.toExecutable.addrOf @pc:maps_done@ ∧ u.data.dmem = m ∧
+  GenericLace.Native.@ISA@.frame s u.data ∧ u.data.regs.@R8@.toBitVec = ans
+
+theorem run {ptr p dst : W} {op : Row} {xs : List Slot} {out : Mem 64} {ok : W}
+    (short : xs.length < 2 ^ 64) (steps : Steps ptr op p dst xs m out)
+    (h : At s ⟨p,ptr,dst,xs.length,ok⟩ m @pc:maps_loop@ t) :
+    Run t (Finish s out (verdict (xs.map (applyRow op)) ok)) := by
+  induction steps generalizing t ok with
+  | done =>
+    rcases t with ⟨a,pc⟩
+    rcases h with ⟨here,hm,fr,_,hn,_,_,hof⟩
+    dsimp only [List.length_nil] at here hn
+    subst pc
+    unfold Run
+    sym only => kstep @{2|1}@; tactic =>
+    rename_i c@{ _|}@
+    simp only [show (c == @{BitVec.zero 64|0}@) = true by
+      simp (config := {zetaDelta := true}) [hn@{, BitVec.zero|}@], ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,hm,fr,hof⟩
+  | @step p dst xs m out x slot row small can tail ih =>
+    refine eventually_trans _ _ _ _ (compute x op slot row (length_ne xs.length short) h) ?_
+    intro u hu
+    refine eventually_trans _ _ _ _ (validate _ small hu) ?_
+    intro v hv
+    refine eventually_trans _ _ _ _ (store _ xs.length rfl can hv) ?_
+    intro z hz
+    exact ih (by simp at short; omega) hz
+
+theorem linked_maps (p ptr dst : W) (op : Row) (xs spare : List Slot)
+    (hb : op.bal.toNat < 2 ^ 63) (bound : ∀ s ∈ xs, fits s)
+    (len : spare.length = xs.length) (short : xs.length < 2 ^ 64)
+    (R : Mem 64 → Prop) (ra : Int64) :
+    let ys := xs.map (applyRow op)
+    GenericLace.Native.@ISA@.encoding code = some bytes ∧
+    CallSpec code "paxos_maps" ra
+      (fun a => @ABI@.Call 0 (region p ptr dst op xs spare ⋆ R) ra a ∧
+        ArgU64 a p ∧ a.regs.@R1@.toBitVec = .ofNat 64 xs.length ∧
+        a.regs.@R2@.toBitVec = ptr ∧ a.regs.@R3@.toBitVec = dst)
+      (fun a u => @ABI@.Ret 0 (region p ptr dst op xs ys ⋆ R) ra a u ∧ RetU64 u (verdict ys 1))
+      (by decide) := by
+  refine ⟨encoded, ?_⟩
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro a ⟨⟨-, hcall, hmem⟩, hp, hn, ht, hd⟩
+  simp only [Owned.zero, emp_sep] at hmem
+  @{rw [sep_comm_l] at hmem|}@
+  obtain ⟨out, trace, post⟩ := steps hb bound len hmem
+  have fr : GenericLace.Native.@ISA@.frame a a := by simp [GenericLace.Native.@ISA@.frame, SavedRegs]
+  sym only => kstep 1; tactic =>
+  refine eventually_trans _ _ _ _ (run (s := a) (ok := 1) short trace ⟨rfl,rfl,fr,hp,hn,ht,hd,rfl⟩) ?_
+  rintro ⟨u,pc⟩ ⟨hpc, hm, ⟨hsp, hdir, hregs⟩, value⟩
+  dsimp only at hpc hm hsp hdir value
+  subst pc out
+  @{rw [sep_comm_l, ← hsp] at post|}@
+  sym only => kstep @{1|2}@; tactic =>
+  refine .done _ ⟨?_, ⟨?_, @{hdir.trans hcall, |}@hregs, ?_⟩, ?_⟩
+  · @{rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]|simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, hdir, hcall]
+    exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])}@
+  · @{simp (config := {zetaDelta := true}) [hsp]|exact congrArg UInt64.toBitVec hsp}@
+  · simp only [Owned.zero, emp_sep@{, ← hsp|}@]
+    exact @{Owned.intro post (Int.toBytes_length _ _)|post}@
+  · simpa (config := {zetaDelta := true}) [RetU64] using value
+
+end PaxosNative.@ISA@.MapsRun
