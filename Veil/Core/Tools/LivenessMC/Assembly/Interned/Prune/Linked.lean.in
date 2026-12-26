@@ -5,6 +5,7 @@ public import Drain
 public import PruneProof
 public import PruneKeep
 public import PruneRestart
+public import Order
 import all Lasso.InternNat.Check
 import all Kraken.Separation
 import Lean
@@ -110,7 +111,7 @@ theorem linked_empty (q : W) (n : Nat) (m : μ) (R : Mem 64 → Prop) (ra : Int6
 
 open Lean in
 run_meta do
-  for decl in [``Prune.pruneLoopM_total, ``Prune.checks_total, ``Restriction.linked_restart,
+  for decl in [``Capture.rootOrder, ``Prune.pruneLoopM_total, ``Prune.checks_total, ``Restriction.linked_restart,
       ``Restriction.linked_filter, ``linked_offer, ``linked_next, ``linked_empty] do
     let used ← collectAxioms decl
     unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do

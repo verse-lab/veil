@@ -101,7 +101,7 @@ def main():
     for module in ("Scan/Scan", "Scan/ScanFrame", "Select/Select", "Close", "Pass",
                    "Stack/Stack", "Scan/Region", "Flush/Flush", "Flush/Restore", "Scan/Retained"):
         library.compile_module(HERE.parent / f"{module}.lean", root, common, quiet=True)
-    for name in ("Options", "Queue", "Schedule", "Drain", "Keep", "KeepMemory", "PruneStart"):
+    for name in ("Options", "Queue", "Schedule", "Drain", "Keep", "KeepMemory", "PruneStart", "Order"):
         library.compile_module(HERE / f"{name}.lean", root, common)
     expected = subprocess.check_output(["lean", "--run", HERE / "Recheck.lean", str(args.trials)],
         env={**os.environ, "LEAN_PATH": common}, text=True).splitlines()
