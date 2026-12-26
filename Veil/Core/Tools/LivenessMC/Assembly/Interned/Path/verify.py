@@ -59,9 +59,10 @@ def handoff(arch):
 
 def render_handoff(arch, out, body):
     """Instantiate the wrapper proof against the full image and label addresses."""
-    text = (HERE / "BuilderHandoff.lean.in").read_text()
-    text = re.sub(r"@\{(.*?)\|(.*?)\}@", lambda m: m[1] if arch == "X64" else m[2], text)
-    (out / "PathBuilderHandoff.lean").write_text(dfs.render(arch, text, body.splitlines()))
+    for stem in ("Handoff", "ABI"):
+        text = (HERE / f"Builder{stem}.lean.in").read_text()
+        text = re.sub(r"@\{(.*?)\|(.*?)\}@", lambda m: m[1] if arch == "X64" else m[2], text, flags=re.S)
+        (out / f"PathBuilder{stem}.lean").write_text(dfs.render(arch, text, body.splitlines()))
 
 
 def program(arch):

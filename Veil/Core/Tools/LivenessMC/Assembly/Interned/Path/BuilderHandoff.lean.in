@@ -41,6 +41,26 @@ def Validating (loop : List σ) (z : MachineState) :=
 
 namespace Handoff
 
+/-- The outer caller can track its saved registers, stack pointer and
+any reserved memory across the builder's return and the report call. -/
+abbrev Keep := Region → W → MachineData → Prop
+
+structure Stable (keep : Keep) : Prop where
+  regs : ∀ {R sp t u}, keep R sp t → SavedRegs t u → keep R sp u
+  more : ∀ {R sp t} (S : Region), keep R sp t → keep (S ⋆ R) sp t
+
+variable (keep : Keep)
+
+def Protected (a : Activation) :=
+  Routed d j a ∧ ∃ phase mode base top x ans ext,
+    a.extra = j.reserved d phase mode base top x ans ⋆ ext ∧
+    keep ext a.orig.regs.@{rsp|SP}@.toBitVec a.orig
+
+def Invoked (loop : List σ) (z : MachineState) :=
+  z = Driver.entry z.data ∧ ∃ x ans R,
+    keep R z.data.regs.@{rsp|SP}@.toBitVec z.data ∧
+    Driver.Called (j.job d loop) j.addr 0 x ans R z.data reportPC
+
 def space (sp : W) : Region := @{Owned 8 sp ⋆ |}@Reserve 32 sp
 
 structure Ready (loop : List σ) (t : MachineData) (sp : W) : Prop where
@@ -52,43 +72,42 @@ structure Ready (loop : List σ) (t : MachineData) (sp : W) : Prop where
   done : RetU64 t 4
   base : Cell (d.p+136) d.base t.dmem
   top : Cell (d.p+112) (endAt d.base loop.length 8) t.dmem
-  reserved : ∃ phase mode low high x ans R,
+  reserved : ∃ phase mode low high x ans R, keep R sp t ∧
     (j.reserved d phase mode low high x ans ⋆
       (wordsAt d.base (loop.map d.ptr) ⋆ (R ⋆ space sp))) t.dmem
 
-theorem ready {admit : Activation → Prop} {s : MachineState} {loop : List σ}
-    (route : ∀ a, admit a → Routed d j a) (delivered : Delivered d loop admit s) :
-    s.pc = code.toExecutable.addrOf @pc:handoff_after_reconstruct@ ∧ ∃ sp, Ready d j loop s.data sp := by
+theorem ready (stable : Stable keep) {admit : Activation → Prop} {s : MachineState} {loop : List σ}
+    (route : ∀ a, admit a → Protected d j keep a) (delivered : Delivered d loop admit s) :
+    s.pc = code.toExecutable.addrOf @pc:handoff_after_reconstruct@ ∧ ∃ sp, Ready d j keep loop s.data sp := by
   obtain ⟨_,_,_,_,_,_,base,top,_⟩ := readback d delivered
   obtain ⟨a,ok,mode,x,w,extra,pos,pc,⟨stack,@DF@ saved,mem⟩,done⟩ := delivered
-  have info := route a ok
+  obtain ⟨info,phase,tag,l,h,y,ans,T,eq,protect⟩ := route a ok
   have builder : s.data.regs.@CTX@.toBitVec = d.p := by rw [saved.1];exact info.builder
   have report : s.data.regs.@{r12|X20}@.toBitVec = j.addr := by rw [saved.@{2.2.1|2.1}@];exact info.report
   refine ⟨pc.trans info.pc,_,builder,report,stack,info.aligned,@{df,|}@ done,base,top,?_⟩
-  obtain ⟨phase,tag,l,h,y,ans,T,eq⟩ := info.reserve
   let R := header d.p 4 mode ⋆ (layoutAt d x w (wordsAt (endAt d.base loop.length 8) extra) ⋆
-    input (a.caller d.p) a.addr a.len T)
-  refine ⟨phase,tag,l,h,y,ans,R,?_⟩
+    (wordAt ((a.caller d.p).base+8) a.addr ⋆ wordAt ((a.caller d.p).base+16) (.ofNat 64 a.len)))
+  refine ⟨phase,tag,l,h,y,ans,R ⋆ T,stable.more R (stable.regs protect saved),?_⟩
   refine Eq.mp ?_ mem
   apply congrArg (fun r : Region => r s.data.dmem)
   unfold R layoutAt fields Bfs.storage Activation.dataAt input space
   rw [eq,words_append,List.length_map]
   ac_rfl
 
-theorem memory {loop : List σ} {t : MachineData} {sp : W} (ready : Ready d j loop t sp) :
+theorem memory {loop : List σ} {t : MachineData} {sp : W} (ready : Ready d j keep loop t sp) :
     let r := j.job d loop
     let m := t.dmem
     let m₁ := write m (j.addr+32) 0
     let m₂ := write m₁ j.addr 0
     let m₃ := write m₂ (j.addr+48) d.base
-    ∃ phase mode low high x ans R,
+    ∃ phase mode low high x ans R, keep R sp t ∧
       Cell (j.addr+32) mode m ∧ Cell j.addr phase m₁ ∧
       Cell (j.addr+48) low m₂ ∧ Cell (j.addr+56) high m₃ ∧
       (space sp ⋆ (header j.addr 0 0 ⋆ r.body j.addr x ans R))
         (write m₃ (j.addr+56) r.loopEnd) := by
-  obtain ⟨phase,mode,low,high,x,ans,R,mem⟩ := ready.reserved
+  obtain ⟨phase,mode,low,high,x,ans,R,protect,mem⟩ := ready.reserved
   have post := j.transfer d mem
-  refine ⟨phase,mode,low,high,x,ans,R,?_⟩
+  refine ⟨phase,mode,low,high,x,ans,R,protect,?_⟩
   rw [Descriptor.reserved,sep_assoc] at mem
   obtain ⟨first,second,h⟩ := Boundary.write_header 0 0 mem
   rw [sep_assoc,sep_comm_l] at h
@@ -111,14 +130,14 @@ structure Prepared (loop : List σ) (sp : W) (s : MachineState) : Prop where
   stack : s.data.regs.@{rsp|SP}@.toBitVec = @{sp + 8|sp}@
   align : sp.toNat % 16 = @{8|0}@
   @{df : s.data.df = false|}@
-  mem : ∃ x ans R, (space sp ⋆ (header j.addr 0 0 ⋆
+  mem : ∃ x ans R, keep R sp s.data ∧ (space sp ⋆ (header j.addr 0 0 ⋆
     (j.job d loop).body j.addr x ans R)) s.data.dmem
 
-theorem prepare {loop : List σ} {t : MachineData} {sp : W} (h : Ready d j loop t sp) :
-    Eventually (step1 code.toExecutable) (Prepared d j loop sp)
+theorem prepare (stable : Stable keep) {loop : List σ} {t : MachineData} {sp : W} (h : Ready d j keep loop t sp) :
+    Eventually (step1 code.toExecutable) (Prepared d j keep loop sp)
       ⟨t,code.toExecutable.addrOf @pc:handoff_after_reconstruct@⟩ := by
-  obtain ⟨phase,mode,low,high,x,ans,R,⟨_,one⟩,⟨_,two⟩,⟨_,three⟩,⟨_,four⟩,post⟩ :=
-    memory d j h
+  obtain ⟨phase,mode,low,high,x,ans,R,protect,⟨_,one⟩,⟨_,two⟩,⟨_,three⟩,⟨_,four⟩,post⟩ :=
+    memory d j keep h
   obtain ⟨_,base⟩ := h.base
   obtain ⟨_,top⟩ := h.top
   have hp := h.builder
@@ -154,14 +173,15 @@ theorem prepare {loop : List σ} {t : MachineData} {sp : W} (h : Ready d j loop 
   case h_len => exact Int.toBytes_length _ _
   kstep 0
   tactic =>
-  refine .done _ ⟨rfl,h.report,h.stack,h.align,@{h.df,|}@x,ans,R,?_⟩
+  refine .done _ ⟨rfl,h.report,h.stack,h.align,@{h.df,|}@x,ans,R,stable.regs protect ?_,?_⟩
+  · simp (config := {zetaDelta := true}) [SavedRegs]
   simp (config := {zetaDelta := true}) [hf,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
   exact post
 
 -- Summing the widths of a concrete ELF prefix by repeated list indexing
 -- makes conversion of the two entry PCs quadratic in the image size.
 open GenericLasso.Interned.LinkedSize Kraken in
-private theorem prefixPC {Instr Const : Type} (p : Program Instr Const) [l : Layout p] (n : Nat) :
+theorem prefixPC {Instr Const : Type} (p : Program Instr Const) [l : Layout p] (n : Nat) :
     p.toExecutable.addrOf n = l.start + .ofNat (span l.instrSize (p.take n) 0) := by
   rw [← prefix_span _ _ (List.take_prefix n p)]
   unfold Executable.addrOf Executable.sizeBefore
@@ -179,10 +199,10 @@ private theorem enters (t : MachineData) :
   rw [prefixPC, prefixPC]
   decide +kernel
 
-theorem invoke {loop : List σ} {sp : W} :
-    ∀ s, Prepared d j loop sp s →
-      Eventually (step1 code.toExecutable) (Validating d j loop) s := by
-  rintro ⟨t,pc⟩ ⟨hpc,hf,stack,align,@DF@ x,ans,R,mem⟩
+theorem invoke (stable : Stable keep) {loop : List σ} {sp : W} :
+    ∀ s, Prepared d j keep loop sp s →
+      Eventually (step1 code.toExecutable) (Invoked d j keep loop) s := by
+  rintro ⟨t,pc⟩ ⟨hpc,hf,stack,align,@DF@ x,ans,R,protect,mem⟩
   dsimp only at hpc hf stack @{df|}@ mem
   subst pc
   @{rw [space,sep_assoc] at mem|}@
@@ -193,12 +213,22 @@ theorem invoke {loop : List σ} {sp : W} :
   @{case h_len => exact len|}@
   kstep 0
   tactic =>
-  refine .done _ ⟨enters _,x,ans,R,⟨?_,@{df|?_}@,?_⟩,?_⟩
+  refine .done _ ⟨enters _,x,ans,R,?_,⟨?_,@{df|?_}@,?_⟩,?_⟩
+  · simp (config := {zetaDelta := true}) [stack@{, BitVec.add_sub_cancel|}@]
+    exact stable.regs protect (by simp (config := {zetaDelta := true}) [SavedRegs])
   · simp (config := {zetaDelta := true}) [EntryAligned,stack,align@{,BitVec.add_sub_cancel|}@]
   @{|· simp (config := {zetaDelta := true}) [reportPC]}@
   · simp (config := {zetaDelta := true}) [stack@{,BitVec.add_sub_cancel,-BitVec.toNat_add|}@]
     @{exact Mem.storeInt_sep _ 8 _ _ _ ⟨slot,len⟩ _|exact mem}@
   · simp (config := {zetaDelta := true}) [ArgU64,hf]
+
+theorem transfer (stable : Stable keep)
+    {admit : Activation → Prop} {s : MachineState} {loop : List σ}
+    (route : ∀ a, admit a → Protected d j keep a) (delivered : Delivered d loop admit s) :
+    Eventually (step1 code.toExecutable) (Invoked d j keep loop) s := by
+  obtain ⟨pc,sp,initial⟩ := ready d j keep stable route delivered
+  rw [show s = ⟨s.data,code.toExecutable.addrOf @pc:handoff_after_reconstruct@⟩ by rw [←pc]]
+  exact eventually_trans _ _ _ _ (prepare d j keep stable initial) (invoke d j keep stable)
 
 end Handoff
 
@@ -209,9 +239,13 @@ theorem linked_handoff {admit : Activation → Prop} {s : MachineState} {loop : 
     (route : ∀ a, admit a → Routed d j a) (delivered : Delivered d loop admit s) :
     encoding code = some bytes ∧
     Eventually (step1 code.toExecutable) (Validating d j loop) s := by
-  obtain ⟨pc,sp,ready⟩ := Handoff.ready d j route delivered
-  refine ⟨encoded,?_⟩
-  rw [show s = ⟨s.data,code.toExecutable.addrOf @pc:handoff_after_reconstruct@⟩ by rw [←pc]]
-  exact eventually_trans _ _ _ _ (Handoff.prepare d j ready) (Handoff.invoke d j)
+  let keep : Handoff.Keep := fun _ _ _ => True
+  have stable : Handoff.Stable keep := ⟨fun _ _ => trivial,fun _ _ => trivial⟩
+  have protect (a) (ha : admit a) : Handoff.Protected d j keep a := by
+    obtain ⟨p,m,b,t,x,ans,R,mem⟩ := (route a ha).reserve
+    exact ⟨route a ha,p,m,b,t,x,ans,R,mem,trivial⟩
+  refine ⟨encoded,eventually_weaken _ _ _ _ ?_ (Handoff.transfer d j keep stable protect delivered)⟩
+  rintro z ⟨pc,x,ans,R,_,call⟩
+  exact ⟨pc,x,ans,R,call⟩
 
 end GenericLasso.Interned.@ARCH@.Path.Build

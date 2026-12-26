@@ -1,0 +1,342 @@
+module
+
+public import PathBuilderHandoff
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path.Build.Handoff
+open GenericLace.Native HandoffImage GenericLasso.Interned.Path
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Boundary
+
+set_option maxHeartbeats 32000000
+set_option maxRecDepth 32768
+attribute [local instance] HandoffImage.layout PathImage.layout
+
+def sp (t : MachineData) := t.regs.@{rsp|SP}@.toBitVec
+
+structure Caller where
+  orig : MachineData
+  ra : Int64
+
+namespace Caller
+variable (c : Caller)
+
+def saved : Region :=
+  let p := sp c.orig
+  @{
+  wordAt (p-24) c.orig.regs.rbx.toBitVec ⋆
+    (wordAt (p-16) c.orig.regs.r12.toBitVec ⋆ (Owned 8 (p-8) ⋆ RetCell c.ra p))
+  |
+  stack p (wordAt (p-32) c.orig.regs.X19.toBitVec)
+    c.orig.regs.X20.toBitVec c.orig.regs.X30.toBitVec
+  }@
+
+/-- The wrapper saved two registers and the return address. The other
+callee-saved registers pass through both nested functions unchanged. -/
+structure Parked (base : W) (u : MachineData) : Prop where
+  stack : base = sp c.orig - 32
+  @{
+  regs : u.regs.rbp = c.orig.regs.rbp ∧ u.regs.r13 = c.orig.regs.r13 ∧
+    u.regs.r14 = c.orig.regs.r14 ∧ u.regs.r15 = c.orig.regs.r15
+  |
+  align : base.toNat % 16 = 0
+  link : c.orig.regs.X30.toBitVec = c.ra.toBitVec
+  regs : u.regs.X21 = c.orig.regs.X21 ∧ u.regs.X22 = c.orig.regs.X22 ∧
+    u.regs.X23 = c.orig.regs.X23 ∧ u.regs.X24 = c.orig.regs.X24 ∧
+    u.regs.X25 = c.orig.regs.X25 ∧ u.regs.X26 = c.orig.regs.X26 ∧
+    u.regs.X27 = c.orig.regs.X27 ∧ u.regs.X28 = c.orig.regs.X28 ∧
+    u.regs.X29 = c.orig.regs.X29
+  }@
+
+def keep : Keep := fun R p u => c.Parked p u ∧ ∃ more, R = c.saved ⋆ more
+
+theorem stable : Stable c.keep := by
+  constructor
+  · rintro R p t u ⟨park,rest⟩ regs
+    refine ⟨⟨park.stack,@{|park.align,park.link,}@?_⟩,rest⟩
+    unfold SavedRegs at regs
+    have := park.regs
+    grind
+  · rintro R p t S ⟨park,T,rfl⟩
+    exact ⟨park,S ⋆ T,sep_comm_l _ _ _⟩
+
+def Returned (out : W) (R : Region) (z : MachineState) :=
+  z.pc = c.ra ∧ @ABI@.Ret 64 R c.ra c.orig z.data ∧ RetU64 z.data out
+
+end Caller
+
+def builderPC := code.toExecutable.addrOf @pc:handoff_after_reconstruct@
+def start (t : MachineData) : MachineState := ⟨t,code.toExecutable.addrOf @pc:lasso_begin_report@⟩
+
+private theorem targetPC (t : MachineData) :
+    (⟨t,code.toExecutable.addrOf @pc:lasso_reconstruct@⟩ : MachineState) = Build.entry t := by
+  unfold Build.entry
+  apply congrArg (fun pc => (⟨t,pc⟩ : MachineState))
+  rw [prefixPC, prefixPC]
+  decide +kernel
+
+private theorem reserve (p : W) :
+    Reserve 64 p = Reserve 32 p ⋆ Reserve 32 (p-32) := by
+  rw [sep_comm]
+  change Owned (32+32) (p-64) = Owned 32 (p-32-32) ⋆ Owned 32 (p-32)
+  rw [Owned.split _ _ _ (by decide),BitVec.sub_sub,show (32 : W)+32 = 64 by rfl]
+  rw [show p-64 + BitVec.ofNat 64 32 = p-32 by
+    rw [BitVec.sub_eq_add_neg,BitVec.add_assoc,BitVec.sub_eq_add_neg];rfl]
+
+private theorem off24_8 (x : W) : x - 24#64 + 8#64 = x - 16#64 := by
+  rw [BitVec.sub_eq_add_neg, BitVec.add_assoc, BitVec.sub_eq_add_neg];rfl
+
+private theorem off32_8 (x : W) : x - 32#64 + 8#64 = x - 24#64 := by
+  rw [BitVec.sub_eq_add_neg, BitVec.add_assoc, BitVec.sub_eq_add_neg];rfl
+
+private theorem off32_16 (x : W) : x - 32#64 + 16#64 = x - 16#64 := by
+  rw [BitVec.sub_eq_add_neg, BitVec.add_assoc, BitVec.sub_eq_add_neg];rfl
+
+attribute [local simp] off24_8 off32_8 off32_16
+
+variable (c : Caller)
+
+structure Nested (p q : W) (R : Region) (s : MachineState) : Prop where
+  entry : s = Build.entry s.data
+  parked : c.Parked (sp s.data) s.data
+  builder : s.data.regs.@CTX@.toBitVec = p
+  report : s.data.regs.@{r12|X20}@.toBitVec = q
+  call : @ABI@.Call 32 (c.saved ⋆ R) builderPC s.data
+  arg : ArgU64 s.data p
+
+theorem enter {R : Region} {p q : W}
+    (call : @ABI@.Call 64 R c.ra c.orig) (hp : ArgU64 c.orig p)
+    (hq : c.orig.regs.@LEN@.toBitVec = q) :
+    Eventually (step1 code.toExecutable) (Nested c p q R) (start c.orig) := by
+  obtain ⟨align,@{df|lr}@,mem⟩ := call
+  @{rw [sep_comm_l] at mem|}@
+  rw [reserve,sep_assoc] at mem
+  @{
+  obtain ⟨⟨_,_,len0,slot0⟩,⟨_,_,len1,slot1⟩,kept⟩ :=
+    save_two c.orig.regs.rbx.toBitVec c.orig.regs.r12.toBitVec mem
+  let m := write (write c.orig.dmem (sp c.orig-24) c.orig.regs.rbx.toBitVec)
+    (sp c.orig-16) c.orig.regs.r12.toBitVec
+  have post : (Owned 8 (sp c.orig-32) ⋆
+      (Reserve 32 (sp c.orig-32) ⋆ (c.saved ⋆ R))) m := by
+    refine Eq.mp ?_ kept
+    unfold Caller.saved stack sp
+    dsimp only [m,sp]
+    apply congrArg (fun T : Region => T m)
+    ac_rfl
+  obtain ⟨bs,len,slot⟩ := Owned.elim post
+  |
+  obtain ⟨⟨_,_,len0,slot0⟩,⟨_,_,len1,slot1⟩,⟨_,_,len2,slot2⟩,kept⟩ :=
+    save_three c.orig.regs.X19.toBitVec c.orig.regs.X20.toBitVec c.orig.regs.X30.toBitVec mem
+  rw [sep_comm_l] at kept
+  }@
+  unfold start
+  sym only =>
+  kstep 2
+  @{|
+  tactic =>
+  rename_i res
+  have aligned : (BitVec.extractLsb' 0 64 res % 16#64 != 0#64) = false := by
+    have eq : BitVec.extractLsb' 0 64 res % 16#64 = 0#64 := by
+      apply BitVec.eq_of_toNat_eq
+      simp (config := {zetaDelta := true}) [BitVec.toNat_sub]
+      simp at align
+      omega
+    rw [eq];rfl
+  simp only [aligned,Bool.false_eq_true,ite_false]
+  sym only =>
+  kstep 0
+  }@
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) @{[-BitVec.toInt_sub,-BitVec.toNat_sub]|}@
+    exact slot0
+  case h_len => exact len0
+  kstep 1
+  @{|
+  tactic =>
+  simp only [aligned,Bool.false_eq_true,ite_false]
+  sym only =>
+  kstep 0
+  }@
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) @{[-BitVec.toInt_sub,-BitVec.toNat_sub]|}@
+    exact slot1
+  case h_len => exact len1
+  @{
+  kstep 3
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [BitVec.sub_sub,-BitVec.toInt_sub,-BitVec.toNat_sub]
+    exact slot
+  case h_len => exact len
+  kstep 0
+  |
+  kstep 1
+  tactic =>
+  simp only [aligned,Bool.false_eq_true,ite_false]
+  sym only =>
+  kstep 0
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true})
+    exact slot2
+  case h_len => exact len2
+  kstep 3
+  }@
+  tactic =>
+  refine .done _ ⟨targetPC _,⟨?_,@{|?_,lr,}@?_⟩,?_,?_,⟨?_,@{df|?_}@,?_⟩,hp⟩
+  · simp (config := {zetaDelta := true}) [sp@{,BitVec.sub_sub|}@]
+  @{|· simp (config := {zetaDelta := true}) [sp,BitVec.toNat_sub];simp at align;omega}@
+  · simp (config := {zetaDelta := true})
+  · simp (config := {zetaDelta := true}) [hp]
+  · simp (config := {zetaDelta := true}) [hq]
+  · simp (config := {zetaDelta := true}) [EntryAligned,BitVec.toNat_sub]
+    simp at align
+    omega
+  @{|· simp (config := {zetaDelta := true}) [builderPC]}@
+  · simp (config := {zetaDelta := true}) [@{BitVec.sub_sub,|}@-BitVec.toInt_sub,-BitVec.toNat_sub]
+    @{exact Mem.storeInt_sep _ 8 _ _ _ ⟨slot,len⟩ _|exact kept}@
+
+/-- After either nested return the saved area is still owned by the
+wrapper. A row request skips all four report stores. -/
+def Leaving (pc : Int64) (n : W) (R : Region) (z : MachineState) :=
+  z.pc = pc ∧ ∃ t, c.Parked (sp t) t ∧
+    @ABI@.Ret 32 (c.saved ⋆ R) pc t z.data ∧ RetU64 z.data n
+
+theorem skip {n : W} {R : Region} (more : n ≠ 4) :
+    ∀ z, Leaving c builderPC n R z →
+      Eventually (step1 code.toExecutable) (Leaving c reportPC n R) z := by
+  rintro ⟨s,pc⟩ ⟨hpc,t,park,ret,r⟩
+  dsimp only at hpc ret r
+  subst pc
+  unfold builderPC
+  unfold RetU64 at r
+  sym only => kstep 2; tactic =>
+  rename_i v @FLAGS@
+  have branch : @NEZERO@ = true := by
+    simp (config := {zetaDelta := true}) [r,BitVec.sub_eq_iff_eq_add@BV@]
+    exact more
+  simp only [branch,ite_true]
+  sym only => kstep 0; tactic =>
+  exact .done _ ⟨rfl,t,park,ret,r⟩
+
+theorem leave {n : W} {R : Region} :
+    ∀ z, Leaving c reportPC n R z →
+      Eventually (step1 code.toExecutable) (c.Returned n R) z := by
+  rintro ⟨s,pc⟩ ⟨hpc,t,park,⟨hs,@DF@ regs,mem⟩,hr⟩
+  dsimp only at hpc hs @{df|}@ regs mem hr
+  subst pc
+  unfold reportPC
+  have hsp := park.stack
+  unfold sp at hsp
+  rw [hsp] at hs mem
+  have saved := park.regs
+  @{
+  have hs := hs.trans (off32_8 _)
+  obtain ⟨_,bp,_,h13,h14,h15⟩ := regs
+  obtain ⟨rbp,r13,r14,r15⟩ := saved
+  have area : (stack (sp c.orig) (Owned 8 (sp c.orig-32)) c.orig.regs.rbx.toBitVec
+      c.orig.regs.r12.toBitVec ⋆
+    (RetCell c.ra (sp c.orig) ⋆ (Reserve 32 (sp c.orig-32) ⋆ R))) s.dmem := by
+    refine Eq.mp ?_ mem
+    apply congrArg (fun T : Region => T s.dmem)
+    unfold Caller.saved stack sp
+    dsimp only
+    simp only [sep_assoc]
+    repeat rw [sep_comm_l _ (Reserve 32 _)]
+  obtain ⟨⟨_,srcPass⟩,⟨_,srcTop⟩,ret⟩ := restore area (fun _ h => h)
+  rw [sep_comm_l, ←sep_assoc (Reserve 32 _), ←reserve] at ret
+  sym only =>
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hs,-BitVec.toNat_sub,-BitVec.toInt_sub]
+    exact srcPass
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hs,-BitVec.toNat_sub,-BitVec.toInt_sub]
+    exact srcTop
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hs,-BitVec.toNat_sub,-BitVec.toInt_sub,
+      BitVec.add_comm (24#64),BitVec.sub_add_cancel]
+    exact ret
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨?_,⟨?_,df,⟨?_,bp.trans rbp,?_,h13.trans r13,h14.trans r14,h15.trans r15⟩,?_⟩,hr⟩
+  · simp only [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]
+  · simp (config := {zetaDelta := true}) [hs,-BitVec.toNat_sub,-BitVec.toInt_sub,
+      BitVec.add_comm (24#64),BitVec.sub_add_cancel]
+  · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  · exact Owned.intro ret (Int.toBytes_length _ _)
+  |
+  obtain ⟨_,_,u21,u22,u23,u24,u25,u26,u27,u28,u29⟩ := regs
+  obtain ⟨r21,r22,r23,r24,r25,r26,r27,r28,r29⟩ := saved
+  rw [sep_comm_l] at mem
+  obtain ⟨⟨_,srcPass⟩,⟨_,srcTop⟩,⟨_,srcLR⟩,ret⟩ := restore_three mem
+  unfold sp at ret
+  rw [←sep_assoc (Reserve 32 _), ←reserve] at ret
+  have aligned : (BitVec.extractLsb' 0 64 s.regs.SP.toBitVec % 16#64 != 0#64) = false := by
+    have eq : BitVec.extractLsb' 0 64 s.regs.SP.toBitVec % 16#64 = 0#64 := by
+      apply BitVec.eq_of_toNat_eq
+      simp only [BitVec.extractLsb'_eq_self, BitVec.toNat_umod]
+      rw [hs,←hsp]
+      exact park.align
+    rw [eq];rfl
+  sym only =>
+  kstep 1
+  tactic =>
+  simp only [aligned,Bool.false_eq_true,ite_false]
+  sym only =>
+  kstep 0
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hs,-BitVec.toNat_sub,-BitVec.toInt_sub]
+    exact srcLR
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  tactic =>
+  simp only [aligned,Bool.false_eq_true,ite_false]
+  sym only =>
+  kstep 0
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hs,-BitVec.toNat_sub,-BitVec.toInt_sub]
+    exact srcTop
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  tactic =>
+  simp only [aligned,Bool.false_eq_true,ite_false]
+  sym only =>
+  kstep 0
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hs,-BitVec.toNat_sub,-BitVec.toInt_sub]
+    exact srcPass
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  refine .done _ ⟨?_,⟨?_,⟨?_,?_,u21.trans r21,u22.trans r22,u23.trans r23,u24.trans r24,
+    u25.trans r25,u26.trans r26,u27.trans r27,u28.trans r28,u29.trans r29⟩,?_⟩,hr⟩
+  · simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    rw [park.link]
+    apply Int64.toBitVec_inj.mp
+    simp [Int64.ofInt]
+  · simp (config := {zetaDelta := true}) [hs,BitVec.sub_add_cancel]
+  · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  · exact ret
+  }@
+
+end GenericLasso.Interned.@ARCH@.Path.Build.Handoff
