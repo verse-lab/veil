@@ -48,7 +48,7 @@ private def immediatelyTrue : LivenessProperty Unit Nat Unit := {
 -- completion and is recorded in the checkpoint, then the run stops without a verdict.
 -- A run cancelled before it starts reports no verdict either.
 #eval show IO Unit from do
-  let params : SearchParameters Unit Nat := { invariants := [], earlyTerminationConditions := [] }
+  let params : SearchParameters Unit Nat := { invariants := [] }
   let (id, tk) ← allocProgressInstance (.liveness { numProperties := 1 })
   tk.set
   let result ← checkAllWithProgress loopingSystem params [immediatelyTrue] id tk
@@ -85,7 +85,7 @@ private def immediatelyTrue : LivenessProperty Unit Nat Unit := {
 -- Resume from a real completed prefix and preserve both final totals. A fresh
 -- instance has no inherited checkpoint, and a fully completed prefix does no more work.
 #eval show IO Unit from do
-  let params : SearchParameters Unit Nat := { invariants := [], earlyTerminationConditions := [] }
+  let params : SearchParameters Unit Nat := { invariants := [] }
   let alwaysTrue := { immediatelyTrue with φ := .always (.atom 0) }
   let (fullId, fullTk) ← allocProgressInstance (.liveness { numProperties := 2 })
   let full ← checkAllWithProgress loopingSystem params [alwaysTrue, alwaysTrue] fullId fullTk
