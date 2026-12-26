@@ -56,7 +56,7 @@ def handoffProbe {α : Type} (fail : Bool) (_ : Option Lace.ParallelConfig) (id 
     unless checkpoint.getObjValAs? Nat "propertiesChecked" == .ok 1 do
       throw <| IO.userError "native worker received the wrong completed prefix"
   armProbe tk
-  let params : SearchParameters Unit Nat := { invariants := [], earlyTerminationConditions := [] }
+  let params : SearchParameters Unit Nat := { invariants := [] }
   let result ← checkAllWithProgress loopingSystem params [probeProperty true fail, probeProperty false fail] id tk
   if !native then
     unless (← tk.isSet) && result.getObjValD "result" == "cancelled" do
