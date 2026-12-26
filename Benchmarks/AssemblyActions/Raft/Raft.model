@@ -221,16 +221,9 @@ action = phase
 if action < 7:
     i = outer
     j = inner
-    if action == 2 or action == 3:
-        inner = inner + 1
-        if inner == n:
-            inner = 0
-            outer = outer + 1
-    else:
-        outer = outer + 1
-    if outer == n:
-        outer = 0
-        phase = phase + 1
+    slot, inner = raft_cursor(action,outer,inner,n)
+    outer = slot >> 3
+    phase = slot - (outer << 3)
 else:
     if action == 7:
         if outer == amount:

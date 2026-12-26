@@ -16,6 +16,7 @@ extern void test_raft_validate(size_t);
 extern void test_raft_init(size_t);
 extern void test_raft_gather(size_t);
 extern void test_raft_history(size_t);
+extern void test_raft_cursor(size_t);
 
 typedef uint64_t W;
 typedef struct { const W *start; W words; } Slice;
@@ -83,5 +84,6 @@ int main(int argc, char **argv) {
     test_raft_init(n);
     test_raft_gather(n);
     test_raft_history(n);
+    test_raft_cursor(n);
     local_successors(n);
 }

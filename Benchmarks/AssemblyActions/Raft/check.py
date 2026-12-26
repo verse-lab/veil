@@ -34,6 +34,7 @@ MODULES = [
     "InvariantWord", "InvariantModel", "Validate", "ValidateModel",
     "Initialize", "InitializeModel", "StateWords", "StateModel", "StateInit", "StateStorage", "StateRead", "StateIntern",
     "Gather", "GatherModel", "History", "HistoryModel", "ImageWidths",
+    "Cursor", "CursorModel",
 ]
 ROUTINES = [
     ("raft_local", "Rows"), ("raft_packets", "Packets"), ("raft_append", "Append"),
@@ -43,6 +44,7 @@ ROUTINES = [
     ("raft_init", "Initialize"),
     ("raft_gather", "Gather"),
     ("raft_history", "History"),
+    ("raft_cursor", "Cursor"),
 ]
 
 
