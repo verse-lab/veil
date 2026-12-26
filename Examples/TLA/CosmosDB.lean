@@ -73,7 +73,7 @@ enum pc_label = { D, DW, DE, DP, DS, DB, DG, CW, CWA, CR, CRA, Done }
 -- VARIABLES chan, pc, Database, msg, m, op, chistory, ses
 
 -- chan = [n \in 0..NumClients |-> <<>>]   \* FIFO channels
-function chan : Node client → fQueue (Msg client)
+function chan : Node client → SizedQueue (Msg client)
 
 -- Database = [self \in {Cloud} |-> <<0>>]
 individual database : List Nat
@@ -115,7 +115,7 @@ veil_set_field_representation function Veil.ArrayAsFinmap
 --         /\ pc = [self \in ProcSet |-> CASE self \in {Cloud} -> "D"
 --                                         [] self \in Clients -> "CW"]
 after_init {
-  chan N := fQueue.empty
+  chan N := SizedQueue.empty
   database := [0]
   cloudMsg := none
   clientMsg C := none

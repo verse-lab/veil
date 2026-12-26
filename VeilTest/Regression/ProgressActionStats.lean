@@ -51,9 +51,9 @@ step 1 1/1: [] 1/1
       s!"[{args}] {st.statesGenerated}/{st.distinctStates}"
     s!"{g.baseName} {g.totalGenerated}/{g.totalDistinct}: {", ".intercalate variants}"
   -- The statistics that the model checker keeps for the module's labels
-  let s := LabelTable.replicate (κ := ProgressActionStats.Label) (default : ActionStat)
-  let s := LabelTable.modify (ProgressActionStats.Label.set true) (ActionStat.increment true) s
-  let s := LabelTable.modify (ProgressActionStats.Label.set true) (ActionStat.increment false) s
+  let s := Lace.LabelTable.replicate (κ := ProgressActionStats.Label) (default : Lace.ActionStat)
+  let s := Lace.LabelTable.modify (ProgressActionStats.Label.set true) (Lace.ActionStat.increment true) s
+  let s := Lace.LabelTable.modify (ProgressActionStats.Label.set true) (Lace.ActionStat.increment false) s
   let groups := groupActionStats (ActionStatDisplay.ofTable (κ := ProgressActionStats.Label) s)
   groups.forM fun g => IO.println (describe g)
   IO.println s!"never enabled: {getNeverEnabledActions groups ["flip", "set"]}"

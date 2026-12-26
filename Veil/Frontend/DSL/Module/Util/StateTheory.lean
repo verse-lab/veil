@@ -550,7 +550,7 @@ private def Module.declareInstanceLifting [Monad m] [MonadQuotation m] [MonadExc
 /-- NOTE: This is actually needed.-/
 private def Module.declareInstanceLiftingForIteratedProd [Monad m] [MonadQuotation m] [MonadExceptOf Exception m] [AddErrorMessageContext m] (mod : Module) (deriveClass : Name) (assumingClasses : Array Name := #[deriveClass]) (instName : Option Name := .none) (tactic : Option (TSyntax `tactic) := .none) : m (Array Syntax) := do
   let (cls, sorts, fieldLabelIdent) := (mkIdent deriveClass, ← mod.uninterpretedParamIdents, mkVeilImplementationDetailIdent `f)
-  let ty ← `(term | ($(mkIdent ``IteratedProd) <| ($(mkIdent ``List.map) $cls <| ($(fieldLabelToDomain stateName) $sorts*) $fieldLabelIdent)))
+  let ty ← `(term | ($(mkIdent ``Lace.IteratedProd) <| ($(mkIdent ``List.map) $cls <| ($(fieldLabelToDomain stateName) $sorts*) $fieldLabelIdent)))
   let inst ← mod.declareInstanceLifting assumingClasses fieldLabelIdent ty instName tactic (isInstance := false)
   return #[inst]
 

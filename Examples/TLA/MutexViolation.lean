@@ -40,7 +40,7 @@ enum states = { pre_check_lock,
                 cs,
                 Done }
 
-individual wait_queue_wakers : fQueue process
+individual wait_queue_wakers : SizedQueue process
 
 relation has_woken (th : process)
 function pc : process → states
@@ -73,7 +73,7 @@ veil_set_field_representation function Veil.ArrayAsFinmap
 --         /\ pc = [self \in ProcSet |-> "start"]
 after_init {
   locked := false
-  wait_queue_wakers := fQueue.empty
+  wait_queue_wakers := SizedQueue.empty
   has_woken P := false
   /- Procedure unlock -/
   waker P := NONE

@@ -4,6 +4,7 @@ public import Veil.Frontend.DSL.Action.Semantics.Definitions
 public meta import Veil.Util.Meta
 public import Veil.Frontend.DSL.State.Types
 public import Veil.Util.ValueDisplay
+public import Lace.Util.SizedQueue
 
 public section
 
@@ -35,5 +36,8 @@ instance (priority := low) finFunctionRepr (α : Type u) (β : Type v) [Repr α]
 `essentiallyFinSetToJson`. -/
 instance (priority := high) essentiallyFinSetRepr (α : Type u) [Repr α] [Enumeration α] : Repr (α → Bool) where
   reprPrec f _ := ValueDisplay.setFormat ((Enumeration.allValues (α := α)).filter f)
+
+instance [Veil.Display α] : Veil.Display (SizedQueue α) where
+  display q := Veil.Display.display q.toList
 
 end Veil
