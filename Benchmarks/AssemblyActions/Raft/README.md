@@ -17,7 +17,7 @@ python3 -B Benchmarks/AssemblyActions/Raft/check.py \
   --arm-sysroot /path/to/arm64-sysroot --qemu qemu-aarch64
 ```
 
-The driver uses Veil's Lake environment, Lean, the shared Kraken build, Clang and LLD. Each run prints a fresh directory under `.lake/veil-assembly/`. For each architecture it links all ten Raft routines and the shared snapshot interner to a single C test harness and runs the executable at sizes 1, 3, 7, 127 and 1,021. The driver extracts the bytes of each entry point from that ELF. Lean verifies the encoding of the Kraken quotation against those bytes and proves the ABI and memory effects. The driver rejects proofs that use axioms beyond `propext`, `Classical.choice` and `Quot.sound`. The C harness is only a test driver.
+The driver uses Veil's Lake environment, Lean, the shared Kraken build, Clang and LLD. Each run prints a fresh directory under `.lake/veil-assembly/`. For each architecture it links all eleven Raft routines and the shared snapshot interner to a single C test harness and runs the executable at sizes 1, 3, 7, 127 and 1,021. The driver extracts the bytes of each entry point from that ELF. Lean verifies the encoding of the Kraken quotation against those bytes and proves the ABI and memory effects. The driver rejects proofs that use axioms beyond `propext`, `Classical.choice` and `Quot.sound`. The C harness is only a test driver.
 
 ## Theorems and representations
 
@@ -57,6 +57,12 @@ The [encoding](StateWords.lean) places the header and server fields before the v
 
 [`RaftWords.<ISA>.linked_initial_key`](StateLink.lean.in) proves that `raft_init` builds exactly the [interner's candidate payload](../../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Snapshots/Intern.h) given a buffer with the right byte length. The [lookup proofs](StateStorage.lean) relate the interner's payload comparison to Raft state equality. The C test calls `lace_intern` on independently initialized candidates and a changed candidate in one hash bucket to exercise collisions. The interner has its own machine proof workstream.
 
+## Materializing changes
+
+[`raft_gather`](Gather.lean) copies ordered slices into a fresh snapshot and writes its exact length. Slices can refer to overlapping read-only data, so unchanged spans can point directly at the old snapshot. The link and key slots belong to the interner.
+
+The [linked local and packet proofs](GatherLink.lean.in) connect the outputs of `raft_local` and `raft_packets` to this builder. With the [specified slice descriptors](GatherModel.lean), its output is exactly the canonical key of the decoded successor. Building descriptors, including the shared union of pre-step logs into history, still needs a machine implementation. The [integration test](Test.c) exercises initialization, both local actions, gathering, validation and interning. It checks every server from the initial state, where the history union adds just the empty log.
+
 ## Scope and bounds
 
 All calls require valid disjoint memory as specified by Kraken. The source state satisfies Raft's own `TermBound` except for the packet enumerator, receiver and property scan, which need no term bound. The server count, theory parameters and state are runtime inputs. The following limits are representation bounds.
@@ -73,5 +79,6 @@ All calls require valid disjoint memory as specified by Kraken. The source state
 | `raft_receive` | The packet count fits 64 bits. Provide one output slot per input descriptor. Each [message or recipient field](Receive.lean), including the accessed log terms, is below 2^63 |
 | `raft_validate` | The server count fits 64 bits. The [compact layout](StateRead.lean) uses one word per header or row field. The request counter and all current terms must be below 2^64 − 1. Escapes in the variable-length payload are permitted |
 | `raft_init` | Server count plus one fits 64 bits. Provide one header block and one block per server |
+| `raft_gather` | The number of slices and the total payload byte length fit 64 bits. Provide writable payload space and a length word |
 
 Snapshot encoding, materializing Veil structures from the compact results, enumerating and dispatching labels and integrating with the checker still use Lean or remain outside these machine-code proofs. The action equalities do not establish an end-to-end binary checker or a speedup. The [parent experiment](../README.md) checks smaller arithmetic and guard routines separately.
