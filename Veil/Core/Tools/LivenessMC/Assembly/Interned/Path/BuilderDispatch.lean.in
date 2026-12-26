@@ -1,0 +1,142 @@
+module
+
+public import PathBuilderBfs
+public import PathBuilderEmit
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path.Build
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Stitch
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+def destination : Event → Nat
+  | .probe => @pc:reconstruct_test@
+  | .expand => @pc:reconstruct_more@
+  | .found => @pc:reconstruct_found@
+  | .empty => @pc:reconstruct_after_bfs+7@
+
+theorem linked_reconstruct_dispatch (k : Caller) (phase : W) (event : Event) (R : Region) :
+    ∀ s, BfsAfter k phase event R s → Eventually (step1 code.toExecutable)
+      (k.At (destination event) phase R) s := by
+  rintro ⟨t,pc⟩ ⟨⟨hpc,inside,mem⟩,r⟩
+  dsimp only [RetU64] at hpc inside mem r
+  subst pc
+  sym only => kstep 2; tactic =>
+  rename_i v @FLAGS@
+  have test : (v == @ZERO@) = true ↔ event = .probe := by
+    cases event <;> simp (config := {zetaDelta := true}) [r,Event.word@BV@]
+  by_cases testcase : event = .probe
+  · simp only [test,testcase,ite_true]
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl,inside.frame ?_,mem⟩
+    simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+  simp only [test,testcase,ite_false]
+  sym only => kstep 2; tactic =>
+  rename_i v @FLAGS@
+  have expand : (v == @ZERO@) = true ↔ event = .expand := by
+    cases event <;> simp (config := {zetaDelta := true}) [r,Event.word@BV@]
+  by_cases expandcase : event = .expand
+  · simp only [expand,expandcase,ite_true]
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl,inside.frame ?_,mem⟩
+    simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+  simp only [expand,expandcase,ite_false]
+  sym only => kstep 2; tactic =>
+  rename_i v @FLAGS@
+  have found : (v == @ZERO@) = true ↔ event = .found := by
+    cases event <;> simp (config := {zetaDelta := true}) [r,Event.word@BV@]
+  by_cases foundcase : event = .found
+  · simp only [found,foundcase,ite_true]
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl,inside.frame ?_,mem⟩
+    simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+  simp only [found,foundcase,ite_false]
+  have empty : event = .empty := by cases event <;> first | rfl | contradiction
+  rw [empty]
+  sym only => kstep 0; tactic =>
+  refine .done _ ⟨rfl,inside.frame ?_,mem⟩
+  simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+
+def OnEmpty (k : Caller) (phase : W) (R : Region) (s : MachineState) :=
+  if phase = 1 then Send k 1 0 0 R s
+  else if phase = 2 then Send k 2 0 0 R s else EmitReady k phase 0 R s
+
+theorem onEmpty (k : Caller) (phase : W) (R : Region) :
+    ∀ s, k.At (destination .empty) phase R s →
+      Eventually (step1 code.toExecutable) (OnEmpty k phase R) s := by
+  rintro ⟨t,pc⟩ ⟨hpc,inside,mem⟩
+  dsimp only [destination] at hpc inside mem
+  subst pc
+  unfold OnEmpty
+  sym only => kstep 2; tactic =>
+  rename_i v @FLAGS@
+  have check1 : (v == @ZERO@) = true ↔ phase = 1 := by
+    simp (config := {zetaDelta := true}) [inside.top,BitVec.sub_eq_iff_eq_add@BV@]
+  by_cases check1case : phase = 1
+  · simp only [check1,check1case,ite_true]
+    sym only => kstep 2; tactic =>
+    rw [check1case] at inside
+    refine .done _ ⟨⟨rfl,inside.frame ?_,mem⟩,?_,?_⟩
+    all_goals simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+  simp only [check1,check1case,ite_false]
+  sym only => kstep 2; tactic =>
+  rename_i v @FLAGS@
+  have check2 : (v == @ZERO@) = true ↔ phase = 2 := by
+    simp (config := {zetaDelta := true}) [inside.top,BitVec.sub_eq_iff_eq_add@BV@]
+  by_cases check2case : phase = 2
+  · simp only [check2,check2case,ite_true]
+    sym only => kstep 2; tactic =>
+    rw [check2case] at inside
+    refine .done _ ⟨⟨rfl,inside.frame ?_,mem⟩,?_,?_⟩
+    all_goals simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+  simp only [check2,check2case,ite_false]
+  sym only => kstep 2; tactic =>
+  refine .done _ ⟨⟨rfl,inside.frame ?_,mem⟩,?_⟩
+  all_goals simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs,ArgU64]
+
+def OnFound (k : Caller) (phase : W) (x : Cursor) (R : Region) (s : MachineState) :=
+  let body := x.atMem (k.base+144) ⋆ R
+  if phase = 1 then k.At @pc:reconstruct_chosen@ phase body s else EmitReady k phase x.probe body s
+
+theorem onFound (k : Caller) (phase : W) (x : Cursor) (R : Region) :
+    ∀ s, k.At (destination .found) phase (x.atMem (k.base+144) ⋆ R) s →
+      Eventually (step1 code.toExecutable) (OnFound k phase x R) s := by
+  rintro ⟨t,pc⟩ ⟨hpc,inside,mem⟩
+  dsimp only [destination] at hpc inside mem
+  subst pc
+  have hp := inside.ctx
+  have access := mem
+  rw [sep_comm_l] at access
+  obtain ⟨_,tip⟩ := (Cursor.read access).2.2.2
+  simp [BitVec.add_assoc] at tip
+  unfold OnFound
+  sym only => kstep 2; tactic =>
+  rename_i v @FLAGS@
+  have first : (v == @ZERO@) = true ↔ phase = 1 := by
+    simp (config := {zetaDelta := true}) [inside.top,BitVec.sub_eq_iff_eq_add@BV@]
+  by_cases firstcase : phase = 1
+  · simp only [first,firstcase,ite_true]
+    sym only => kstep 0; tactic =>
+    rw [firstcase] at inside
+    refine .done _ ⟨rfl,inside.frame ?_,mem⟩
+    simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+  simp only [first,firstcase,ite_false]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact tip
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨⟨rfl,inside.frame ?_,mem⟩,?_⟩
+  · simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+  · simp (config := {zetaDelta := true}) [ArgU64,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+end GenericLasso.Interned.@ARCH@.Path.Build

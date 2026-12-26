@@ -1,0 +1,79 @@
+module
+
+public import Exit
+public import Expand
+public import Filter
+import all Kraken.Separation
+
+public section
+
+namespace PaxosNative.@ISA@.Fused
+open Veil Paxos GenericLace.Native Input ExpandImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+attribute [local instance] layout
+
+variable {A V Q : Type} {n : Nat} {L C : Type} [Ord A] [TSet (PaxosMsg A V n) L]
+  [DecidableEq A] [Inhabited A] [DecidableEq V] [Inhabited V]
+  [DecidableEq Q] [Inhabited Q] [Membership A Q]
+  [DecidableEq L] [Inhabited L] [DecidableEq C] [Inhabited C]
+  [TSet A C] [Enumeration A] [Std.TransOrd A] [Std.LawfulEqOrd A]
+  [Enumeration V] [Enumeration Q] [Enumeration C]
+  [∀ (a : A) (q : Q), Decidable (a ∈ q)]
+  [Repr A] [Repr V] [Display V] [Display Q] [Display L] [Display C]
+
+local notation "S" => Paxos.State (FieldConcreteType A V Q n L C)
+local notation "K" => Paxos.Label A V Q n L C
+
+/-- The successor list returned by one call of the linked machine code
+is exactly Veil's list, including every label, all repeated transitions,
+their order and the full mutable state of each destination. -/
+theorem linked_transitions (k : Codec A V) (s : S)
+    (bound : n + 2 ≤ 2^63) (law : FiltersInOrder (PaxosMsg A V n) L)
+    (d : View) (params : d.params = parameters Q C k) (source : d.messages = messages k s)
+    (valid : d.Valid ((Enumeration.allValues : List K).map (encodeAction k s)))
+    (dst : W) (spare : List Row)
+    (space : d.params.capacity d.messages.length
+      ((Enumeration.allValues : List K).map (encodeAction k s)) ≤ spare.length)
+    (F : Heap) (ra : Int64) :
+    letI : LogSwitch := ⟨false⟩
+    GenericLace.Native.@ISA@.encoding code = some bytes ∧
+    ∃ ys : List Row,
+      (Paxos.enumerableTransitionSystem A V Q n L C {}).tr {} s = ⟨decoded k s ys, []⟩ ∧
+      CallSpec code "paxos_expand" ra
+        (fun a => @ABI@.Call 48 (d.live dst spare F) ra a ∧ ArgU64 a d.header ∧
+          a.regs.@R1@.toBitVec = dst)
+        (fun a u => @ABI@.Ret 48 (d.live dst (overwritten spare ys) F) ra a u ∧ RetU64 u (endAt dst ys))
+        (by decide) := by
+  letI : LogSwitch := ⟨false⟩
+  obtain ⟨image, run⟩ := linked_expand valid dst spare space F ra
+  refine ⟨image, _, ?_, run⟩
+  rw [params, source]
+  exact expand_eq k s bound law
+
+/-- Passing only the labels selected by the proposal filter to the same
+binary still produces Veil's complete ordered list of labeled successors. -/
+theorem linked_filtered_transitions (k : Codec A V) (s : S)
+    (bound : n + 2 ≤ 2^63) (law : FiltersInOrder (PaxosMsg A V n) L)
+    (d : View) (params : d.params = parameters Q C k) (source : d.messages = messages k s)
+    (valid : d.Valid (filteredLabels k s))
+    (dst : W) (spare : List Row)
+    (space : d.params.capacity d.messages.length (filteredLabels k s) ≤ spare.length)
+    (F : Heap) (ra : Int64) :
+    letI : LogSwitch := ⟨false⟩
+    GenericLace.Native.@ISA@.encoding code = some bytes ∧
+    ∃ ys : List Row,
+      (Paxos.enumerableTransitionSystem A V Q n L C {}).tr {} s = ⟨decoded k s ys, []⟩ ∧
+      CallSpec code "paxos_expand" ra
+        (fun a => @ABI@.Call 48 (d.live dst spare F) ra a ∧ ArgU64 a d.header ∧
+          a.regs.@R1@.toBitVec = dst)
+        (fun a u => @ABI@.Ret 48 (d.live dst (overwritten spare ys) F) ra a u ∧ RetU64 u (endAt dst ys))
+        (by decide) := by
+  letI : LogSwitch := ⟨false⟩
+  obtain ⟨image, run⟩ := linked_expand valid dst spare space F ra
+  refine ⟨image, _, ?_, run⟩
+  rw [params, source]
+  exact filtered_expand_eq k s bound law
+
+end PaxosNative.@ISA@.Fused

@@ -1,0 +1,153 @@
+module
+
+public import ControlChoose
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Controller
+open GenericLace.Native GenericLace.Native.Snapshots GenericLace.Native.@ISA@
+open GenericLace.Native.Snapshots.@ISA@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Input Snapshot
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+structure Buffer where
+  operation : W
+  bytes : W
+  count : W
+  maps : List Slot
+  messages : List Row
+
+def Buffer.heap (b : Buffer) (r : Runtime) :=
+  wordAt (r.context+112) b.operation ⋆ destination r.candidate b.bytes b.count b.maps b.messages
+
+def Buffer.out (b : Buffer) (r : Runtime) (ptr : W) (ss : List Slot) (xs : List Row) :=
+  wordAt (r.context+112) ptr ⋆ (dataAt r.candidate (pack ss xs) ⋆
+    rowsAt (endAt (source r.candidate ss) xs) (b.messages.drop xs.length))
+
+/-- The caller supplies parameter domains, the current parent, and fresh
+scratch space. Neither enabled actions nor successor states are inputs. -/
+structure InputState where
+  orig : MachineData
+  r : Runtime
+  d : Domain
+  parent : W
+  frame : Input.Heap
+  cache : Cache
+  spare : Buffer
+
+variable (a : InputState)
+
+def beforeHeap (ss : List Slot) (xs : List Row) :=
+  a.cache.heap a.orig a.d a.r a.parent ss xs (a.frame ⋆ a.spare.heap a.r)
+
+structure Valid (ss : List Slot) (xs : List Row) (i : W) (ls : List Action)
+    (pars : Parameters) (qs : List Agreement.Members) : Prop where
+  ready : CallReady a.orig
+  words : ControlWords a.r a.parent i a.frame
+  slotsSize : ss.length < 2 ^ 64
+  sourceSize : xs.length < 2 ^ 64
+  stableLen : a.cache.stable.length = ss.length
+  mapsLen : a.spare.maps.length = ss.length
+  votes : (voting a.d a.r a.parent ss xs qs).Valid
+  expansion : (view a.d a.r a.parent ss xs pars).Valid ls
+  changes : pars.capacity xs.length ls ≤ a.cache.spare.length
+  region : a.d.first.toNat + a.cache.spare.length * 40 < 2 ^ 63
+  limit : a.r.remaining.toNat < 2 ^ 63
+  space : (size ss xs).toNat + 64 ≤ a.r.remaining.toNat
+  messages : xs.length+1 ≤ a.spare.messages.length
+
+structure Effects (program : Program) [Kraken.WellFormedLayout (prog program)]
+    (ss : List Slot) (xs : List Row) (ls : List Action) (pars : Parameters)
+    (qs : List Agreement.Members) (ok safe : W) (ys : List Row)
+    (maps : Row → List Slot) (messages : Row → List Row) : Prop where
+  copy : MapsABI program Protocol.copy ss ss ok
+  checks : ConsistencyABI program xs qs safe
+  expand : ExpandABI program ls pars xs ys
+  length : ys.length ≤ pars.capacity xs.length ls
+  steps : ∀ op ∈ ys,
+    (maps op).length = ss.length ∧
+    ((messages op).length = xs.length ∨ (messages op).length = xs.length+1) ∧
+    (∃ ret, MapsABI program op ss (maps op) ret) ∧
+    InsertABI program op xs (messages op)
+
+private theorem more {G R P : Input.Heap} (h : Part G P) : Part (G ⋆ R) P := by
+  obtain ⟨H,rfl⟩ := h
+  exact ⟨H ⋆ R,sep_assoc _ _ _⟩
+
+theorem ControlWords.extend {r : Runtime} {parent i : W} {F G : Input.Heap}
+    (h : ControlWords r parent i F) : ControlWords r parent i (F ⋆ G) :=
+  ⟨⟨more h.context,more h.source⟩,more h.candidate,more h.remaining,more h.index⟩
+
+def ended (ss : List Slot) (xs ys : List Row) :=
+  (Cache.updated a.d a.parent ss xs ys a.cache.spare).heap a.orig a.d a.r a.parent ss xs
+    (a.frame ⋆ a.spare.heap a.r)
+
+def emitted (ss : List Slot) (xs before ys : List Row) (maps : List Slot) (messages : List Row) :=
+  (Cache.updated a.d a.parent ss xs ys a.cache.spare).heap a.orig a.d a.r a.parent ss xs
+    (a.frame ⋆ a.spare.out a.r (endAt a.d.first before) maps messages)
+
+def excluded (ss : List Slot) (xs : List Row) :=
+  arena a.orig a.d a.r a.parent ss xs (header a.parent ss xs) ss
+    a.cache.stop a.cache.parent a.cache.spare (a.frame ⋆ a.spare.heap a.r)
+
+variable (tail : Program) [Kraken.WellFormedLayout (prog (provider tail))]
+variable {ss : List Slot} {xs before rest : List Row}
+  {ok safe : W} {ls : List Action} {pars : Parameters} {qs : List Agreement.Members}
+  {maps : Row → List Slot} {messages : Row → List Row} {m : Mem 64} {t : MachineState}
+
+def Accepted (ss : List Slot) (xs before rest : List Row)
+    (maps : Row → List Slot) (messages : Row → List Row) (t : MachineState) :=
+  match rest with
+  | [] => ∃ v, At tail a.orig a.r v @pc:model_done@ t ∧ ended a ss xs (before ++ []) v
+  | op :: after => ∃ v, At tail a.orig a.r v @pc:model_emit@ t ∧
+      emitted a ss xs before (before ++ op :: after) (maps op) (messages op) v
+
+theorem pick (valid : Valid a ss xs (.ofNat 64 before.length) ls pars qs)
+    (effects : Effects (provider tail) ss xs ls pars qs ok safe (before ++ rest) maps messages)
+    (expanded : Expanded tail a.orig a.r a.d a.parent ss xs (before ++ rest)
+        a.cache.spare (a.frame ⋆ a.spare.heap a.r) t) :
+    Run tail t (Accepted a tail ss xs before rest maps messages) := by
+  have limit : a.d.first.toNat + (before ++ rest).length * 40 < 2 ^ 63 := by
+    have le := Nat.le_trans effects.length valid.changes
+    have := valid.region
+    omega
+  refine eventually_trans _ _ _ _ (choose tail valid.words.extend limit expanded) ?_
+  rintro u ⟨v,picked,mem⟩
+  cases rest with
+  | nil =>
+    simp only [List.length_nil,ite_true] at picked
+    exact .done _ ⟨_,picked,mem⟩
+  | cons op after =>
+    rw [ite_eq_right (by simp)] at picked
+    obtain ⟨G,fields,read,done⟩ := exposeRow valid.words a.orig a.d ss xs before after a.cache.spare
+      op a.spare.operation a.spare.bytes a.spare.count a.spare.maps a.spare.messages
+    unfold Buffer.heap at mem
+    rw [read] at mem
+    obtain ⟨len,more,⟨out,copy⟩,insert⟩ := effects.steps op
+      (List.mem_append_right before List.mem_cons_self)
+    refine eventually_weaken _ _ _ _ ?_ (deliver tail valid.ready fields valid.slotsSize
+      valid.sourceSize valid.mapsLen len more valid.limit valid.space valid.messages copy insert mem picked)
+    rintro z ⟨w,emit,written⟩
+    rw [done] at written
+    exact ⟨w,emit,written⟩
+
+theorem respond (valid : Valid a ss xs (.ofNat 64 before.length) ls pars qs)
+    (effects : Effects (provider tail) ss xs ls pars qs ok safe (before ++ rest) maps messages)
+    (cache : a.cache.Agrees a.d a.parent ss xs (before ++ rest) ok safe)
+    (mem : beforeHeap a ss xs m)
+    (start : Current tail a.orig a.r a.parent m @pc:model_next@ t) :
+    Run tail t (fun u =>
+      (good ok safe ∧ Accepted a tail ss xs before rest maps messages u) ∨
+      (¬good ok safe ∧ ∃ v, At tail a.orig a.r v @pc:model_bad@ u ∧ excluded a ss xs v)) := by
+  refine eventually_trans _ _ _ _ (refresh tail valid.ready valid.words.extend.toPointers
+    valid.slotsSize valid.stableLen valid.votes valid.expansion valid.changes
+    effects.copy effects.checks effects.expand cache mem start) ?_
+  rintro u (⟨ok,expanded⟩ | ⟨no,failed⟩)
+  · exact eventually_weaken _ _ _ _ (fun _ step => .inl ⟨ok,step⟩)
+      (pick a tail valid effects expanded)
+  · exact .done _ (.inr ⟨no,failed⟩)
+
+end PaxosNative.@ISA@.Controller

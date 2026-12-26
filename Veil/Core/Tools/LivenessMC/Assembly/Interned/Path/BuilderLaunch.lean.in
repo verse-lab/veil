@@ -1,0 +1,144 @@
+module
+
+public import PathBuilderSearch
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path.Build
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Stitch
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+open GenericLasso.Interned.Stack (endAt)
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
+  (d : Network σ) (req : Request σ) (stamp : W) (x : Control)
+
+structure Scratch (σ : Type u) where
+  stamp : Nat
+  src : W
+  selected : W
+  c : Cursor
+  b : Buffer σ
+
+def Scratch.Fit (w : Scratch σ) (net : Network σ) :=
+  net.keys.length + net.keys.length ≤ w.b.slots.length ∧ w.b.slots.length < 2 ^ 60 ∧
+  Clear net.queue w.b.slots.length ∧ ∀ v, (w.b.seen v).toNat ≤ w.stamp
+
+def Scratch.word (w : Scratch σ) := BitVec.ofNat 64 w.stamp
+
+def layoutAt (w : Scratch σ) (R : Region) :=
+  fields d w.word x w.src w.selected (w.c.atMem (d.p+144) ⋆
+    Bfs.storage d.ptr d.keys (fun _ => d.gen) w.b.seen d.queue w.b.slots (w.b.pool ⋆ R))
+
+def Waiting (prior next : W) (w : Scratch σ) (R : Region) : Goal :=
+  fun a s => (a.caller d.p).At @pc:reconstruct_after_stitch@ prior
+    (layoutAt d x w (R ⋆ a.frame d.p)) s ∧ RetU64 s.data next
+
+omit [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ] in
+theorem phase_ne : req.phase ≠ 0 := by cases req <;> simp [Request.phase]
+
+theorem seed (w : Scratch σ) (R : Region) (prior : W) (a : Activation) (s : MachineState)
+    (wait : Waiting d x prior req.phase w R a s) :
+    let next := w.word + 1
+    let body := store d req next x w.src w.selected (zero d.queue) w.b (R ⋆ a.frame d.p)
+    Eventually (step1 code.toExecutable)
+      (BfsReady (a.caller d.p) req.phase (.row (d.seedAddr req)
+        (req.starts d.g).length d.gen next true) body) s := by
+  intro next body
+  let k := a.caller d.p
+  let after := fun c =>
+    wordAt (d.p+64) (d.ptr d.g.anchor) ⋆ (wordAt (d.p+72) d.roots ⋆
+      (wordAt (d.p+80) (.ofNat 64 d.keys.length) ⋆ (d.rootsAt ⋆
+        (wordAt (d.p+24) w.src ⋆ (wordAt (d.p+176) w.selected ⋆ (x.atMem (d.p+88) ⋆
+          (Cursor.atMem c (d.p+144) ⋆ Bfs.storage d.ptr d.keys (fun _ => d.gen) w.b.seen
+            d.queue w.b.slots (w.b.pool ⋆ (R ⋆ a.frame d.p)))))))))
+  let region := fun t c => tagged k d.gen t (wordAt (d.p+56) d.queue ⋆ after c)
+  obtain ⟨state,ret⟩ := wait
+  have before : layoutAt d x w (R ⋆ a.frame d.p) = region w.word w.c := by
+    unfold layoutAt fields fixed region after tagged
+    rw [show k.base = d.p from rfl]
+    ac_rfl
+  rw [before] at state
+  refine eventually_trans _ _ _ _ (advance k prior req.phase d.gen w.word d.queue
+    (phase_ne req) (after w.c) s state ret) ?_
+  intro u h
+  have cut : ∃ T, ∀ c, region next c = c.atMem (d.p+144) ⋆ T := by
+    let other := tagged k d.gen next (wordAt (d.p+56) d.queue ⋆
+      (wordAt (d.p+64) (d.ptr d.g.anchor) ⋆ (wordAt (d.p+72) d.roots ⋆
+        (wordAt (d.p+80) (.ofNat 64 d.keys.length) ⋆ (d.rootsAt ⋆
+          (wordAt (d.p+24) w.src ⋆ (wordAt (d.p+176) w.selected ⋆ (x.atMem (d.p+88) ⋆
+            Bfs.storage d.ptr d.keys (fun _ => d.gen) w.b.seen d.queue w.b.slots
+              (w.b.pool ⋆ (R ⋆ a.frame d.p))))))))))
+    exact ⟨other,fun c => by unfold region after other tagged;ac_rfl⟩
+  obtain ⟨T,eq⟩ := cut
+  change Start k req.phase d.gen next d.queue (region next w.c) u at h
+  rw [eq] at h
+  refine eventually_trans _ _ _ _ (reset k _ _ _ _ w.c T u h) ?_
+  intro v seeded
+  have same : region next (zero d.queue) = body := by
+    dsimp only [body,store,fields,fixed,region,after,tagged,owned,k,Activation.caller,
+      Bfs.buffer,Bfs.storage,Network.search,zero]
+    ac_rfl
+  rw [show k.base = d.p from rfl,←eq,same] at seeded
+  have cut : ∃ U, body = wordAt (k.base+72) d.roots ⋆
+      (wordAt (k.base+80) (.ofNat 64 d.keys.length) ⋆ U) := by
+    rw [←same]
+    unfold region tagged after
+    rw [show k.base = d.p from rfl]
+    repeat rw [sep_comm_l _ (wordAt (d.p+80) _)]
+    repeat rw [sep_comm_l _ (wordAt (d.p+72) _)]
+    exact ⟨_,rfl⟩
+  obtain ⟨U,eq⟩ := cut
+  rw [eq] at seeded ⊢
+  rw [←d.seed_len]
+  exact linked_reconstruct_seed k _ _ _ _ _ U v seeded
+
+def result (g : Graph σ) (r : Request σ) :=
+  bfsFindPath g.scc (r.edges g) (r.starts g) (r.target g)
+
+theorem linked_reconstruct_launch (w : Scratch σ) (fit : w.Fit d)
+    (fresh : w.stamp+1 < 2^64) (R : Region) (prior : W)
+    (ready : req.ready d.g d.ptr x) (valid : req.valid d.g)
+    (a : Activation) (s : MachineState) (wait : Waiting d x prior req.phase w R a s) :
+    Run d.g d.ptr d.p
+      (EndSearch d req (w.word+1) x ⟨d.queue,w.b⟩ (result d.g req) R) a s := by
+  let q := d.search req (w.word+1)
+  let c := zero d.queue
+  obtain ⟨size,small,clear,old⟩ := fit
+  obtain ⟨cover,bound⟩ := d.starts valid
+  have clean : ∀ v, w.b.seen v ≠ q.stamp := by
+    intro v eq
+    have same := congrArg BitVec.toNat eq
+    change (w.b.seen v).toNat = (BitVec.ofNat 64 w.stamp + 1).toNat at same
+    rw [show BitVec.ofNat 64 w.stamp + 1 = BitVec.ofNat 64 (w.stamp+1) by rw [BitVec.ofNat_add];rfl,BitVec.toNat_ofNat,Nat.mod_eq_of_lt fresh] at same
+    have := old v
+    omega
+  obtain ⟨room,plan⟩ := q.complete _ cover w.b c rfl clean
+    (Nat.le_trans (Nat.add_le_add_right bound _) size) small clear
+  refine Run.chain (seed d req x w R prior a s wait) ?_
+  intro u args
+  let data := fields d (w.word+1) x w.src w.selected (R ⋆ a.frame d.p)
+  have work := linked_reconstruct_row (a.caller d.p) req.phase d.cursor q c w.b data true
+    (d.seedAddr req) (req.starts d.g) cover (by omega) (cuts d _ _ _ _ _ ready) room u args
+  refine Run.chain work ?_
+  intro z finish
+  refine linked_reconstruct_search d req _ x ready valid plan ?_ R
+    (src := w.src) (selected := w.selected) finish ?_
+  · rw [Cursor.after_tail]
+    exact (Arena.initial_ok _ _).append _ _ room
+  · intro found
+    have none : ∀ p, (c.after 0 p).2 ≠ .found := by
+      intro p
+      simp only [Cursor.after,ite_true,Cursor.start]
+      split <;> simp
+    exact (none _ found).elim
+
+end GenericLasso.Interned.@ARCH@.Path.Build

@@ -1,0 +1,302 @@
+module
+
+public import CrossApi
+public import CrossFlush
+public import PopMemory
+import all Lasso.SCC.DijkstraSCC
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Cross
+open GenericLace.Native Lasso GenericLasso.Interned.Cross
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap DijkstraImage
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] DijkstraImage.layout
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ] [Inhabited σ]
+    {c : Search σ} {a : DijkstraAux σ} {f : Step σ} {fs : List (Step σ)} {marks : Nat}
+    {t : MachineData} {ra : Int64} {phase top : W} {R : Loop.Region}
+
+namespace Pop
+
+def Reclaim (t : MachineData) (ra : Int64) (phase top : W) (c : Search σ)
+    (marks : Nat) (a : DijkstraAux σ) (f : Step σ) (fs : List (Step σ)) (R : Loop.Region)
+    (s : MachineState) :=
+  s.pc = code.toExecutable.addrOf @pc:cross_reclaim@ ∧
+  Active t ra c.pass phase top (c.frame fs.length) (c.loop marks a (f::fs) R) s.data
+
+def Matched (t : MachineData) (ra : Int64) (phase top : W) (c : Search σ)
+    (marks : Nat) (a : DijkstraAux σ) (f : Step σ) (fs : List (Step σ)) (R : Loop.Region)
+    (s : MachineState) :=
+  s.pc = code.toExecutable.addrOf @pc:cross_pop+7@ ∧
+  Active t ra c.pass phase top (c.frame fs.length) (c.loop marks a (f::fs) R) s.data ∧
+  s.data.regs.@LOW@.toBitVec = RootStack.top c.spec a.roots.size - 24
+
+def Cleared (t : MachineData) (ra : Int64) (phase top : W) (c : Search σ)
+    (marks : Nat) (a : DijkstraAux σ) (f : Step σ) (fs : List (Step σ)) (R : Loop.Region)
+    (s : MachineState) :=
+  s.pc = code.toExecutable.addrOf @pc:cross_pop+12@ ∧
+  Inside t ra c.pass (c.frame fs.length) s.data ∧
+  ((spill s.data ⋆ saveArea t ra c.pass phase top) ⋆
+    (c.component (dijkstraPop a f.pos).1 ⋆ c.pending marks a f fs R)) s.data.dmem
+
+theorem commit (h : Invariant c a (f::fs)) {r : RootEntry} (back : a.roots.back? = some r)
+    (eq : f.pos = r.root) :
+    ∀ s, Cleared t ra phase top c marks a f fs R s →
+      Eventually (step1 code.toExecutable)
+        (Reclaim t ra phase top c marks (dijkstraPop a f.pos).1 f fs R) s := by
+  rintro ⟨u,pc⟩ ⟨hpc,inside,mem⟩
+  dsimp only at hpc inside mem
+  subst pc
+  obtain ⟨⟨_,pos⟩,⟨_,size⟩,post⟩ := Search.pop_commit h back eq mem
+  rw [sep_comm,sep_assoc] at post
+  have hp := inside.ctx
+  have hf := inside.top
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hf];exact pos
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact size
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨rfl,inside_iff.mpr ⟨inside.frame ?_,?_⟩⟩
+  · simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+  · simp (config := {zetaDelta := true}) [hp,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,spill@{,-BitVec.toNat_ofNat|}@]
+    exact post
+
+theorem clear (h : Invariant c a (f::fs)) {r : RootEntry} (back : a.roots.back? = some r)
+    (eq : f.pos = r.root) :
+    ∀ s, Matched t ra phase top c marks a f fs R s →
+      Eventually (step1 code.toExecutable)
+        (Reclaim t ra phase top c marks (dijkstraPop a f.pos).1 f fs R) s := by
+  rintro ⟨u,pc⟩ ⟨hpc,active,root⟩
+  dsimp only at hpc active root
+  subst pc
+  obtain ⟨inside,mem⟩ := inside_iff.mp active
+  have hp := inside.ctx
+  have hf := inside.top
+  rw [←sep_assoc,sep_comm] at mem
+  obtain ⟨_,_,⟨_,cursor⟩,_⟩ := Search.pop_read h mem
+  obtain ⟨⟨_,next⟩,⟨_,slot⟩,post⟩ := Search.pop_prepare mem
+  rw [sep_assoc,sep_comm_l _ (c.component _)] at post
+  have bound : f.pos ≤ a.live.size := Nat.le_of_lt (h.sync.1 _ List.mem_cons_self).1
+  let T := saveArea t ra c.pass phase top ⋆ c.pending marks a f fs R
+  have helper := (linked_flush (c.slot a.live.size) (c.slot f.pos)
+    (c.component a) (c.component (dijkstraPop a f.pos).1) T
+    (code.toExecutable.addrOf @pc:cross_pop+12@) (Search.flush h back eq bound)).2
+  rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl] at helper
+  @{obtain ⟨bs,len,stk⟩ := Owned.elim post|simp only [spill,emp_sep] at post}@
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact cursor
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp,root,-BitVec.toInt_sub,-BitVec.toNat_sub];exact next
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp,root,-BitVec.toInt_sub,-BitVec.toNat_sub,hf];exact slot
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp,root,-BitVec.toInt_sub,-BitVec.toNat_sub];exact next
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  @{case h_mem => tactic => simp (config := {zetaDelta := true}) [hp,root,-BitVec.toInt_sub,-BitVec.toNat_sub,BitVec.ofInt_ofBytes_toBytes 64 8 rfl];exact stk|}@
+  @{case h_len => exact len|}@
+  kstep 0
+  tactic =>
+  refine eventually_trans _ _ _ _ (helper _ ?_) ?_
+  · refine ⟨⟨?_,@{inside.df|?_}@,?_⟩,?_,?_⟩
+    · @{simp (config := {zetaDelta := true}) [BitVec.toNat_sub];have := inside.align;simp at this;omega|exact inside.align}@
+    @{|· simp (config := {zetaDelta := true})}@
+    · simp (config := {zetaDelta := true}) [Owned.zero,emp_sep,hp,root,-BitVec.toInt_sub,-BitVec.toNat_sub,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+      @{exact Mem.storeInt_sep _ 8 _ _ _ ⟨stk,len⟩ _|exact post}@
+    all_goals simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  rintro ⟨v,pc⟩ ⟨hpc,hs,@DF@ saved,after⟩
+  dsimp only at hpc
+  subst pc
+  simp (config := {zetaDelta := true}) [Owned.zero,emp_sep] at hs after
+  @{rw [BitVec.sub_add_cancel] at hs|}@
+  have inside' : Inside t ra c.pass (c.frame fs.length) v := inside.savedRegs saved hs @FWD@
+  refine commit h back eq _ ⟨rfl,inside',?_⟩
+  dsimp only
+  rw [inside.spill_eq inside',sep_assoc,sep_comm_l _ (c.component _)]
+  @{exact after|rw [spill,emp_sep];exact after}@
+
+theorem test (h : Invariant c a (f::fs)) :
+    ∀ s, AtPop t ra c.pass phase top (c.cursor (f::fs)) (c.loop marks a (f::fs) R) s →
+      Eventually (step1 code.toExecutable)
+        (Reclaim t ra phase top c marks (dijkstraPop a f.pos).1 f fs R) s := by
+  rintro ⟨u,pc⟩ ⟨hpc,active⟩
+  dsimp only at hpc active
+  subst pc
+  simp only [Search.cursor,List.length_cons,Nat.succ_sub_one] at active
+  obtain ⟨inside,mem⟩ := inside_iff.mp active
+  have hp := inside.ctx
+  have hf := inside.top
+  have ask := mem
+  rw [←sep_assoc,sep_comm] at ask
+  obtain ⟨r,back,⟨_,cursor⟩,⟨_,root⟩,⟨_,pos⟩,cmp⟩ := Search.pop_read h ask
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact cursor
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,-BitVec.toInt_sub,-BitVec.toNat_sub]
+    exact root
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hf];exact pos
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i v @FLAGS@
+  have branch : @NEZERO@ = true ↔ f.pos ≠ r.root := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      BitVec.sub_eq_iff_eq_add,-BitVec.toNat_ofNat@BV@]
+    exact not_congr cmp
+  simp only [branch]
+  split
+  · rename_i ne
+    sym only => kstep 0; tactic =>
+    have same : (dijkstraPop a f.pos).1 = a := by
+      simp only [dijkstraPop,back,ite_eq_right ne]
+    rw [same]
+    refine .done _ ⟨rfl,inside_iff.mpr ⟨inside.frame ?_,mem⟩⟩
+    simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+  rename_i same
+  sym only => kstep 0; tactic =>
+  refine clear h back (Classical.byContradiction same) _ ⟨rfl,inside_iff.mpr ⟨inside.frame ?_,mem⟩,?_⟩
+  · simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+  · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+def Reclaimed (t : MachineData) (ra : Int64) (phase top : W) (c : Search σ)
+    (marks : Nat) (a : DijkstraAux σ) (fs : List (Step σ)) (R : Loop.Region)
+    (s : MachineState) :=
+  s.pc = code.toExecutable.addrOf @pc:cross_reclaim+7@ ∧
+  Active t ra c.pass phase top (c.frame fs.length) (c.loop marks a fs R) s.data ∧
+  Cell (c.pass+24) c.dfs s.data.dmem
+
+omit [LawfulBEq σ] [LawfulHashable σ] in
+theorem reclaim (h : Invariant c a (f::fs)) {b : DijkstraAux σ} :
+    ∀ s, Reclaim t ra phase top c marks b f fs R s →
+      Eventually (step1 code.toExecutable) (Reclaimed t ra phase top c marks b fs R) s := by
+  rintro ⟨u,pc⟩ ⟨hpc,active⟩
+  dsimp only at hpc active
+  subst pc
+  obtain ⟨inside,mem⟩ := inside_iff.mp active
+  have hp := inside.ctx
+  have hf := inside.top
+  rw [←sep_assoc,sep_comm] at mem
+  obtain ⟨⟨_,oldEdges⟩,⟨_,edges⟩,⟨_,oldLabels⟩,⟨_,labels⟩,⟨_,oldFree⟩,⟨_,free⟩,base,post⟩ :=
+    Search.pop_reclaim h mem
+  rw [sep_comm,sep_assoc] at post
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hf];exact oldEdges
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact edges
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hp,hf,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact oldLabels
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hp,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact labels
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hp,hf,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact oldFree
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hp,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact free
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨rfl,inside_iff.mpr ⟨inside.frame ?_,?_⟩,?_⟩
+  · simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+  · simp (config := {zetaDelta := true}) [hp,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact post
+  · simp (config := {zetaDelta := true}) [hp,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact base
+
+omit [LawfulBEq σ] [LawfulHashable σ] in
+theorem resume (h : Invariant c a fs) :
+    ∀ s, Reclaimed t ra phase top c marks a fs R s →
+      Eventually (step1 code.toExecutable)
+        (LoopHead t ra c.pass phase top (c.cursor fs) (c.loop marks a fs R) fs) s := by
+  rintro ⟨u,pc⟩ ⟨hpc,active,⟨_,base⟩⟩
+  dsimp only at hpc active base
+  subst pc
+  obtain ⟨inside,mem⟩ := inside_iff.mp active
+  have hp := inside.ctx
+  have hf := inside.top
+  have compare : c.frame fs.length = c.dfs ↔ fs = [] := by
+    have zero : c.frame 0 = c.dfs := by simp [Search.frame,GenericLasso.Interned.Stack.endAt]
+    constructor
+    · intro same
+      apply List.length_eq_zero_iff.mp
+      by_contra ne
+      exact c.frame_ne (Nat.pos_of_ne_zero ne) (Nat.le_trans h.stack_size (Nat.le_of_lt h.height))
+        (zero.trans same.symm)
+    · rintro rfl;exact zero
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact base
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i v @FLAGS@
+  have branch : (v == @ZERO@) = true ↔ fs = [] := by
+    simp (config := {zetaDelta := true}) [hf,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      BitVec.sub_eq_iff_eq_add@BV@]
+    exact compare
+  simp only [branch]
+  cases fs with
+  | nil =>
+    simp only [ite_true,LoopHead,List.isEmpty_nil]
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl,inside_iff.mpr ⟨inside.frame ?_,mem⟩⟩
+    simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+  | cons g gs =>
+    simp only [List.cons_ne_nil,ite_false,LoopHead,List.isEmpty_cons,Bool.false_eq_true]
+    sym only => kstep 2; tactic =>
+    refine .done _ ⟨rfl,inside_iff.mpr ⟨inside.reframe ?_ @{?_ |}@?_ ?_,mem⟩⟩
+    · rfl
+    @{· rfl|}@
+    · simp (config := {zetaDelta := true}) [SavedRegs]
+    · simp (config := {zetaDelta := true}) [hf,Search.cursor,Search.frame_next,BitVec.add_sub_cancel@{,-BitVec.toNat_add|}@]
+
+end Pop
+
+/-- Exhaustion pops exactly one DFS frame. If it is the top component
+root, the linked clearing routine runs before reclaiming its row. -/
+theorem linked_pop {s : MachineState} (h : Invariant c a (f::fs))
+    (_endRow : ¬ f.idx < f.succ.size)
+    (input : AtPop t ra c.pass phase top (c.cursor (f::fs)) (c.loop marks a (f::fs) R) s) :
+    Eventually (step1 code.toExecutable)
+      (LoopHead t ra c.pass phase top (c.cursor fs) (c.loop marks (dijkstraPop a f.pos).1 fs R) fs) s :=
+  eventually_trans _ _ _ _ (Pop.test h s input) fun z got =>
+    eventually_trans _ _ _ _ (Pop.reclaim h z got) (Pop.resume h.retire.1)
+
+#print axioms linked_pop
+end GenericLasso.Interned.@ARCH@.Cross

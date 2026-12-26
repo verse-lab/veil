@@ -1,0 +1,127 @@
+module
+
+public import Cases
+public import Single
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Fused
+open GenericLace.Native Input ExpandImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {d : View} {ls : List Action} {t s : MachineData} {dst l v q c : W}
+  {spare : List Row} {F : Heap}
+
+theorem selections (valid : d.Valid ls) (b value : W) (qs : List Bool)
+    (small : b.toNat < 2 ^ 63) (nq : qs.length = d.params.count)
+    (ballot : Word d.fields (l+8) b) (chosen : Value d.fields v value)
+    (quorum : Quorum d.fields q qs) (space : d.params.selections.length ≤ spare.length)
+    (ready : Ready d t (.selections l v q d.selections) dst spare F s) :
+    Runs s @pc:selections@ (Done d t (.quorums l v q) dst spare F @pc:quorum_next@
+      (d.params.selections.flatMap (Parameters.candidate d.messages b value qs))) := by
+  refine domain _ (.selections l v q) _ _ (fun _ => 1) _ _ valid.selections
+    (by simpa [uniform] using space) (fun _ _ => Parameters.candidate_le ..)
+    (fun h => selections_done h) ?_ ready
+  intro cs member p r dst' free frame a nz item link cap start
+  exact advance
+    (candidate valid b value qs cs small nq (valid.wf.2.2.2.2.1 cs member)
+      nz ballot chosen quorum item cap start) (fun h => selections_next link h)
+
+theorem quorums (valid : d.Valid ls) (b value : W) (small : b.toNat < 2 ^ 63)
+    (ballot : Word d.fields (l+8) b) (chosen : Value d.fields v value)
+    (space : d.params.quorums.length * d.params.selections.length ≤ spare.length)
+    (ready : Ready d t (.quorums l v d.quorums) dst spare F s) :
+    Runs s @pc:quorums@ (Done d t (.values l v) dst spare F @pc:value_next@
+      (d.params.quorums.flatMap fun qs =>
+        d.params.selections.flatMap (Parameters.candidate d.messages b value qs))) := by
+  refine domain _ (.quorums l v) _ _ (fun _ => d.params.selections.length) _ _ valid.quorums
+    (by simpa [uniform] using space) ?_ (fun h => quorums_done h) ?_ ready
+  · intro qs _
+    simpa using Parameters.flatMap_le (f := Parameters.candidate d.messages b value qs)
+      d.params.selections 1 (fun _ _ => Parameters.candidate_le ..)
+  intro qs member p r dst' free frame a nz item link cap start
+  refine eventually_trans _ _ _ _ (quorums_enter valid nz start) ?_
+  rintro ⟨u,pc⟩ ⟨hpc, entered⟩
+  dsimp only at hpc
+  subst pc
+  exact advance
+    (selections valid b value qs small (valid.wf.2.2.2.1 qs member)
+      ballot chosen item cap entered) (fun h => quorums_next link h)
+
+theorem values (valid : d.Valid ls) (b : W) (small : b.toNat < 2 ^ 63)
+    (ballot : Word d.fields (l+8) b)
+    (space : d.params.bound d.messages.length (.propose b) ≤ spare.length)
+    (ready : Ready d t (.values l d.values) dst spare F s) :
+    Runs s @pc:values@ (Done d t (.labels l) dst spare F @pc:label_next@
+      (d.params.run d.messages (.propose b))) := by
+  rw [Parameters.run]
+  refine domain _ (.values l) _ _
+    (fun _ => d.params.quorums.length * d.params.selections.length) _ _ valid.values
+    (by rw [uniform]; exact space) ?_ (fun h => values_done h) ?_ ready
+  · intro value _
+    apply Parameters.flatMap_le
+    intro qs _
+    simpa using Parameters.flatMap_le (f := Parameters.candidate d.messages b value qs)
+      d.params.selections 1 (fun _ _ => Parameters.candidate_le ..)
+  intro value _ p r dst' free frame a nz item link cap start
+  refine eventually_trans _ _ _ _ (values_enter valid nz start) ?_
+  rintro ⟨u,pc⟩ ⟨hpc, entered⟩
+  dsimp only at hpc
+  subst pc
+  exact advance (quorums valid b value small ballot item cap entered) (fun h => values_next link h)
+
+/-- The four paths start from one label node and all reach the same
+continuation. Each keeps the remainder of the caller's output intact. -/
+theorem oneLabel (valid : d.Valid ls) (x : Action) (hx : x ∈ ls) (nz : l ≠ 0)
+    (item : Label d.fields l x) (cap : d.params.bound d.messages.length x ≤ spare.length)
+    (ready : Ready d t (.labels l) dst spare F s) :
+    Runs s @pc:labels@ (Done d t (.labels l) dst spare F @pc:label_next@
+      (d.params.run d.messages x)) := by
+  have fit := valid.wf.2.2.2.2.2 x hx
+  cases x with
+  | prepare b =>
+    refine eventually_trans _ _ _ _ (branch nz 1 item.1 ready) ?_
+    rintro ⟨a,pc⟩ ⟨hpc, h, _⟩
+    dsimp only at hpc
+    subst pc
+    exact prepare valid b item.2 cap h
+  | propose b =>
+    refine eventually_trans _ _ _ _ (branch nz 2 item.1 ready) ?_
+    rintro ⟨a,pc⟩ ⟨hpc, h, _⟩
+    dsimp only at hpc
+    subst pc
+    refine eventually_trans _ _ _ _ (propose valid h) ?_
+    rintro ⟨u,pc⟩ ⟨here, entered⟩
+    dsimp only at here
+    subst pc
+    exact values valid b fit item.2 cap entered
+  | respond phase slot =>
+    obtain ⟨kind, ptr, addr, contents⟩ := item
+    obtain ⟨phaseEq, small⟩ := fit
+    refine eventually_trans _ _ _ _ (branch nz (phase+2) kind ready) ?_
+    rintro ⟨a,pc⟩ ⟨hpc, h, arg⟩
+    dsimp only at hpc
+    have destination : (if phase+2 = 2 then @pc:propose@ else if phase+2 = 1 then @pc:prepare@ else @pc:respond@) = @pc:respond@ := by
+      rcases phaseEq with rfl | rfl <;> decide
+    rw [destination] at hpc
+    subst pc
+    exact respond valid phase ptr slot addr contents small cap h arg
+
+/-- All labels and all nested choices in one actual machine execution,
+from dispatch to the epilogue. -/
+theorem enumerate (valid : d.Valid ls)
+    (space : d.params.capacity d.messages.length ls ≤ spare.length)
+    (ready : Ready d t (.labels d.labels) dst spare F s) :
+    Runs s @pc:labels@ (Done d t (.labels 0) dst spare F @pc:expand_done@
+      (d.params.expand d.messages ls)) := by
+  refine domain _ .labels _ _ (d.params.bound d.messages.length) _ _ valid.labels space
+    (fun x _ => Parameters.run_le ..) (fun h => labels_done h) ?_ ready
+  intro x hx p r dst' free frame a nz item link cap start
+  exact advance (oneLabel valid x hx nz item cap start) (fun h => labels_next link h)
+
+end PaxosNative.@ISA@.Fused

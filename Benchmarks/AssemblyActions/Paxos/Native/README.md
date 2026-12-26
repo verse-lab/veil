@@ -1,0 +1,264 @@
+# Paxos action execution
+
+This benchmark checks assembly functions against the four actions extracted
+from [the original Paxos model](../../../../Examples/TLA/Paxos.lean). The same
+binaries work for different acceptor, value and ballot counts. No transition
+table or prior-vote summary is an input.
+
+## Running the checks
+
+From the repository root on Linux, run the native target with
+
+```sh
+python3 Benchmarks/AssemblyActions/Paxos/Native/check.py
+```
+
+On x86-64 Linux, use the following command for both targets. The sysroot
+needs AArch64 Linux C headers, static libc and GCC runtime objects under
+`usr/`. The QEMU option defaults to `qemu-aarch64` on PATH.
+
+```sh
+python3 Benchmarks/AssemblyActions/Paxos/Native/check.py \
+  --arm-sysroot /path/to/arm64-sysroot --qemu /path/to/qemu-aarch64
+```
+
+The driver builds the Veil example, links each architecture's assembly to
+[Test.c](Test.c) and runs the resulting binary. It then extracts the three
+function images from that same ELF file. Lean checks the instruction encodings
+against those bytes and proves the ABI calls in Kraken. The audit rejects
+dependencies beyond `propext`, `Classical.choice` and `Quot.sound`. The output
+prints the build directory containing the binaries and rendered proof files.
+
+## Running the linked checker
+
+The same driver also produces `X64Full/paxos` and `Arm64Full/paxos`
+under the printed build directory. The arguments specify the number of
+acceptors and values, the Veil `maxBallot` parameter, the state capacity
+and the arena size in MiB. For example, from that directory run
+
+```sh
+X64Full/paxos 3 2 1 10000 8
+```
+
+[Run.c](Run.c) allocates storage, enumerates the independent runtime
+parameter domains, initializes the first snapshot via `paxos_maps`
+and `lace_intern`, and calls Lace. The entire search runs in assembly.
+The model controller ([x86-64](X64/model.s), [ARM64](Arm64/model.s))
+checks the two invariants and expands each parent once. It then
+materializes one child at a time for the shared snapshot interner.
+Each snapshot contains the message count, all acceptor map entries and
+the ordered message array. The executable reports exhaustion separately
+from an invariant violation. The time it prints excludes setup.
+
+[Reference.lean](Reference.lean) independently enumerates the original
+model from its initial states. [protocol.py](protocol.py) compares the
+number of distinct states for four runtime configurations, including
+3,921 states for the command above. It also checks both forms of
+exhaustion. [Execution.lean.in](Execution.lean.in) proves `linked_model`
+using the Kraken step relation for the complete assembly program,
+including the controller and FIFO. The generated `LinkedImage.lean`
+checks that each function has the same directives, labels, addresses
+and instruction sizes in that image as in its standalone proof. The theorem covers initialization, the two
+invariants, the ordered list of labeled successors and construction
+of each successor. The generic interner has its own `linked_table`
+theorem.
+
+[ControlResponse.lean.in](ControlResponse.lean.in) proves how the assembly
+controller uses these calls for one request. It checks both invariants on
+a new parent and expands its changes once. Subsequent requests read the
+same changes from scratch memory. The controller either reports a failed
+invariant, reports the end of the sequence, or writes a complete destination
+snapshot in the shared interner format. This proof assumes the four
+model function contracts and sufficient space for scratch and destination
+buffers. The C setup and the search over successive requests are outside
+this theorem.
+
+[ControlEffects.lean.in](ControlEffects.lean.in) proves `linked_response`
+by discharging all four contracts against the linked routines. Its input
+state uses the parameters and current snapshot of the original Veil model.
+It proves that the failure branch agrees with `Paxos.Invariants` and that
+the result at each index agrees with the corresponding entry in
+`Paxos.enumerableTransitionSystem.tr`. An initially empty cache satisfies
+`Fresh` whenever the parent address is nonzero.
+
+[ControlLink.lean.in](ControlLink.lean.in) proves `linked_query` for one
+complete request, beginning at the Lace FIFO and returning to it. Its
+[reply](ControlDispatch.lean.in) uses the Veil invariant and the ordered
+transition at the requested index. The wrapper looks up the current
+parent from the table, executes the model, interns any successor, and
+restores the FIFO registers. The theorem preserves every disjoint caller
+frame. It assumes a valid runtime and parent, a cursor no further than
+the end of the row and sufficient storage. It includes a collision-safe
+interner lookup for both duplicate and newly discovered states.
+
+## Lasso with Paxos assembly actions
+
+This standalone benchmark checks **□ TypeOK** on Linux x86-64 or ARM64.
+Both searches use the same [model callback](LassoModel.lean). The default
+runs the assembly search used by `#temporal_check assembly`, and
+`--lean-search` runs `Lasso.InternNat.checkFair`. The usual Veil command
+continues to use the compiled model.
+
+```sh
+lake build Veil Examples.TLA.Paxos
+src=Benchmarks/AssemblyActions/Paxos/Native
+bin=.lake/veil-assembly/paxos-lasso
+python3 -B "$src/lasso.py"
+LEAN_NUM_THREADS=1 "$bin/LassoMain" 3 3 2
+LEAN_NUM_THREADS=1 "$bin/LassoMain" --lean-search 3 3 2
+python3 -B "$src/lasso.py" --test
+"$bin/LassoTest" --full
+```
+
+Pass `--proof-dir DIR` to either invocation of `lasso.py` to compare
+the bytes of `paxos_expand`, `paxos_maps` and `paxos_insert` in the
+resulting ELF with the host architecture's linked image in the build
+directory printed by `check.py`.
+
+The three arguments are the acceptor count, value count and Veil's
+`maxBallot`. The first two must be positive. The domains use `Fin`,
+`MinQuorum` and `OrdList` as in [Reference.lean](Reference.lean).
+The adapter checks a 24-bit upper bound on the number of candidate
+rows for each expansion. With a ballot domain of size `b = maxBallot + 2`,
+`a` acceptors, `v` values, `q` minimal quorums and `m` messages in the
+current state, this bound is `b + b * v * 2^a * q + 2 * a * m`.
+
+The [adapter](Lasso.c) builds the reply masks from the current state
+at expansion time. It skips Phase 2a for ballot zero, ballots with a
+proposal and ballots without replies covering a quorum. For the other
+ballots the assembly checks all choices in the original order. Lasso
+interns the [packed snapshots](Payload.lean) directly. The state atom
+comes from `paxos_maps` on the source. This property uses no edge atoms.
+
+[Filter.lean](Filter.lean) proves that dropping those labels preserves
+the entire ordered transition list. For each architecture,
+`linked_filtered_transitions` in [ExpandLink.lean.in](ExpandLink.lean.in)
+connects `paxos_expand` on that input to the original Veil transition
+system. The C construction of the inputs, the Lean callback and their
+composition with the search are trusted. [LassoTest.lean](LassoTest.lean)
+compares every reachable state's TypeOK and ordered destinations with the
+original model, exercises a false TypeOK and checks the search counts
+and verdicts. The optional `--full` adds the 362,361-state run above.
+
+## Full transition enumeration
+
+The same driver also checks `paxos_expand` in the `X64Expand` and `Arm64Expand`
+directories. This function takes a [model descriptor](Expand.h), selects
+labels, enumerates values, quorums and selected acceptor sets in nested
+loops, and writes the successor changes from all four actions. The domain
+lists are independent inputs. There is no precomputed Cartesian product,
+enabled-action list or table of transitions. Each label node stores its
+kind and a ballot or pointer to the current acceptor slot.
+
+[Expand.lean](Expand.lean) proves that decoding these rows, including
+the action labels read directly from the rows, gives exactly the ordered
+transitions of the original Veil model. [ExpandMemory.lean](ExpandMemory.lean)
+describes the read-only input and disjoint output storage. [The linked theorem](ExpandLink.lean.in) proves one ABI call of the entire
+combined image using the [four nested loops](Iterate.lean.in), [entry](Enter.lean.in)
+and [return](Exit.lean.in). Given a descriptor for the current snapshot,
+readable parameters, 48 bytes of stack and disjoint output storage, the
+binary returns the end of the exact change list and preserves all unused
+output slots. The capacity bound in [Batch.lean](Batch.lean) reserves one
+row per prepare, one per triple of Phase 2a choices, and one per input
+message for each promise and vote label. [ExpandTest.c](ExpandTest.c) compares the
+executable against an independent implementation of the original ballot
+condition for 8,192 randomized expansion requests.
+
+## Snapshot construction and TypeOK
+
+The same driver links and verifies `paxos_maps` in the `X64State` and
+`Arm64State` directories. [MapsLink.lean.in](MapsLink.lean.in) proves that a
+zero-tag operation initializes the three maps of the exact initial state.
+For every typed change, the binary constructs the three maps of the
+corresponding successor from the unchanged parent. The returned word is
+one exactly when the output satisfies the model's `TypeOK` invariant.
+[MapsModel.lean](MapsModel.lean) proves that every row emitted by
+`paxos_expand` is typed and that the initial message list is empty.
+[MapsTest.c](MapsTest.c) exercises 3,901 cases including empty inputs
+and a deliberately invalid ballot map.
+
+The paired `paxos_insert` call writes the other part of the successor,
+its ordered message array. The implementation uses one scan and preserves
+the order of constructors and fields in the original `OrdList` instance.
+An existing message is never inserted twice. [InsertLink.lean.in](InsertLink.lean.in)
+proves that the contents, length and end pointer agree with the corresponding
+Veil state. [InsertModel.lean](InsertModel.lean) supplies a verified,
+order-preserving codec for arbitrary nonempty finite domains up to the
+signed comparison bounds. [InsertTest.c](InsertTest.c) compares against
+4,096 independent insertions. It also checks the unfilled tail.
+
+## Consistency
+
+`paxos_consistent` consumes the message array and the same quorum nodes
+used during expansion. It uses both fields of each member entry. It scans
+votes, tests each quorum for a matching vote from every member and rejects
+two different chosen values. A successful quorum must contain a vote by
+the original model's `quorum_intersection` assumption. Thus candidate
+ballots and values can come directly from the vote rows, even in arbitrary
+states. The ABI represents `none` by zero.
+
+[ConsistentLink.lean.in](ConsistentLink.lean.in) proves equivalence to
+`Paxos.Consistency` for the bytes of the linked function, including both
+nested scans. [ConsistentTest.c](ConsistentTest.c) independently quantifies
+over all values and ballots on 4,096 random inputs, including 2,424
+conflicting states.
+
+## Individual assembly routines
+
+| Function | Inputs | Result |
+| --- | --- | --- |
+| `paxos_request` | Raw messages, tag, ballot, value and one output slot | Emits a prepare or proposal on a fresh positive ballot. It scans for an existing request with the same tag and ballot, regardless of value. |
+| `paxos_responses` | Raw messages, one acceptor's key and three map entries, phase and one spare slot per input message | Emits every enabled promise or every enabled vote for that acceptor. |
+| `paxos_allowed` | Raw messages, candidate ballot and value, and one triple per acceptor giving its key, selection bit and quorum bit | Returns whether the selected replies cover the quorum and allow this value. The nested loops compute the highest prior ballot overall and the highest one matching the candidate. |
+
+The first two functions return a pointer just past the rows written and
+preserve untouched slots. One call implements the complete 1a, 1b or 2b
+action for a fixed label. Phase 2a uses both the eligibility test and request
+function for the candidate combinations.
+
+## Scope of the proofs
+
+For the individual routines, [Quorum.lean](Quorum.lean) enumerates action labels and the outer Phase 2a
+choices of value, quorum and selected acceptor set. [PaxosRows.lean](PaxosRows.lean)
+describes the encoding of input arrays and decoding of successors. These
+operations are represented by Lean functions in the proof. The C tests invoke
+the individual functions directly. The full executable uses the fused
+expansion routine described above.
+
+A message or successor row occupies five 64-bit words giving its tag, ballot,
+acceptor key, prior ballot and optional value key. Tags 1, 2, 3 and 4 stand for
+1a, 2a, 1b and 2b respectively. Unused fields are zero. Input messages follow
+the model's enumeration order. The `Codec` must round-trip acceptors and
+optional values, including the distinction between no value and a value.
+
+Each output row represents a change relative to the **same unchanged parent**.
+Decoding inserts the row's message. A promise additionally writes the maximum
+ballot. A vote writes the maximum ballot, vote ballot and value. For example,
+two enabled votes produce two distinct successor records. The second vote
+does not build on the first successor.
+
+## Proof statements and bounds
+
+[Linked.lean.in](Linked.lean.in) contains `linked_prepare`, `linked_responders`
+and `linked_proposals`. They connect the linked symbols to the exact ordered
+lists of the extracted actions, including multiplicity. For Phase 2a the
+theorem specifies both ABI calls and composes their results with the Lean
+enumeration. [Quorum.lean](Quorum.lean) proves `actions_eq` and `transitions_eq`
+for the row specifications used by these calls. The latter is an equality
+with `Paxos.enumerableTransitionSystem` at the Lean level.
+
+- Ballot comparisons require `maxBallot + 2 ≤ 2^63`.
+- Counts must fit in a word. The proposal scan also requires the message
+  array's byte length to be less than `2^64`. Calls require the stated
+  readable inputs, writable output slots and ABI frame.
+- The model abstracts message sets through `TSet`, whose interface supplies
+  no law for `filter`. The Phase 2a proof uses `FiltersInOrder`. The lemma
+  `ordList_filter` discharges it by definition for the example's `OrdList`
+  instance at arbitrary parameter sizes.
+
+The driver also checks the generic online FIFO storage theorem in
+[DispatchOnline.lean.in](../../../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Snapshots/DispatchOnline.lean.in).
+To connect `linked_query` to an unbounded sequence of Paxos requests,
+the remaining model obligations include the catalog of keys in discovery
+order, the initial storage layout and preservation of the cache and
+writable candidate space between requests.

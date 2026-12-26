@@ -1,0 +1,104 @@
+module
+
+public import PruneRecheck
+public import OuterSearch
+import all Lasso.InternNat.Check
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Driver
+open GenericLace.Native DriveImage GenericLasso.Interned.Loop GenericLasso.Interned.Boundary
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Lasso Lasso.InternNat
+open GenericLasso.Interned.Prune (Batch Storage queue cursor schedule)
+open GenericLasso.Interned.Recheck
+open GenericLasso.Interned.Stack (endAt)
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 16384
+attribute [local instance] DriveImage.layout
+
+variable {σ : Type u} {L : Type w} {μ : Type x} [BEq σ] [Hashable σ]
+
+structure Initial (σ : Type u) [BEq σ] [Hashable σ] where
+  pool : Storage σ
+  base : W
+  old : W
+  first : W
+  tailPtr : W
+  roots : List σ
+  extra : Region
+
+namespace Initial
+
+variable (host : Host μ) (c : Arena σ L) (i : Initial σ)
+
+/-- Enough room even if every vertex generates work. This is computed
+from the property and arena size before the first expansion. -/
+def reserve := c.d.keys.length * (Prune.Budget.perVertex c.cs 0 - 1)
+
+structure Ready : Prop where
+  fresh : c.prior = 0
+  unrestricted : c.committed = 0
+  allowed : i.roots ⊆ c.d.keys
+  length : i.roots.length < 2 ^ 61
+  valid : i.pool.Valid c.d.keys []
+  headers : reserve c + c.d.keys.length ≤ i.pool.headers.length
+  slots : reserve c + c.d.keys.length ≤ i.pool.slots.length
+  counter : reserve c + c.d.keys.length < 2 ^ 64
+
+def round : Round σ :=
+  ⟨c.d.keys,0,fun _ => 0,i.first,[],[],[],i.pool,reserve c,i.extra⟩
+
+/-- Caller memory. Both queue cursors start without any candidate.
+A valid root array may have any length, including zero. -/
+def memory (m : μ) : Region :=
+  header c.pass 0 c.dfs ⋆ (wordAt (c.pass+176) i.tailPtr ⋆
+    (c.idle i.base (endAt i.base i.roots.length 8) i.old c.prior (fun _ => 0) ⋆
+      (c.rootArray i.base i.roots ⋆ ((wordAt (c.pass+168) 0 ⋆ i.pool.heap c.pass c.ptr c.d.keys []) ⋆
+        (host.store m ⋆ (Keep.tags c.ptr (fun _ => 0) c.d.keys ⋆
+          (wordAt (c.pass+184) 0 ⋆ (wordAt (c.pass+256) i.first ⋆ i.extra))))))))
+
+variable {host c i} {m : μ} {t : MachineData} {ra : Int64} [Inhabited σ]
+
+theorem launch (h : call t ra c.pass (i.memory host c m)) :
+    Eventually (step1 code.toExecutable) (started t ra c.pass 0 c.dfs
+      (c.loop streettInitAuxF [] [] i.old (c.unread i.base i.roots ⋆
+        (emp ⋆ (i.round c).body host c i.pool [] m)))) (enter t) := by
+  rw [memory] at h
+  rw [c.initial]
+  simp only [Round.body,Round.work,Round.other,round,cursor,List.nil_append,queue,Prune.head,
+    Prune.nodes,sep_emp,emp_sep]
+  rw [sep_assoc (wordAt (c.pass+176) _),sep_comm_l _ (wordAt (c.pass+176) _),sep_comm_l _ (wordAt (c.pass+176) _)]
+  exact linked_begin _ h
+
+private theorem close_frame (I A T Q H S K G F E : Region) :
+    I ⋆ ((A ⋆ emp) ⋆ ((T ⋆ (Q ⋆ H)) ⋆ (S ⋆ (K ⋆ (G ⋆ (F ⋆ E)))))) =
+      (G ⋆ (F ⋆ (T ⋆ Q))) ⋆ (I ⋆ (H ⋆ (K ⋆ (S ⋆ (A ⋆ E))))) := by
+  rw [sep_emp]
+  ac_rfl
+
+omit [Inhabited σ] in
+theorem wait (h : i.Ready c) {a : StreettAuxF σ} {z : MachineState}
+    (count : a.live.size+a.dead.size ≤ c.d.keys.length)
+    (out : (i.round c).ended host c (c.rootArray i.base i.roots ⋆ emp) (none,a,m) z) :
+    waiting host c (c.rootArray i.base i.roots ⋆ i.extra) (.ofNat 64 (a.live.size+a.dead.size))
+      (reserve c) (a.live.size+a.dead.size) a.pending.toList m z := by
+  obtain ⟨_,u,link,caller,s,xs,_,root,last,old,progress,_,pc,inv⟩ := out
+  let w : Waiting σ :=
+    {pool := s, gen := 0, tag := fun _ => 0, member := fun _ => true, first := i.first,
+      tailPtr := cursor (c.pass+168) xs, root, last, old,
+      prev := .ofNat 64 c.committed, status := Stack.status a.liveIndex a.dead}
+  refine ⟨w,xs,u,link,caller,?_,progress.order,pc,?_⟩
+  · have bound := h.counter
+    refine ⟨?_,Nat.le_trans (Nat.le_add_right _ _) progress.headers,
+      Nat.le_trans (Nat.le_add_right _ _) progress.slots,by omega,?_,Tags.initial _,rfl⟩
+    · simpa only [round,List.append_nil] using progress.valid
+    · change 0 + reserve c < 2^64
+      omega
+  · simp only [Round.body,Round.work,Round.other,round,List.append_nil] at inv
+    rw [close_frame,Arena.exhausted,h.fresh,Nat.zero_add,c.completed_first] at inv
+    exact inv
+
+end Initial
+end GenericLasso.Interned.@ARCH@.Driver

@@ -1,0 +1,76 @@
+module
+
+public import PathBuilderFirst
+public import PathBuilderConnector
+public import WitnessRoute
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path.Build
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Stitch
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+open GenericLasso.Interned.Stack (endAt)
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
+  (d : Network σ) (req : Request σ) (stamp : W) (x : Control)
+  (w : Scratch σ)
+
+omit [LawfulBEq σ] [LawfulHashable σ] in
+theorem linked_reconstruct_finish (prior : W) (done : List σ) (slots : List W)
+    (pos : Position d.base done.dropLast.length x)
+    (a : Activation) (s : MachineState) (wait : Waiting d x prior 0 w (output d done slots) a s) :
+    Run d.g d.ptr d.p (Completed d done.dropLast) a s := by
+  obtain ⟨extra,eq⟩ := retainOutput done d.ptr slots
+  obtain ⟨loc,ret⟩ := wait
+  let body := wordsAt d.base (done.dropLast.map d.ptr ++ extra)
+  have cut : layoutAt d x w (output d done slots ⋆ a.frame d.p) =
+      layoutAt d x w body ⋆ a.frame d.p := by
+    unfold layoutAt fields Bfs.storage output saved body
+    rw [eq]
+    ac_rfl
+  rw [cut] at loc
+  refine Run.chain (onDone (a.caller d.p) prior _ s loc ret) ?_
+  intro u full
+  refine Run.chain (a.finish d.p u full) ?_
+  intro z ok
+  exact .done ⟨prior,x,w,extra,pos,ok⟩
+
+omit [LawfulBEq σ] [LawfulHashable σ] in
+theorem start (n : Nat) (fit : n ≤ 128) (slots : List W) (a : Activation) (initial : a.phase = 0)
+    (call : a.Called d.p
+      (layoutAt d (init (d.ptr d.g.anchor) d.base n) w (wordsAt d.base slots))) :
+    let x := init (d.ptr d.g.anchor) d.base n
+    Eventually (step1 code.toExecutable)
+      (Waiting d x 0 (d.g.beginAt n).phase w (output d [] slots) a) (entry a.orig) := by
+  intro x
+  refine eventually_trans _ _ _ _ (a.activate d.p call) ?_
+  rintro ⟨t,pc⟩ ⟨hpc,live⟩
+  dsimp only at hpc live
+  rw [initial] at hpc
+  subst pc
+  let out := output d [] slots
+  have cut : layoutAt d x w (wordsAt d.base slots) ⋆ a.frame d.p =
+      layoutAt d x w (out ⋆ a.frame d.p) := by
+    simp only [out,output,saved,List.map_nil,List.nil_append]
+    unfold layoutAt fields Bfs.storage
+    ac_rfl
+  change (a.caller d.p).Live a.mode (layoutAt d x w (wordsAt d.base slots) ⋆ a.frame d.p) t at live
+  rw [cut] at live
+  refine eventually_trans _ _ _ _ (Build.initial (a.caller d.p) a.mode _ t live) ?_
+  intro u send
+  have go := stitch d x w .init out a ⟨a.frame d.p,by simp [Reply.body,emp_sep]⟩ u send
+  obtain ⟨_,_,_,phase,_⟩ := d.initial n fit
+  change (x.step .init).2.word = _ at phase
+  rw [phase] at go
+  exact go
+
+end GenericLasso.Interned.@ARCH@.Path.Build

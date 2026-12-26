@@ -1,0 +1,164 @@
+module
+
+public import PruneOutcome
+public import Raw
+import all Lasso.InternNat.Check
+import all Kraken.Separation
+
+/-! The only external service of the search binary supplies a model
+row. The model has no obligation to filter it, perform DFS, manipulate
+the queue, check acceptance, or produce a witness. -/
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Driver
+open GenericLace.Native DriveImage GenericLasso.Interned.Loop GenericLasso.Interned.Boundary
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Lasso Lasso.InternNat
+
+set_option maxHeartbeats 2000000
+set_option maxRecDepth 16384
+attribute [local instance] DriveImage.layout
+
+variable {σ : Type u} {L : Type w} {μ : Type x} [BEq σ] [Hashable σ]
+
+structure Host (μ : Type x) where
+  image : Executable
+  includesSearch : ∀ post s, Eventually (step1 code.toExecutable) post s →
+    Eventually (step1 image) post s
+  caller : MachineData → Int64 → Prop
+  store : μ → Region
+
+def rowBuffer (c : Arena σ L) (base : W) (raw : Row σ) : Region :=
+  Keep.raw c.ptr (Input.optsPresent raw) base (Input.items raw) ⋆
+    (wordAt (c.pass+240) base ⋆ (wordAt (c.pass+248) (.ofNat 64 (Input.items raw).length)))
+
+/-- The caller owns its table and temporary row buffer. On re-entry it
+exposes the requested row in the same format as Search.input. -/
+def Supplies (host : Host μ) (c : Arena σ L) (raw : μ → σ → Row σ × μ) : Prop :=
+  ∀ (m : μ) (q : σ), q ∈ c.d.keys →
+    ∀ (f : W) (h n : Nat) (R : Region) (t : MachineData) (ra : Int64) (s : MachineState),
+    host.caller t ra →
+    returned t ra 1 (header c.pass 1 f ⋆ (c.request q f h n ⋆
+      (wordAt (c.pass+136) (.ofNat 64 c.committed) ⋆ (host.store m ⋆ R)))) s →
+    Eventually (step1 host.image) (fun z =>
+      ∃ (ra' : Int64) (base : W) (T : Region),
+        z = enter z.data ∧ host.caller z.data ra' ∧
+        (∀ mem, (rowBuffer c base (raw m q).1 ⋆ T) mem → host.store (raw m q).2 mem) ∧
+        call z.data ra' c.pass (header c.pass 1 f ⋆ (c.request q f h n ⋆
+          (wordAt (c.pass+136) (.ofNat 64 c.committed) ⋆
+          ((rowBuffer c base (raw m q).1 ⋆ T) ⋆ R))))) s
+
+/-- All tags are local to the checker. A raw row may include successors
+outside the current candidate. -/
+structure Rows (host : Host μ) (c : Arena σ L) (expand : μ → σ → Expansion σ × μ)
+    (keys : List σ) (g : W) (tag : σ → W) where
+  raw : μ → σ → Row σ × μ
+  supply : Supplies host c raw
+  input : ∀ (_m : μ) q, q ∈ c.d.keys → W → Input σ
+  correct : ∀ m q (known : q ∈ c.d.keys) base,
+    let i := input m q known base
+    (raw m q).2 = (expand m q).2 ∧ i.xs.length ≤ c.d.degree ∧
+    payload c i = rowBuffer c base (raw m q).1 ⋆
+      (Keep.tags c.ptr tag keys ⋆ wordAt (c.pass+184) g) ∧
+    ∀ f h n, c.response q f h n i.output = c.response q f h n (expand m q).1
+
+private theorem shrink {t : MachineData} {ra : Int64} {p phase f : W} {P Q : Region}
+    (arg : Called t ra p phase f P) (imp : ∀ mem, P mem → Q mem) :
+    Called t ra p phase f Q := by
+  obtain ⟨⟨a,b,mem⟩,arg⟩ := arg
+  refine ⟨⟨a,b,?_⟩,arg⟩
+  repeat rw [←sep_assoc] at mem
+  repeat rw [←sep_assoc]
+  exact sep_mono (fun _ z => z) imp mem
+
+variable {host : Host μ} {c : Arena σ L} {expand : μ → σ → Expansion σ × μ}
+  {keys : List σ} {g : W} {tag : σ → W}
+
+theorem Rows.exchange (rows : Rows host c expand keys g tag)
+    {t u : MachineData} {ra link : Int64} {s : MachineState}
+    {m : μ} (q : σ) (known : q ∈ c.d.keys) (f : W) (h n : Nat) (saved R : Region)
+    (room : n + c.d.degree ≤ c.capacity)
+    (restriction : ∃ T, saved = wordAt (c.pass+136) (.ofNat 64 c.committed) ⋆ T)
+    (caller : host.caller t ra) (inv : nested t ra c.pass u link)
+    (ret : Returned u link c.pass 1 f
+      (c.request q f h n ⋆ (saved ⋆ (host.store m ⋆ (Keep.tags c.ptr tag keys ⋆
+        (wordAt (c.pass+184) g ⋆ (R ⋆ saves t ra)))))) s) :
+    Eventually (step1 host.image) (fun z =>
+      ∃ t' ra', host.caller t' ra' ∧ started t' ra' c.pass 1 f
+        (c.response q f h n (expand m q).1 ⋆ (saved ⋆ (host.store (expand m q).2 ⋆
+          (Keep.tags c.ptr tag keys ⋆ (wordAt (c.pass+184) g ⋆ R))))) z) s := by
+  obtain ⟨T,rfl⟩ := restriction
+  let F := T ⋆ (Keep.tags c.ptr tag keys ⋆ (wordAt (c.pass+184) g ⋆ R))
+  have split : (c.request q f h n ⋆ ((wordAt (c.pass+136) (.ofNat 64 c.committed) ⋆ T) ⋆
+        (host.store m ⋆ (Keep.tags c.ptr tag keys ⋆ (wordAt (c.pass+184) g ⋆ (R ⋆ saves t ra)))))) =
+      (c.request q f h n ⋆ (wordAt (c.pass+136) (.ofNat 64 c.committed) ⋆
+        (host.store m ⋆ F))) ⋆ saves t ra := by unfold F; ac_rfl
+  rw [split] at ret
+  refine eventually_trans _ _ _ _ (host.includesSearch _ _ (leave_request inv ret)) ?_
+  intro z hz
+  refine eventually_trans _ _ _ _ (rows.supply m q known f h n F t ra z caller hz) ?_
+  rintro w ⟨ra',base,U,entry',caller',store,arg⟩
+  let i := rows.input m q known base
+  obtain ⟨same,size,layout,response⟩ := rows.correct m q known base
+  let J := (wordAt (c.pass+136) (.ofNat 64 c.committed) ⋆ T) ⋆ (U ⋆ R)
+  have rearrange : (wordAt (c.pass+136) (.ofNat 64 c.committed) ⋆
+      ((rowBuffer c base (rows.raw m q).1 ⋆ U) ⋆ F)) = payload c i ⋆ J := by
+    unfold i
+    rw [layout]
+    unfold F J
+    ac_rfl
+  rw [rearrange] at arg
+  rw [entry']
+  refine eventually_weaken _ _ _ _ ?_ (host.includesSearch _ _
+    (linked_answer c i q h n (Nat.le_trans (Nat.add_le_add_left size _) room) arg))
+  rintro y ⟨pc,nested',called⟩
+  refine ⟨w.data,ra',caller',pc,nested',?_⟩
+  unfold i at called
+  rw [response,layout] at called
+  rw [←same]
+  apply shrink called
+  intro mem initial
+  unfold J at initial
+  have move (A B C D E G H I : Region) :
+      ((A ⋆ ((B ⋆ (C ⋆ D)) ⋆ (E ⋆ (G ⋆ H)))) ⋆ I) =
+      (A ⋆ (E ⋆ ((B ⋆ G) ⋆ (C ⋆ (D ⋆ H))))) ⋆ I := by ac_rfl
+  rw [move] at initial
+  exact sep_mono (fun _ => sep_mono (fun _ z => z) (fun _ => sep_mono (fun _ z => z)
+    (fun _ => sep_mono store (fun _ z => z)))) (fun _ z => z) initial
+
+open GenericLasso.Interned.Recheck
+
+def Rows.initial
+    (legal : ∀ m q, q ∈ c.d.keys → Legal c.d c.cs (expand m q).1.val)
+    (supply : Supplies host c (fun m q => ((expand m q).1.val,(expand m q).2))) :
+    Rows host c expand c.d.keys 0 (fun _ => 0) where
+  raw := fun m q => ((expand m q).1.val,(expand m q).2)
+  supply := supply
+  input := fun m q known base => Input.ofRow base (legal m q known) (Tags.initial _)
+  correct := by
+    intro m q known base
+    refine ⟨rfl,Input.ofRow_size _ _ _,?_,Input.ofRow_initial _ _ _ c q⟩
+    simp only [payload,Input.ofRow,rowBuffer]
+    ac_rfl
+
+variable [Inhabited σ] [LawfulBEq σ] [LawfulHashable σ]
+
+def Rows.candidate (source : Prune.ExpansionFn σ L μ)
+    (b : Candidate σ) (prior : Nat)
+    (space : b.states.toList.length ≤ c.d.limit)
+    (counter : prior + b.states.toList.length < 2 ^ 64)
+    (legal : ∀ m q, q ∈ b.states.toList → Legal c.d c.cs (source m (b.region c.cs) q).1)
+    (tags : Tags c.d.keys g tag b.states.contains)
+    (supply : Supplies host (c.candidate b prior space counter)
+      (fun m q => source m (b.region c.cs) q)) :
+    Rows host (c.candidate b prior space counter) (restricted c.cs source b) c.d.keys g tag where
+  raw := fun m q => source m (b.region c.cs) q
+  supply := supply
+  input := fun m q known base => Input.ofRow base (legal m q known) tags
+  correct := by
+    intro m q known base
+    refine ⟨rfl,Input.ofRow_size _ (legal m q known) tags,?_,
+      Input.ofRow_restricted base c.cs source b m q (legal m q known) tags _⟩
+    simp only [payload,Input.ofRow,rowBuffer]
+    ac_rfl
+
+end GenericLasso.Interned.@ARCH@.Driver

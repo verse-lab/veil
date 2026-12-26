@@ -1,0 +1,29 @@
+module
+
+public import DispatchLink
+public import LinkedImage
+import Lean
+
+public section
+
+namespace LaceImage
+open GenericLace.Native.@ISA@ GenericLace.Native.Snapshots.@ISA@.Dispatch
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout InternImage.layout
+
+theorem connected : Connected code := by
+  let k := (prog code).findIdx (·.isLabel "intern_entry")
+  exact connect code (code.drop bridge.length) (by decide +kernel)
+    InternImage.embedded (by decide +kernel) k (by decide +kernel)
+    (by decide +kernel) (by decide +kernel)
+
+end LaceImage
+
+open Lean in
+run_meta do
+  let used ← collectAxioms ``LaceImage.connected
+  unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+    throwError "Unexpected axioms in LaceImage.connected: {used}"
+  IO.println s!"@ISA@ LaceImage.connected uses {used}"

@@ -1,0 +1,158 @@
+module
+
+public import ControlApply
+public import ControlABI
+public import ControlMemory
+public import ControlFinish
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Controller
+open GenericLace.Native GenericLace.Native.Snapshots GenericLace.Native.@ISA@
+open GenericLace.Native.Snapshots.@ISA@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Input Snapshot
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+variable (tail : Program) [Kraken.WellFormedLayout (prog (provider tail))]
+variable {orig : MachineData} {r : Runtime} {m : Mem 64} {t : MachineState}
+  {parent ptr : W} {op : Row} {ss maps updated : List Slot} {xs msgs ys : List Row}
+  {old sz n : W} {F : Input.Heap}
+
+private theorem workStack :
+    working r parent ptr op ss xs old sz n maps msgs (F ⋆ returnSlot orig) =
+      stackFrame orig 0 (working r parent ptr op ss xs old sz n maps msgs F) := by
+  rw [working,leaf,working,sep_assoc,sep_comm_l]
+
+theorem doMaps {result : W}
+    (ready : CallReady orig) (fields : Fields r parent ss xs F)
+    (bound : ss.length < 2 ^ 64) (len : maps.length = ss.length)
+    (same : updated.length = ss.length) (cap : r.remaining.toNat < 2 ^ 63)
+    (space : (size ss xs).toNat + 64 ≤ r.remaining.toNat)
+    (callMaps : MapsABI (provider tail) op ss updated result)
+    (mem : working r parent ptr op ss xs old sz n maps msgs (F ⋆ returnSlot orig) m)
+    (start : Picked tail orig r parent ptr m t) :
+    Run tail t (fun u => ∃ v, Result tail orig r v @call:maps@ result u ∧
+      working r parent ptr op ss xs ptr sz n updated msgs (F ⋆ returnSlot orig) v) := by
+  obtain ⟨slot,stored⟩ := rememberOp_mem mem
+  have length := (parentReads stored).1
+  have readable := stored
+  rw [working,sep_assoc] at readable
+  have prepare := prepareMaps tail ⟨_,slot⟩ length (fields.remaining.cell readable)
+    (fields.candidate.cell readable) (fields.acceptors.cell readable) cap space start
+  obtain ⟨G,eq⟩ := focusMaps r parent ptr op ss xs sz n msgs F
+  have abi := callMaps (parent+32) ptr (r.candidate+32) maps len (len ▸ bound) G
+  rw [len] at abi
+  rw [workStack, eq maps len] at stored
+  refine eventually_trans _ _ _ _ prepare ?_
+  intro u armed
+  refine eventually_weaken _ _ _ _ ?_
+    (invoke tail (k:=@call:maps@) rfl ready stored abi armed)
+  rintro w ⟨v,res,done⟩
+  rw [workStack,eq updated same]
+  exact ⟨v,res,done⟩
+
+theorem doInsert {result : W}
+    (ready : CallReady orig) (fields : Fields r parent ss xs F)
+    (bound : xs.length < 2 ^ 64) (len : maps.length = ss.length)
+    (space : xs.length + 1 ≤ msgs.length)
+    (callInsert : InsertABI (provider tail) op xs ys)
+    (mem : working r parent ptr op ss xs ptr sz n maps msgs (F ⋆ returnSlot orig) m)
+    (start : Result tail orig r m @call:maps@ result t) :
+    Run tail t (fun u => ∃ v,
+      Result tail orig r v @call:insert@ (endAt (source r.candidate maps) ys) u ∧
+      working r parent ptr op ss xs ptr sz n maps (ys ++ msgs.drop ys.length)
+        (F ⋆ returnSlot orig) v) := by
+  have readable := mem
+  rw [working,sep_assoc] at readable
+  have width : stride maps = stride ss := by rw [stride,stride,len]
+  have prepare := prepareInsert tail (fields.context.cell readable)
+    (fields.candidate.cell readable) (fields.width.cell readable)
+    (parentReads mem).2.2 (fields.count.cell readable) (fields.start.cell readable) start
+  obtain ⟨G,eq⟩ := focusInsert r parent ptr op ss xs sz n maps F
+  have abi := callInsert (source parent ss) ptr (source r.candidate maps) msgs space bound G
+  rw [workStack,eq msgs] at mem
+  refine eventually_trans _ _ _ _ prepare ?_
+  intro u armed
+  rw [← width] at armed
+  refine eventually_weaken _ _ _ _ ?_
+    (invoke tail (k:=@call:insert@) rfl ready mem abi armed)
+  rintro w ⟨v,res,done⟩
+  rw [workStack,eq]
+  exact ⟨v,res,done⟩
+
+private theorem changed {ss maps : List Slot} {xs ys : List Row}
+    (len : maps.length = ss.length) (more : ys.length = xs.length ∨ ys.length = xs.length+1) :
+    changedCount (.ofNat 64 xs.length) (size ss xs) (size maps ys) =
+      .ofNat 64 ys.length := by
+  unfold changedCount Snapshot.size stride
+  rw [len]
+  rcases more with same|larger
+  · rw [same,if_pos rfl]
+  rw [larger,BitVec.ofNat_add]
+  split
+  · bv_omega
+  · rfl
+
+theorem doFinish (fields : Fields r parent ss xs F)
+    (len : maps.length = ss.length) (more : ys.length = xs.length ∨ ys.length = xs.length+1)
+    (mem : working r parent ptr op ss xs ptr sz n maps (ys ++ msgs.drop ys.length) (F ⋆ returnSlot orig) m)
+    (start : Result tail orig r m @call:insert@ (endAt (source r.candidate maps) ys) t) :
+    Run tail t (fun u => ∃ v, At tail orig r v @pc:model_emit@ u ∧
+      working r parent ptr op ss xs ptr (size maps ys) (.ofNat 64 ys.length)
+        maps (ys ++ msgs.drop ys.length) (F ⋆ returnSlot orig) v) := by
+  obtain ⟨slot,first,whereCount,written⟩ := writableHeader mem (size maps ys) (.ofNat 64 ys.length)
+  obtain ⟨old,lastCount,_⟩ := parentReads first
+  rw [working,sep_assoc] at first mem
+  have prep := computed tail (fields.candidate.cell mem) ⟨_,slot⟩
+    (by rw [Snapshot.count]; exact fields.source.cell first)
+    (by rw [Snapshot.count]; exact lastCount)
+    (by rw [Snapshot.count]; exact old) start
+  rw [Snapshot.count,changed len more] at prep
+  refine eventually_trans _ _ _ _ prep ?_
+  intro u h
+  exact eventually_weaken _ _ _ _ (fun _ done => ⟨_,done,written⟩)
+    (record tail ⟨_,whereCount⟩ h)
+
+def delivered (r : Runtime) (parent ptr : W) (op : Row) (ss : List Slot) (xs : List Row)
+    (updated : List Slot) (ys msgs : List Row) (F : Input.Heap) :=
+  F ⋆ (wordAt (r.context+112) ptr ⋆ (dataAt parent (pack ss xs) ⋆
+    (rowAt ptr op ⋆ (dataAt r.candidate (pack updated ys) ⋆
+      rowsAt (endAt (source r.candidate updated) ys) (msgs.drop ys.length)))))
+
+theorem delivery :
+    working r parent ptr op ss xs ptr (size updated ys) (.ofNat 64 ys.length)
+      updated (ys ++ msgs.drop ys.length) F =
+      delivered r parent ptr op ss xs updated ys msgs F := by
+  simp only [working,delivered,destination,Snapshot.data,rows_append,sep_assoc]
+
+/-- From a selected change, call both actual model routines and construct
+the candidate in the interner's own memory representation. The old parent
+and the unused tail of the output area remain intact. -/
+theorem deliver {result : W}
+    (ready : CallReady orig) (fields : Fields r parent ss xs F)
+    (bound : ss.length < 2 ^ 64) (short : xs.length < 2 ^ 64)
+    (len : maps.length = ss.length) (same : updated.length = ss.length)
+    (more : ys.length = xs.length ∨ ys.length = xs.length+1)
+    (cap : r.remaining.toNat < 2 ^ 63) (space : (size ss xs).toNat + 64 ≤ r.remaining.toNat)
+    (room : xs.length+1 ≤ msgs.length)
+    (callMaps : MapsABI (provider tail) op ss updated result)
+    (callInsert : InsertABI (provider tail) op xs ys)
+    (mem : working r parent ptr op ss xs old sz n maps msgs (F ⋆ returnSlot orig) m)
+    (start : Picked tail orig r parent ptr m t) :
+    Run tail t (fun u => ∃ v, At tail orig r v @pc:model_emit@ u ∧
+      delivered r parent ptr op ss xs updated ys msgs (F ⋆ returnSlot orig) v) := by
+  refine eventually_trans _ _ _ _
+    (doMaps tail ready fields bound len same cap space callMaps mem start) ?_
+  rintro a ⟨_,mapped,mem'⟩
+  refine eventually_trans _ _ _ _
+    (doInsert tail ready fields short same room callInsert mem' mapped) ?_
+  rintro b ⟨_,inserted,mem''⟩
+  refine eventually_weaken _ _ _ _ ?_ (doFinish tail fields same more mem'' inserted)
+  rintro c ⟨v,res,done⟩
+  rw [delivery] at done
+  exact ⟨v,res,done⟩
+
+end PaxosNative.@ISA@.Controller

@@ -1,0 +1,147 @@
+module
+
+public import ControlCheck
+public import ControlMemory
+public import ControlABI
+public import ControlCache
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Controller
+open GenericLace.Native GenericLace.Native.Snapshots GenericLace.Native.@ISA@
+open GenericLace.Native.Snapshots.@ISA@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Input Snapshot
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+structure Domain where
+  stable : W
+  first : W
+  clear : W
+  labels : W
+  values : W
+  quorums : W
+  selections : W
+  links : Input.Heap
+
+structure Header where
+  rows : W
+  stop : W
+  count : W
+
+def Header.heap (h : Header) (p : W) : Input.Heap :=
+  wordAt p h.rows ⋆ (wordAt (p+8) h.stop ⋆ wordAt (p+16) h.count)
+
+def header (parent : W) (ss : List Slot) (xs : List Row) : Header :=
+  ⟨source parent ss,endAt (source parent ss) xs,.ofNat 64 xs.length⟩
+
+def immutable (d : Domain) (r : Runtime) (ss : List Slot) : Input.Heap :=
+  wordAt (r.context+24) (.ofNat 64 ss.length) ⋆
+  (wordAt (r.context+64) d.stable ⋆ (wordAt (r.context+72) d.first ⋆
+  (wordAt (r.context+96) (stride ss) ⋆ (wordAt (r.context+104) d.clear ⋆ d.links))))
+
+def layoutFields (d : Domain) (r : Runtime) (parent : W) (ss : List Slot) (xs : List Row) :=
+  (header parent ss xs).heap r.context ⋆ (immutable d r ss ⋆ Maps.slotsAt d.stable ss)
+
+def voting (d : Domain) (r : Runtime) (parent : W) (ss : List Slot) (xs : List Row)
+    (qs : List Agreement.Members) : Agreement.Input :=
+  ⟨r.context, source parent ss, xs, d.quorums, qs, ss.length,layoutFields d r parent ss xs⟩
+
+def view (d : Domain) (r : Runtime) (parent : W) (ss : List Slot) (xs : List Row)
+    (pars : Parameters) : View :=
+  ⟨r.context,source parent ss,d.labels,d.values,d.quorums,d.selections,pars,xs,
+    layoutFields d r parent ss xs⟩
+
+def cacheArea (d : Domain) (r : Runtime) (last cached : W) (spare : List Row) :=
+  wordAt (r.context+80) last ⋆ (wordAt (r.context+88) cached ⋆ rowsAt d.first spare)
+
+def buffers (d : Domain) (r : Runtime) (parent : W) (ss : List Slot) (xs : List Row)
+    (h : Header) (slots : List Slot) (F : Input.Heap) :=
+  F ⋆ (h.heap r.context ⋆ (immutable d r ss ⋆ (rowAt d.clear Protocol.copy ⋆
+    (Maps.slotsAt d.stable slots ⋆ dataAt parent (pack ss xs)))))
+
+def stack (orig : MachineData) : Input.Heap :=
+  Reserve 48 (@{orig.regs.rsp.toBitVec - 8 - 8|orig.regs.SP.toBitVec}@)
+
+theorem deep (orig : MachineData) (F : Input.Heap) :
+    stackFrame orig 48 F = returnSlot orig ⋆ (stack orig ⋆ F) := by
+  @{rfl|simp only [stackFrame,returnSlot,emp_sep,stack]}@
+
+variable {d : Domain} {r : Runtime} {parent : W} {ss slots : List Slot} {xs : List Row}
+  {F : Input.Heap} {h : Header} {m : Mem 64}
+
+private theorem shuffle {P Q : Input.Heap} {mem : Mem 64} (p : P mem) (eq : P = Q) : Q mem :=
+  eq ▸ p
+
+theorem resetHeader (mem : buffers d r parent ss xs h slots F m) :
+    Setup r parent (.ofNat 64 xs.length) (size ss xs) (stride ss) d.stable
+      (.ofNat 64 ss.length) d.clear m ∧
+    buffers d r parent ss xs (header parent ss xs) slots F
+      (update r parent (.ofNat 64 xs.length) (size ss xs) (stride ss) m) := by
+  simp only [buffers,Header.heap,immutable,Snapshot.data,sep_assoc] at mem
+  repeat rw [sep_comm_l _ (wordAt (r.context+16) _)] at mem
+  have a := Mem.storeInt_sep _ 8 _ _ _ ⟨mem,Int.toBytes_length _ _⟩
+    (BitVec.ofNat 64 xs.length).toInt
+  repeat rw [sep_comm_l _ (wordAt (r.context+8) _)] at a
+  have b := Mem.storeInt_sep _ 8 _ _ _ ⟨a,Int.toBytes_length _ _⟩
+    (size ss xs + parent + 24).toInt
+  repeat rw [sep_comm_l _ (wordAt r.context _)] at b
+  have c := Mem.storeInt_sep _ 8 _ _ _ ⟨b,Int.toBytes_length _ _⟩ (stride ss + (parent+32)).toInt
+  refine ⟨⟨?_,⟨_,_,mem⟩,?_,⟨_,_,a⟩,?_,⟨_,_,b⟩,?_,?_,?_⟩,?_⟩
+  · repeat rw [sep_comm_l _ (wordAt (parent+24) _)] at mem
+    exact ⟨_,mem⟩
+  · repeat rw [sep_comm_l _ (wordAt parent _)] at a
+    exact ⟨_,a⟩
+  · repeat rw [sep_comm_l _ (wordAt (r.context+96) _)] at b
+    exact ⟨_,b⟩
+  · repeat rw [sep_comm_l _ (wordAt (r.context+104) _)] at c
+    exact ⟨_,c⟩
+  · repeat rw [sep_comm_l _ (wordAt (r.context+64) _)] at c
+    exact ⟨_,c⟩
+  · repeat rw [sep_comm_l _ (wordAt (r.context+24) _)] at c
+    exact ⟨_,c⟩
+  · have eq : stride ss + (parent+32) = source parent ss := BitVec.add_comm _ _
+    simp only [buffers,header,Header.heap,immutable,Snapshot.data,update,write,eq,last] at c ⊢
+    have asWord (p x : W) : Eq ((Int.toBytes 8 x.toInt).At p) = wordAt p x := rfl
+    rw [asWord r.context (source parent ss),
+      asWord (r.context+8) (size ss xs + parent + 24),
+      asWord (r.context+16) (.ofNat 64 xs.length)] at c
+    refine shuffle c ?_
+    ac_rfl
+
+theorem exposeCopy (d : Domain) (r : Runtime) (parent : W) (ss : List Slot) (xs : List Row)
+    (F : Input.Heap) (orig : MachineData) :
+    ∃ G, ∀ slots, buffers d r parent ss xs (header parent ss xs) slots (F ⋆ returnSlot orig) =
+      stackFrame orig 0 (Maps.region (parent+32) d.clear d.stable Protocol.copy ss slots ⋆ G) := by
+  refine ⟨F ⋆ ((header parent ss xs).heap r.context ⋆ (immutable d r ss ⋆
+    (wordAt parent (size ss xs) ⋆ (wordAt (parent+24) (.ofNat 64 xs.length) ⋆
+    rowsAt (source parent ss) xs)))),?_⟩
+  intro maps
+  simp only [buffers,Snapshot.data,leaf,Maps.region]
+  ac_rfl
+
+theorem exposeVotes (d : Domain) (r : Runtime) (parent : W) (ss : List Slot) (xs : List Row)
+    (qs : List Agreement.Members) (F : Input.Heap) (orig : MachineData) :
+    ∃ G, buffers d r parent ss xs (header parent ss xs) ss (F ⋆ returnSlot orig) =
+      stackFrame orig 0 ((voting d r parent ss xs qs).live G) := by
+  refine ⟨(F ⋆ Maps.slotsAt (parent+32) ss) ⋆ (rowAt d.clear Protocol.copy ⋆
+    (wordAt parent (size ss xs) ⋆ wordAt (parent+24) (.ofNat 64 xs.length))),?_⟩
+  simp only [buffers,Snapshot.data,leaf,voting,layoutFields,Agreement.Input.live]
+  ac_rfl
+
+theorem exposeExpansion (d : Domain) (r : Runtime) (parent : W) (ss : List Slot) (xs : List Row)
+    (pars : Parameters) (last cached : W) (F : Input.Heap) (orig : MachineData) :
+    ∃ G, ∀ rows,
+      buffers d r parent ss xs (header parent ss xs) ss
+        (((cacheArea d r last cached rows ⋆ F) ⋆ stack orig) ⋆ returnSlot orig) =
+      stackFrame orig 48 ((view d r parent ss xs pars).live d.first rows G) := by
+  refine ⟨(F ⋆ Maps.slotsAt (parent+32) ss) ⋆ (rowAt d.clear Protocol.copy ⋆
+    (wordAt parent (size ss xs) ⋆ (wordAt (parent+24) (.ofNat 64 xs.length) ⋆
+    (wordAt (r.context+80) last ⋆ wordAt (r.context+88) cached)))),?_⟩
+  intro rows
+  simp only [buffers,Snapshot.data,deep,view,layoutFields,View.live,View.fixed,cacheArea]
+  ac_rfl
+
+end PaxosNative.@ISA@.Controller

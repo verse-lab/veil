@@ -1,0 +1,101 @@
+module
+
+public import BoundaryChild
+public import BoundaryResume
+public import ExpansionMemory
+import all Lasso.SCC.StreettPruneFastP
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@
+open GenericLasso.Interned.Boundary GenericLace.Native Lasso Lasso.InternNat PassImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {σ : Type u} {L : Type w} {μ : Type x} [BEq σ] [Hashable σ]
+
+/-- Every expansion, including a zero-length expansion, either returns
+FULL before writing or enters dispatch with the new row materialized.
+Even the empty row retains the provider's actual pointer. -/
+theorem linked_materialize (b : Expanded σ L) (v : b.Valid)
+    (ra : Int64) (R : Mem 64 → Prop) :
+    encoding code = some bytes ∧
+    CallSpec code "lasso_pass"
+      (if b.capacity < b.size then ra else code.toExecutable.addrOf @pc:pass_dispatch@)
+      (fun t => @ABI@.Call 32 (header b.pass 1 b.frame ⋆ b.before R) ra t ∧ ArgU64 t b.pass)
+      (fun t s => if b.capacity < b.size then
+          @ABI@.Ret 32 (header b.pass 4 b.frame ⋆ b.before R) ra t s ∧ RetU64 s 4
+        else Active t ra b.pass 1 b.frame b.frame (b.dispatch R) s)
+      (by decide) := by
+  refine ⟨encoded, ?_⟩
+  have enter := (linked_expand b.row v.cap (b.short v) ra
+    (if b.capacity < b.size then R else b.held R)).2
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at enter ⊢
+  intro t input
+  refine eventually_weaken _ _ _ _ ?_ (enter t input)
+  intro z
+  change z.pc = (if b.capacity < b.size then ra else code.toExecutable.addrOf @pc:pass_dispatch@) ∧ _ → _
+  by_cases full : b.capacity < b.size
+  · simp only [Expanded.before, Expanded.row, ite_eq_left full]
+    exact id
+  simp only [Expanded.row, ite_eq_right full]
+  rintro ⟨pc, active⟩
+  obtain ⟨inside, mem⟩ := inside_iff.mp active
+  refine ⟨pc, inside_iff.mpr ⟨inside, ?_⟩⟩
+  rw [← sep_assoc] at mem ⊢
+  exact sep_mono (fun _ x => x) (fun _ => b.materialize v R) mem
+
+variable [Inhabited σ] [LawfulBEq σ] [LawfulHashable σ]
+
+/-- The entire call for a fresh first successor. The auxiliary state
+in dfsGoM has not yet recorded the row, while the assembly has retained
+it already. The result includes both possible capacity failures. -/
+theorem linked_expand_child (b : First σ L) (v : b.Valid)
+    (succs : σ → Array σ) (edgeMarks : σ → σ → Std.HashSet Nat)
+    (expand : μ → σ → Expansion σ × μ) (m : μ) (rest : List (Frame σ Nat))
+    (ra : Int64) (R : Mem 64 → Prop) :
+    encoding code = some bytes ∧
+    dfsGoM (streettOpsP b.cs b.committed) succs edgeMarks expand m b.pushed (b.parent :: rest) =
+      Dispatch.resume b.cs b.committed b.pushed b.parent b.prior.live.size 0
+        succs edgeMarks expand m rest (.push b.child.target b.child.marks) ∧
+    CallSpec code "lasso_pass" ra
+      (fun t => @ABI@.Call 32 (header b.pass 1 b.frame ⋆ b.before R) ra t ∧ ArgU64 t b.pass)
+      (fun t z => @ABI@.Ret 32 (header b.pass b.result b.top ⋆ b.after R) ra t z ∧ RetU64 z b.result)
+      (by decide) := by
+  have top : b.pushed.dstack.back? = some (b.prior.live.size, 0) := (b.valid v).top
+  have eq := Dispatch.dfs_resume b.cs b.committed b.pushed b.parent b.prior.live.size 0
+    succs edgeMarks expand m rest top
+  have fresh : Dispatch.status b.cs b.committed b.pushed b.parent = .unknown := by
+    rw [Dispatch.status, dite_eq_left (show b.parent.val.idx < b.parent.val.succ.size from b.nonempty)]
+    exact v.fresh
+  have choice : Dispatch.select b.cs b.committed b.pushed b.parent b.prior.live.size 0 =
+      .push b.child.target b.child.marks := by
+    rw [Dispatch.select, dite_eq_left (show b.parent.val.idx < b.parent.val.succ.size from b.nonempty)]
+    simp only [fresh]
+    rfl
+  rw [choice] at eq
+  refine ⟨encoded, eq, ?_⟩
+  have enter := (linked_materialize b.toExpanded v.expanded ra (b.untouched ⋆ R)).2
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at enter ⊢
+  intro t input
+  by_cases full : b.capacity < b.size
+  · have exit := enter t input
+    simp only [First.result, First.top, First.after, ite_eq_left full] at exit ⊢
+    exact exit
+  refine eventually_trans _ _ _ _ (enter t input) ?_
+  rintro ⟨s, pc⟩ ⟨hpc, active⟩
+  simp only [ite_eq_right full, b.ready] at hpc active
+  subst pc
+  have call := (linked_child b.child (b.valid v) succs edgeMarks expand m rest t ra 1 b.frame
+    (b.tail ⋆ (b.left ⋆ R))).2.2
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl, b.addr] at call
+  simp only [First.result, First.top, First.after, ite_eq_right full]
+  exact call s active
+
+#print axioms linked_materialize
+#print axioms linked_expand_child
+end GenericLasso.Interned.@ARCH@

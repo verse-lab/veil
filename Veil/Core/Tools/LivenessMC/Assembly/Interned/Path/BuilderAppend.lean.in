@@ -1,0 +1,87 @@
+module
+
+public import PathBuilderRelease
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path.Build
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Stitch
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+open GenericLasso.Interned.Stack (endAt)
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
+  (d : Network σ) (req : Request σ) (stamp : W) (x : Control)
+  (w : Scratch σ)
+
+def output (done : List σ) (slots : List W) := saved d.ptr d.base done slots
+
+theorem append (src selected : W) (c : Cursor) (b : Buffer σ)
+    (tip : W) (path : List σ) (chain : Chain d.ptr b.pool tip path)
+    (fallback : σ) (done : List σ) (slots : List W)
+    (room : (emitted fallback path).length ≤ slots.length)
+    (source : x.src = d.ptr fallback) (pos : Position d.base done.length x) (a : Activation) :
+    let ys := emitted fallback path
+    let body := fun ds ss =>
+      store d req stamp x src selected c b (output d ds ss ⋆ a.frame d.p)
+    ∀ s, EmitReady (a.caller d.p) req.phase tip (body done slots) s →
+      Eventually (step1 code.toExecutable)
+        (Send (a.caller d.p) req.phase (endAt d.base (done ++ ys).length 8)
+          (if req.phase = 2 then selected else 0) (body (done ++ ys) (slots.drop ys.length))) s := by
+  intro ys body s ready
+  let k := a.caller d.p
+  let extra := c.atMem (d.p+144) ⋆
+    Bfs.storage d.ptr d.keys (fun _ => d.gen) b.seen c.tail b.slots
+      (wordAt (d.p+24) src ⋆ (wordAt (d.p+176) selected ⋆ (fixed d stamp ⋆ a.frame d.p)))
+  have split (ds ss) : body ds ss =
+      b.pool ⋆ (output d ds ss ⋆ (x.atMem (k.base+88) ⋆ extra)) := by
+    dsimp only [body,store,fields,owned,Bfs.buffer,Bfs.storage,Network.search,k,
+      Activation.caller,extra]
+    ac_rfl
+  rw [split] at ready
+  refine eventually_trans _ _ _ _ (linked_reconstruct_emit k req.phase chain fallback done slots
+    room d.base x source pos extra s ready) ?_
+  intro u h
+  let ds := done ++ ys
+  let ss := slots.drop ys.length
+  have cut : ∃ T, body ds ss = wordAt (k.base+176) selected ⋆ T := by
+    unfold body store fields owned Bfs.buffer Bfs.storage
+    rw [show k.base = d.p from rfl]
+    repeat rw [sep_comm_l _ (wordAt (d.p+176) _)]
+    exact ⟨_,rfl⟩
+  obtain ⟨T,eq⟩ := cut
+  change Emitted k _ (endAt d.base ds.length 8) (b.pool ⋆ (output d ds ss ⋆ _)) u at h
+  rw [←split,eq] at h
+  change Eventually _ (Send k _ _ _ (body ds ss)) _
+  rw [eq]
+  exact afterEmit k _ _ _ T _ h
+
+theorem linked_reconstruct_append (usable : w.Fit d)
+    (src selected : W) (c : Cursor) (b : Buffer σ)
+    (reuse : (Arena.mk d.queue w.b).Reusable (d.search req (w.word+1)) c.tail b)
+    (tip : W) (path : List σ) (chain : Chain d.ptr b.pool tip path)
+    (fallback : σ) (done ys : List σ) (slots : List W)
+    (same : emitted fallback path = ys) (room : ys.length ≤ slots.length)
+    (source : x.src = d.ptr fallback) (pos : Position d.base done.length x)
+    (r : Reply) (mode : r.phase.word = req.phase) (top : r.result = endAt d.base (done ++ ys).length 8)
+    (edge : r.edge = if req.phase = 2 then selected else 0)
+    (a : Activation) (held : ∃ T, a.frame d.p = r.body ⋆ T)
+    (s : MachineState) (ready : EmitReady (a.caller d.p) req.phase tip
+      (store d req (w.word+1) x src selected c b (output d done slots ⋆ a.frame d.p)) s) :
+    Eventually (step1 code.toExecutable)
+      (After d req x w r (output d (done ++ ys) (slots.drop ys.length)) a) s := by
+  have work := append d req (w.word+1) x src selected c b tip path chain fallback done slots
+    (by rwa [same]) source pos a s ready
+  rw [same,←top,←edge] at work
+  exact eventually_trans _ _ _ _ work
+    (linked_reconstruct_release d req x w usable src selected c b reuse r mode _ a held)
+
+end GenericLasso.Interned.@ARCH@.Path.Build

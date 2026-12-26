@@ -1,0 +1,105 @@
+module
+
+public import PruneResume
+public import PruneLinked
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Driver
+open GenericLace.Native DriveImage GenericLasso.Interned.Loop GenericLasso.Interned.Prune
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 16384
+attribute [local instance] DriveImage.layout PruneImage.layout
+
+def counters (p g total first tailPtr : W) : Region :=
+  wordAt (p+184) g ⋆ (wordAt (p+152) total ⋆
+    (wordAt (p+256) first ⋆ wordAt (p+176) tailPtr))
+
+def recorded (g total first : W) := if g = 0 then total else first
+
+def remaining (p g first tailPtr : W) (batches : List Batch) : Region :=
+  wordAt (p+184) g ⋆ (wordAt (p+256) first ⋆
+    (wordAt (p+176) tailPtr ⋆ queue (p+168) batches))
+
+theorem replace {a old : W} {m : Mem 64} {R : Region} (h : (wordAt a old ⋆ R) m) (x : W) :
+    (wordAt a x ⋆ R) (write m a x) :=
+  Mem.storeInt_sep _ 8 _ _ _ ⟨h,Int.toBytes_length _ _⟩ _
+
+def Preserved (u t : MachineData) :=
+  t.regs.@{rsp|SP}@.toBitVec = u.regs.@{rsp|SP}@.toBitVec ∧
+  @{t.df = false ∧|}@ SavedRegs u t
+
+theorem Preserved.trans {u t v : MachineData} (a : Preserved u t) (b : Preserved t v) :
+    Preserved u v := by
+  simp only [Preserved,SavedRegs] at *
+  grind
+
+theorem Preserved.context {u t : MachineData} (a : Preserved u t) :
+    t.regs.@CTX@.toBitVec = u.regs.@CTX@.toBitVec := by
+  have eq : t.regs.@CTX@ = u.regs.@CTX@ := a.2.@{2.|}@1
+  rw [eq]
+
+def BeforeNext (u : MachineData) (p g total first tailPtr : W) (R : Region) (s : MachineState) :=
+  s.pc = code.toExecutable.addrOf @pc:drive_dequeue@ ∧ Preserved u s.data ∧
+  (scratch s.data ⋆ (counters p g total (recorded g total first) tailPtr ⋆ R)) s.data.dmem
+
+/-- Only the first exhausted pass records its count. The counter shared
+with the pass is left intact for all later rechecks. -/
+theorem linked_record (p g total first tailPtr : W) (R : Region)
+    (u : MachineData) (ctx : u.regs.@CTX@.toBitVec = p) @{(df : u.df = false)|}@
+    (mem : (scratch u ⋆ (counters p g total first tailPtr ⋆ R)) u.dmem) :
+    Eventually (step1 code.toExecutable) (BeforeNext u p g total first tailPtr R)
+      ⟨u,code.toExecutable.addrOf @pc:drive_empty@⟩ := by
+  have h := mem
+  rw [sep_comm_l] at h
+  simp only [counters,sep_assoc] at h
+  have src := h
+  rw [sep_comm_l] at h
+  have count := h
+  rw [sep_comm_l _ (wordAt _ first),sep_comm_l _ (wordAt _ first)] at h
+  have updated := replace h total
+  have post : (scratch u ⋆ (counters p g total total tailPtr ⋆ R))
+      (write u.dmem (p+256) total) := by
+    simpa only [counters,sep_assoc,sep_comm,sep_comm_l] using updated
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx]; exact src
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i v @FLAGS@
+  have ne : @NEZERO@ = true ↔ g ≠ 0 := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl@BV@]
+  simp only [ne]
+  split
+  · rename_i nz
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl,⟨rfl,@{df,|}@?_⟩,?_⟩
+    · simp [SavedRegs]
+    · rw [recorded,ite_eq_right nz]
+      exact mem
+  · rename_i eq
+    have hz : g = 0 := by exact Classical.byContradiction eq
+    sym only => kstep 0; tactic =>
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx]; exact count
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    case h_mem => tactic =>
+      simp (config := {zetaDelta := true}) [ctx]
+      exact h
+    case h_len => exact Int.toBytes_length _ _
+    kstep 0
+    tactic =>
+    refine .done _ ⟨rfl,⟨rfl,@{df,|}@?_⟩,?_⟩
+    · simp [SavedRegs]
+    · rw [recorded,ite_eq_left hz]
+      simpa (config := {zetaDelta := true}) [scratch,write,ctx,BitVec.ofInt_ofBytes_toBytes 64 8 rfl] using post
+
+end GenericLasso.Interned.@ARCH@.Driver

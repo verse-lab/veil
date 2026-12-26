@@ -1,0 +1,199 @@
+module
+
+public import LaceImage
+public import Packets
+import Kraken.AArch64.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace RaftPackets.Arm64
+open GenericLace.Native Kraken.AArch64 Kraken.AArch64.AAPCS64 Kraken.AArch64.Stack Std.ExtHashMap LaceImage
+
+set_option maxHeartbeats 4000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+private def active (orig : MachineData) (dup : Bool) (pc : Nat) (src dst : W)
+    (n : Nat) (m : Mem 64) (s : MachineState) : Prop :=
+  s.pc = code.toExecutable.addrOf pc ∧ s.data.dmem = m ∧
+  GenericLace.Native.Arm64.frame orig s.data ∧
+  s.data.regs.X0.toBitVec = src ∧ s.data.regs.X1.toBitVec = .ofNat 64 n ∧
+  s.data.regs.X2.toBitVec = dst ∧ s.data.regs.X3.toBitVec = tag dup
+
+private def selected (orig : MachineData) (dup : Bool) (src dst : W) (n : Nat)
+    (m : Mem 64) (result : Option Entry) (s : MachineState) : Prop :=
+  match result with
+  | none => active orig dup 17 src dst n m s
+  | some y => active orig dup 12 src dst n m s ∧ s.data.regs.X4.toBitVec = y.2
+
+private def complete (orig : MachineData) (stop : W) (out : Mem 64) (s : MachineState) : Prop :=
+  s.pc = code.toExecutable.addrOf 21 ∧ s.data.dmem = out ∧
+  GenericLace.Native.Arm64.frame orig s.data ∧ s.data.regs.X2.toBitVec = stop
+
+variable {orig : MachineData} {dup : Bool} {src dst : W} {n : Nat} {m : Mem 64}
+
+private theorem choose {x : Entry} (bound : n + 1 < 2 ^ 64) (count : Cell (src+8) x.2 m)
+    (s : MachineState) (inv : active orig dup 1 src dst (n+1) m s) :
+    Eventually (step1 code.toExecutable) (selected orig dup src dst (n+1) m (candidate dup x)) s := by
+  rcases s with ⟨a, pc⟩
+  rcases inv with ⟨hpc, hm, fr, hp, hn, hd, ht⟩
+  dsimp only at hpc hm hp hn hd ht
+  subst pc m
+  rcases count with ⟨_, count⟩
+  have nz : a.regs.X1.toBitVec ≠ 0 := hn.symm ▸ notZero n bound
+  sym only => kstep 1; tactic =>
+  rename_i test
+  simp only [show (test == 0) = false by
+    simp (config := {zetaDelta := true}); exact nz, Bool.false_eq_true, ite_false]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact count
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  tactic =>
+  rename_i mode
+  have drop : (mode == 0) = true ↔ tag dup = 0 := by
+    simp (config := {zetaDelta := true}) [ht]
+  simp only [drop]
+  cases dup with
+  | false =>
+    simp only [tag, Bool.false_eq_true, ite_false, ite_true]
+    sym only => kstep 1; tactic =>
+    rename_i v
+    have empty : (v == 0) = true ↔ x.2 = 0 := by
+      simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    simp only [empty, candidate, Bool.false_eq_true, ite_false]
+    by_cases zero : x.2 = 0
+    · simp only [zero, ite_true]
+      sym only => kstep 0; tactic =>
+      exact .done _ ⟨rfl, rfl, fr, hp, hn, hd, ht⟩
+    simp only [zero, ite_false]
+    sym only => kstep 1; tactic =>
+    refine .done _ ⟨⟨rfl, rfl, fr, hp, hn, hd, ht⟩, ?_⟩
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  | true =>
+    simp only [tag, ite_true, show (1 : W) ≠ 0 by decide, ite_false]
+    sym only => kstep 2; tactic =>
+    rename_i v
+    have skip : (v != 0) = true ↔ x.2 ≠ 1 := by
+      simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, BitVec.xor_eq_zero_iff]
+    simp only [skip, candidate, ite_true]
+    by_cases one : x.2 = 1
+    · simp only [one, ne_eq, not_true_eq_false, ite_false, ite_true]
+      sym only => kstep 2; tactic =>
+      exact .done _ ⟨⟨rfl, rfl, fr, hp, hn, hd, ht⟩, rfl⟩
+    simp only [one, ne_eq, not_false_eq_true, ite_false, ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl, rfl, fr, hp, hn, hd, ht⟩
+
+private theorem emit {x : Entry} {oldKey oldVal : W}
+    (key : Cell src x.1 m) (k : Cell dst oldKey m)
+    (v : Cell (dst+8) oldVal (write m dst x.1))
+    (s : MachineState) (inv : active orig dup 12 src dst n m s)
+    (val : s.data.regs.X4.toBitVec = x.2) :
+    Eventually (step1 code.toExecutable)
+      (active orig dup 17 src (dst+16) n (put m dst x)) s := by
+  rcases s with ⟨a, pc⟩
+  rcases inv with ⟨hpc, hm, fr, hp, hn, hd, ht⟩
+  dsimp only at hpc hm hp hn hd ht val
+  subst pc m
+  rcases key with ⟨_, key⟩
+  rcases k with ⟨_, k⟩
+  rcases v with ⟨_, v⟩
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact key
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hd]; exact k
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hd, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact v
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  tactic =>
+  refine .done _ ⟨rfl, ?_, fr, hp, hn, ?_, ht⟩
+  · simp (config := {zetaDelta := true}) [hd, val, BitVec.ofInt_ofBytes_toBytes 64 8 rfl, put, write]
+  · simp (config := {zetaDelta := true}) [hd]
+
+private theorem advance (_bound : n + 1 < 2 ^ 64)
+    (s : MachineState) (inv : active orig dup 17 src dst (n+1) m s) :
+    Eventually (step1 code.toExecutable) (active orig dup 1 (src+16) dst n m) s := by
+  rcases s with ⟨a, pc⟩
+  rcases inv with ⟨hpc, hm, fr, hp, hn, hd, ht⟩
+  dsimp only at hpc hm hp hn hd ht
+  subst pc
+  sym only => kstep 3; tactic =>
+  refine .done _ ⟨rfl, hm, fr, ?_, ?_, hd, ht⟩
+  · simp (config := {zetaDelta := true}) [hp]
+  · simp (config := {zetaDelta := true}) [hn]
+    exact pred _
+
+private theorem run {xs : List Entry} {out : Mem 64} {stop : W}
+    (trace : Scan dup src dst xs m stop out) (bound : xs.length < 2 ^ 64) :
+    ∀ s, active orig dup 1 src dst xs.length m s →
+      Eventually (step1 code.toExecutable) (complete orig stop out) s := by
+  induction trace with
+  | done =>
+    rintro ⟨a, pc⟩ ⟨hpc, hm, fr, -, hn, hd, -⟩
+    dsimp only [List.length_nil] at hpc hm hn hd
+    subst pc
+    sym only => kstep 1; tactic =>
+    rename_i test
+    simp only [show (test == 0) = true by
+      simp (config := {zetaDelta := true}) [hn], ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl, hm, fr, hd⟩
+  | @skip src dst x xs m stop out count off next ih =>
+    intro s inv
+    simp only [List.length_cons] at bound inv
+    have branch := choose (x := x) bound count s inv
+    rw [off] at branch
+    refine eventually_trans _ _ _ _ branch (fun z hz => ?_)
+    exact eventually_trans _ _ _ _ (advance bound z hz) (ih (by omega))
+  | @emit src dst x xs m stop out y oldKey oldVal count on key k v next ih =>
+    intro s inv
+    simp only [List.length_cons] at bound inv
+    have branch := choose (x := x) bound count s inv
+    rw [on] at branch
+    rw [candidate_key on] at key
+    refine eventually_trans _ _ _ _ branch (fun z hz => ?_)
+    refine eventually_trans _ _ _ _ (emit (x := y) key k v z hz.1 hz.2) (fun u hu => ?_)
+    exact eventually_trans _ _ _ _ (advance bound u hu) (ih (by omega))
+
+theorem packets (src dst : W) (dup : Bool) (xs spare : List Entry)
+    (room : xs.length ≤ spare.length) (bound : xs.length < 2 ^ 64)
+    (R : Mem 64 → Prop) (ra : Int64) :
+    let ys := enumerate dup xs
+    CallSpec code "raft_packets" ra
+      (fun a => AAPCS64.Call 0 (buffers src dst xs spare ⋆ R) ra a ∧ ArgU64 a src ∧
+        a.regs.X1.toBitVec = .ofNat 64 xs.length ∧ a.regs.X2.toBitVec = dst ∧
+        a.regs.X3.toBitVec = tag dup)
+      (fun a b => AAPCS64.Ret 0 (buffers src dst xs (ys ++ spare.drop ys.length) ⋆ R) ra a b ∧
+        RetU64 b (finish dst ys)) (by decide) := by
+  intro ys
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro a ⟨⟨-, hlr, mem⟩, hp, hn, hd, ht⟩
+  simp only [Owned.zero, emp_sep] at mem
+  obtain ⟨out, trace, post⟩ := scan dup src dst xs spare room _ _ mem
+  have fr : GenericLace.Native.Arm64.frame a a := by
+    simp [GenericLace.Native.Arm64.frame, SavedRegs]
+  refine eventually_trans _ _ _ _ (run (orig := a) trace bound _ ⟨rfl, rfl, fr, hp, hn, hd, ht⟩) ?_
+  rintro ⟨b, pc⟩ ⟨hpc, hm, ⟨hsp, hret, regs⟩, result⟩
+  dsimp only at hpc hm hsp hret result
+  subst pc out
+  sym only => kstep 2; tactic =>
+  refine .done _ ⟨?_, ⟨?_, regs, ?_⟩, ?_⟩
+  · simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, hret, hlr]
+    exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])
+  · exact congrArg UInt64.toBitVec hsp
+  · simp only [Owned.zero, emp_sep]
+    exact post
+  · simpa (config := {zetaDelta := true}) [RetU64] using result
+
+end RaftPackets.Arm64

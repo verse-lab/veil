@@ -1,0 +1,121 @@
+module
+
+public import Schedule
+public import Drain
+public import PruneProof
+public import PruneKeep
+public import PruneRestart
+public import PruneCapture
+import all Lasso.InternNat.Check
+import all Kraken.Separation
+import Lean
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Scheduler
+open GenericLace.Native PruneImage GenericLasso.Interned.Prune Lasso Lasso.InternNat
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+attribute [local instance] layout
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [Inhabited σ] (states : W → Std.HashSet σ)
+
+/-- On a pending component, insert all its new candidates at the tail
+of this pass's front. This leaves the older siblings after that front. -/
+theorem linked_offer (q p c mask status x y z : W) (hp : p ≠ 0) (xs ys : List Batch)
+    (a : StreettAuxF σ) (s : DFSStep σ Nat) (failed : status ≠ 0)
+    (old : schedule states xs = a.pending.toList)
+    (saved : states p = sccSetOf a.live s.pos) (live : (states p).isEmpty = false)
+    (R : Mem 64 → Prop) (ra : Int64) :
+    let front := xs ++ newBatch p c mask hp
+    encoding code = some bytes ∧
+    schedule states front = (Close.resume c.toNat a s mask status).1.pending.toList ∧
+    CallSpec code "lasso_offer" ra
+      (fun t => @ABI@.Call 0 (queue q (xs ++ ys) ⋆ (header p x y z ⋆ R)) ra t ∧
+        ArgU64 t (cursor q xs) ∧ t.regs.@LEN@.toBitVec = p ∧ t.regs.@LOW@.toBitVec = c ∧
+        t.regs.@ALIVE@.toBitVec = mask)
+      (fun t u => @ABI@.Ret 0 (queue q (front ++ ys) ⋆ (spareAfter p c mask x y z ⋆ R)) ra t u ∧
+        RetU64 u (cursor q front)) (by decide) := by
+  intro front
+  rw [saved] at live
+  refine ⟨encoded, ?_, ?_⟩
+  · have eq := offer_eq states xs [] p c mask hp
+    simp only [List.append_nil, show schedule states [] = [] from rfl, old, saved] at eq
+    exact eq.trans (pending c a s mask status failed live).symm
+  obtain ⟨newTail, eq⟩ := installed q xs ys p c mask x y z hp
+  have before : queue q (xs ++ ys) ⋆ (header p x y z ⋆ R) =
+      spare (cursor q xs) p (head ys) x y z ⋆ ((segment q xs ⋆ nodes ys) ⋆ R) := by
+    rw [Prune.split, spare, queue]
+    ac_rfl
+  have after : queue q (front ++ ys) ⋆ (spareAfter p c mask x y z ⋆ R) =
+      install (cursor q xs) p (head ys) c mask x y z ⋆ ((segment q xs ⋆ nodes ys) ⋆ R) := by
+    rw [← sep_assoc, ← sep_assoc, eq]
+  simp only [before, after, front, newTail]
+  exact PruneMachine.offer _ _ _ _ _ _ _ _ _ ra
+
+variable [LawfulBEq σ] [LawfulHashable σ] {L : Type w} {μ : Type x}
+  (cs : CompiledSpec σ L)
+  (expand : μ → (L → Bool) → σ → (Array σ × Array (Std.HashSet Nat) × Array Nat) × μ)
+
+/-- The next region returned in the register is exactly the one passed
+to candidateRunM. The physical queue now represents the unvisited tail. -/
+theorem linked_next (q : W) (b : Batch) (bs : List Batch) (n : Nat) (m : μ)
+    (R : Mem 64 → Prop) (ra : Int64) :
+    let cand := chosen states b
+    let rest := Prune.tail b bs
+    encoding code = some bytes ∧
+    pruneLoopM cs expand n (schedule states (b :: bs)) m =
+      (match candidateRunM cs expand cand m with
+       | none => none
+       | some (hit, aux, m') =>
+         let count := n + aux.live.size + aux.dead.size
+         match hit with
+         | some (anchor, _) =>
+           some (some (anchor, aux.witness, aux.witnessSuccs, aux.witnessOpts, cand), count, m')
+         | none => pruneLoopM cs expand count (aux.pending.toList ++ schedule states rest) m') ∧
+    CallSpec code "lasso_next" ra
+      (fun t => @ABI@.Call 0 (queue q (b :: bs) ⋆ R) ra t ∧ ArgU64 t q)
+      (fun t u => @ABI@.Ret 0 (queue q rest ⋆ (released b bs ⋆ R)) ra t u ∧
+        RetU64 u b.addr ∧ u.regs.@SND@.toBitVec.toNat = cand.regions) (by decide) := by
+  intro cand rest
+  refine ⟨encoded, ?_, ?_⟩
+  · rw [next_eq, pruneLoopM.eq_def]
+    rfl
+  have before : queue q (b :: bs) ⋆ R =
+      link q b.addr (head bs) b.committed b.todo ⋆ (nodes bs ⋆ R) := by
+    simp only [queue, head, nodes, link, sep_assoc]
+  have after : queue q rest ⋆ (released b bs ⋆ R) =
+      advance q b.addr (head bs) b.committed b.todo ⋆ (nodes bs ⋆ R) := by
+    rw [← sep_assoc, ← sep_assoc, advanced]
+  have take := PruneMachine.take q b.addr (head bs) b.committed b.todo b.live (nodes bs ⋆ R) ra
+  simp only [before, after]
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at take ⊢
+  intro t pre
+  refine eventually_weaken _ _ _ _ ?_ (take t pre)
+  rintro u ⟨pc, ret, addr, value⟩
+  exact ⟨pc, ret, addr, congrArg BitVec.toNat value⟩
+
+theorem linked_empty (q : W) (n : Nat) (m : μ) (R : Mem 64 → Prop) (ra : Int64) :
+    encoding code = some bytes ∧
+    pruneLoopM cs expand n (schedule states []) m = some (none,n,m) ∧
+    CallSpec code "lasso_next" ra
+      (fun t => @ABI@.Call 0 (queue q [] ⋆ R) ra t ∧ ArgU64 t q)
+      (fun t u => @ABI@.Ret 0 (queue q [] ⋆ R) ra t u ∧
+        RetU64 u 0 ∧ u.regs.@SND@.toBitVec = 0) (by decide) := by
+  refine ⟨encoded, ?_, ?_⟩
+  · rw [pruneLoopM.eq_def]
+    rfl
+  simp only [queue, head, nodes, sep_emp]
+  exact PruneMachine.empty _ _ _
+
+open Lean in
+run_meta do
+  for decl in [``CaptureMachine.linked_capture, ``Prune.pruneLoopM_total, ``Prune.checks_total, ``Restriction.linked_restart,
+      ``Restriction.linked_filter, ``linked_offer, ``linked_next, ``linked_empty] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Scheduler

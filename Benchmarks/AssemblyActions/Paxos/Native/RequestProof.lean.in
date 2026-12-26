@@ -1,0 +1,230 @@
+module
+
+public import Rows
+public import RequestImage
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+public section
+
+namespace PaxosNative.@ISA@.Request
+
+open GenericLace.Native Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack
+open Std.ExtHashMap RequestImage
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+private def Fixed (orig : MachineData) (i : Nat) (tag b v dst : W)
+    (m : Mem 64) (t : MachineState) : Prop :=
+  t.pc = (Kraken.Layout.apply code layout.toLayout).addrOf i ∧ t.data.dmem = m ∧
+  GenericLace.Native.@ISA@.frame orig t.data ∧ t.data.regs.@R2@.toBitVec = tag ∧
+  t.data.regs.@R3@.toBitVec = b ∧ t.data.regs.@R4@.toBitVec = v ∧ t.data.regs.@R5@.toBitVec = dst
+
+private def Active (orig : MachineData) (i : Nat) (tag b v dst : W)
+    (m : Mem 64) (p : W) (n : Nat) (t : MachineState) : Prop :=
+  Fixed orig i tag b v dst m t ∧ t.data.regs.@R0@.toBitVec = p ∧ t.data.regs.@R1@.toBitVec = .ofNat 64 n
+
+private theorem send (orig : MachineData) (tag b v dst : W) (m : Mem 64)
+    (hw : Writable dst ⟨tag, b, 0, 0, v⟩ m) (t : MachineState)
+    (h : Fixed orig @pc:request_send@ tag b v dst m t) :
+    Eventually (step1 (Kraken.Layout.apply code layout.toLayout))
+      (Fixed orig @pc:request_done@ tag b v (dst+40) (put dst ⟨tag, b, 0, 0, v⟩ m)) t := by
+  rcases t with ⟨a,pc⟩
+  rcases h with ⟨hpc, hm, fr, ht, hb, hv, hd⟩
+  dsimp only at hpc hm ht hb hv hd
+  subst pc m
+  rcases hw with ⟨z, ⟨_, c₀⟩, ⟨_, c₁⟩, ⟨_, c₂⟩, ⟨_, c₃⟩, ⟨_, c₄⟩⟩
+  sym only =>
+  kstep @{2|1}@
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hd]; exact c₀
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hd, ht]; exact c₁
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hd, ht, hb]; exact c₂
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hd, ht, hb]; exact c₃
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hd, ht, hb]; exact c₄
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  tactic =>
+  refine .done _ ⟨rfl, ?_, fr, ht, hb, hv, ?_⟩
+  all_goals simp (config := {zetaDelta := true}) [hd, ht, hb, hv, put, write@{, BitVec.add_comm|}@]
+
+private def After (orig : MachineData) (seen : Bool) (tag b v dst : W)
+    (m : Mem 64) (t : MachineState) : Prop :=
+  Fixed orig (if seen then @pc:request_done@ else @pc:request_send@) tag b v dst m t
+
+private theorem scan (orig : MachineData) (tag b v dst : W) (m : Mem 64)
+    (xs : List Row) (p : W) (short : xs.length < 2 ^ 64) (read : ReadRows m p xs)
+    (t : MachineState) (h : Active orig @pc:request_loop@ tag b v dst m p xs.length t) :
+    Eventually (step1 (Kraken.Layout.apply code layout.toLayout))
+      (After orig (existsRequest tag b xs) tag b v dst m) t := by
+  induction xs generalizing p t with
+  | nil =>
+    rcases t with ⟨a,pc⟩
+    rcases h with ⟨⟨hpc, hm, fr, ht, hb, hv, hd⟩, _, hn⟩
+    dsimp only [List.length_nil] at hpc hm hn
+    subst pc
+    sym only => kstep @{2|1}@; tactic =>
+    rename_i c@{ _|}@
+    simp only [show (c == @{BitVec.zero 64|0}@) = true by
+      simp (config := {zetaDelta := true}) [hn@{, BitVec.zero|}@], ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl, hm, fr, ht, hb, hv, hd⟩
+  | cons x xs ih =>
+    rcases t with ⟨a,pc⟩
+    rcases h with ⟨⟨hpc, hm, fr, ht, hb, hv, hd⟩, hp, hn⟩
+    dsimp only [List.length_cons] at hpc hm hp hn ht hb short
+    rcases read with ⟨⟨⟨_, ct⟩, ⟨_, cb⟩, _⟩, rest⟩
+    have advance (u : MachineState)
+        (next : Active orig @pc:request_next@ tag b v dst m p (xs.length+1) u) :
+        Eventually (step1 (Kraken.Layout.apply code layout.toLayout))
+          (After orig (existsRequest tag b xs) tag b v dst m) u := by
+      rcases u with ⟨a,pc⟩
+      rcases next with ⟨⟨hpc, hm, fr, ht, hb, hv, hd⟩, hp, hn⟩
+      dsimp only at hpc hp hn
+      subst pc
+      sym only => kstep 3; tactic =>
+      apply ih (p+40) (by omega) rest
+      refine ⟨⟨rfl, hm, fr, ht, hb, hv, hd⟩, ?_, ?_⟩
+      all_goals simp (config := {zetaDelta := true}) [hp@{, BitVec.add_comm|}@]
+      rw [hn]
+      exact PaxosNative.pred _
+    subst pc
+    rw [← hm] at ct cb
+    have nz : a.regs.@R1@.toBitVec ≠ 0 := hn.symm ▸ length_ne _ short
+    sym only => kstep @{2|1}@; tactic =>
+    rename_i c@{ _|}@
+    simp only [show (c == @{BitVec.zero 64|0}@) = false by
+      simp (config := {zetaDelta := true}) @{[BitVec.zero]|}@; exact nz, Bool.false_eq_true, ite_false]
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact ct
+    case h_len => exact Int.toBytes_length _ _
+    kstep 2
+    tactic =>
+    rename_i k@{ _|}@
+    have kind : @{(!(k == BitVec.zero 64))|(k != 0)}@ = true ↔ x.tag ≠ tag := by
+      simp (config := {zetaDelta := true}) [ht, BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+        @{BitVec.zero, BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@]
+    simp only [kind]
+    split
+    · rename_i other
+      rw [show existsRequest tag b (x :: xs) = existsRequest tag b xs by simp [existsRequest, other]]
+      sym only => kstep 0; tactic =>
+      exact advance _ ⟨⟨rfl, hm, fr, ht, hb, hv, hd⟩, hp, hn⟩
+    rename_i same
+    have same := Classical.byContradiction same
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact cb
+    case h_len => exact Int.toBytes_length _ _
+    kstep 2
+    tactic =>
+    rename_i diff@{ _|}@
+    have cmp : (diff == @{BitVec.zero 64|0}@) = true ↔ x.bal = b := by
+      simp (config := {zetaDelta := true}) [hb, BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+        @{BitVec.zero, BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@]
+    simp only [cmp]
+    split
+    · rename_i equal
+      rw [show existsRequest tag b (x :: xs) = true by simp [existsRequest, same, equal]]
+      sym only => kstep 0; tactic =>
+      exact .done _ ⟨rfl, hm, fr, ht, hb, hv, hd⟩
+    rename_i other
+    rw [show existsRequest tag b (x :: xs) = existsRequest tag b xs by simp [existsRequest, other]]
+    sym only => kstep 0; tactic =>
+    exact advance _ ⟨⟨rfl, hm, fr, ht, hb, hv, hd⟩, hp, hn⟩
+
+private theorem beginScan (orig : MachineData) (p tag b v dst : W)
+    (xs : List Row) (short : xs.length < 2 ^ 64) (read : ReadRows orig.dmem p xs)
+    (hp : ArgU64 orig p) (hn : orig.regs.@R1@.toBitVec = .ofNat 64 xs.length)
+    (ht : orig.regs.@R2@.toBitVec = tag) (hb : orig.regs.@R3@.toBitVec = b)
+    (hv : orig.regs.@R4@.toBitVec = v) (hd : orig.regs.@R5@.toBitVec = dst) :
+    Eventually (step1 (Kraken.Layout.apply code layout.toLayout))
+      (After orig (b == 0 || existsRequest tag b xs) tag b v dst orig.dmem)
+      ⟨orig, (Kraken.Layout.apply code layout.toLayout).addrOf 0⟩ := by
+  have fr : GenericLace.Native.@ISA@.frame orig orig := by simp [GenericLace.Native.@ISA@.frame, SavedRegs]
+  sym only => kstep @{2|1}@; tactic =>
+  rename_i test@{ _|}@
+  have zero : (test == @{BitVec.zero 64|0}@) = true ↔ b = 0 := by
+    simp (config := {zetaDelta := true}) [hb@{, BitVec.zero|}@]
+  simp only [zero]
+  split
+  · rename_i h
+    rw [show (b == 0 || existsRequest tag b xs) = true by simp [h]]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl, rfl, fr, ht, hb, hv, hd⟩
+  rename_i h
+  rw [show (b == 0 || existsRequest tag b xs) = existsRequest tag b xs by
+    simp only [show (b == 0) = false by exact beq_eq_false_iff_ne.mpr h, Bool.false_or]]
+  sym only => kstep 0; tactic =>
+  exact scan orig tag b v dst orig.dmem xs p short read _ ⟨⟨rfl, rfl, fr, ht, hb, hv, hd⟩, hp, hn⟩
+
+private theorem finish (orig : MachineData) (tag b v dst : W) (spare : Row) (xs : List Row)
+    (R : Mem 64 → Prop) (h : (rowAt dst spare ⋆ R) orig.dmem) (t : MachineState)
+    (start : After orig (b == 0 || existsRequest tag b xs) tag b v dst orig.dmem t) :
+    let ys := request tag b v xs
+    Eventually (step1 (Kraken.Layout.apply code layout.toLayout))
+      (fun u => ∃ out, Fixed orig @pc:request_done@ tag b v (endAt dst ys) out u ∧
+        (rowAt dst (ys.headD spare) ⋆ R) out) t := by
+  dsimp only [request, After] at start ⊢
+  split
+  · rename_i no
+    rw [ite_eq_left (by simpa only [Bool.or_eq_true, beq_iff_eq] using no)] at start
+    simp [endAt]
+    exact .done _ ⟨_, start, h⟩
+  rename_i yes
+  rw [ite_eq_right (by simpa only [Bool.or_eq_true, beq_iff_eq] using yes)] at start
+  obtain ⟨hw, post⟩ := write_row ⟨tag, b, 0, 0, v⟩ h
+  refine eventually_trans _ _ _ _ (send orig tag b v dst _ hw t start) ?_
+  intro u done
+  simp [endAt]
+  exact .done _ ⟨_, done, post⟩
+
+/-- Duplicate detection scans the raw messages without an auxiliary index.
+The one-row buffer stays untouched when the ballot is zero or already sent. -/
+theorem linked_request (p tag b v dst : W) (xs : List Row) (spare : Row)
+    (short : xs.length < 2^64) (R : Mem 64 → Prop) (ra : Int64) :
+    let ys := request tag b v xs
+    GenericLace.Native.@ISA@.encoding code = some bytes ∧
+    CallSpec code "paxos_request" ra
+      (fun a => @ABI@.Call 0 (rowAt dst spare ⋆ (rowsAt p xs ⋆ R)) ra a ∧
+        ArgU64 a p ∧ a.regs.@R1@.toBitVec = .ofNat 64 xs.length ∧
+        a.regs.@R2@.toBitVec = tag ∧ a.regs.@R3@.toBitVec = b ∧
+        a.regs.@R4@.toBitVec = v ∧ a.regs.@R5@.toBitVec = dst)
+      (fun a u => @ABI@.Ret 0 (rowAt dst (ys.headD spare) ⋆ (rowsAt p xs ⋆ R)) ra a u ∧
+        RetU64 u (endAt dst ys)) (by decide) := by
+  refine ⟨encoded, ?_⟩
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro a ⟨⟨-, hcall, hmem⟩, hp, hn, ht, hb, hv, hd⟩
+  simp only [Owned.zero, emp_sep] at hmem
+  @{rw [sep_comm_l] at hmem|}@
+  have read : ReadRows a.dmem p xs := by
+    rw [@{sep_comm_l _ (rowsAt p xs), |}@sep_comm_l _ (rowsAt p xs)] at hmem
+    exact read_rows hmem
+  refine eventually_trans _ _ _ _ (beginScan a p tag b v dst xs short read hp hn ht hb hv hd) ?_
+  intro t start
+  refine eventually_trans _ _ _ _ (finish a tag b v dst spare xs _ hmem t start) ?_
+  rintro ⟨u,pc⟩ ⟨out, ⟨hpc, hm, ⟨hsp, hdir, hregs⟩, _, _, _, value⟩, post⟩
+  dsimp only at hpc hm hsp hdir value
+  subst pc out
+  @{rw [sep_comm_l, ← hsp] at post|}@
+  sym only => kstep 2; tactic =>
+  refine .done _ ⟨?_, ⟨?_, @{hdir.trans hcall, |}@hregs, ?_⟩, ?_⟩
+  · @{rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]|simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, hdir, hcall]}@
+    @{|exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])}@
+  · @{simp (config := {zetaDelta := true}) [hsp]|exact congrArg UInt64.toBitVec hsp}@
+  · simp only [Owned.zero, emp_sep@{, ← hsp|}@]
+    exact @{Owned.intro post (Int.toBytes_length _ _)|post}@
+  · simpa (config := {zetaDelta := true}) [RetU64] using value
+
+end PaxosNative.@ISA@.Request

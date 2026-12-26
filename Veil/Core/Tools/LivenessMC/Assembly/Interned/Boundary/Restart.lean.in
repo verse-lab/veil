@@ -1,0 +1,65 @@
+module
+
+public import BoundaryResume
+public import Reuse
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@
+open GenericLasso.Interned.Boundary GenericLace.Native PassImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
+
+/-- At the root, retiring an SCC makes the bottom frame and live slot
+available again. The next root loop uses the updated status table. -/
+theorem linked_restart_body (b : Restart σ) (v : b.Valid) (ra : Int64) (phase top : W)
+    (R : Mem 64 → Prop) (t s : MachineData)
+    (active : Active t ra b.pass phase top b.frame (b.before R) s) :
+    Eventually (step1 code.toExecutable)
+      (Exit t ra b.pass phase top b.frame b.result (b.after R))
+      ⟨s, code.toExecutable.addrOf @pc:pass_flush@⟩ := by
+  refine eventually_trans _ _ _ _
+    (linked_release b.toPending v.pending ra phase top (b.kept R) t s active) ?_
+  rintro ⟨u, pc⟩ ⟨hpc, out⟩
+  dsimp only at hpc out
+  rw [Pending.top, ite_eq_left v.first] at out
+  rw [afterFlush, ite_eq_left v.first] at hpc
+  subst pc
+  obtain ⟨hu, mem⟩ := inside_iff.mp out
+  rw [← sep_assoc] at mem
+  obtain ⟨a, y, joined, disjoint, saved, released⟩ := mem
+  obtain ⟨spare, old, arena⟩ := b.reuse v R released
+  have next : Active t ra b.pass phase top b.frame
+      ((b.start spare).before (b.remainder R)) u := by
+    refine inside_iff.mpr ⟨hu, ?_⟩
+    rw [← sep_assoc]
+    exact ⟨a, y, joined, disjoint, saved, arena⟩
+  have root := linked_root_body (b.start spare) (b.valid v spare) ra phase top (b.remainder R)
+    t u next
+  rw [b.answer v] at root
+  refine eventually_weaken _ _ _ _ ?_ root
+  rintro z ⟨done, exit⟩
+  obtain ⟨hz, mem⟩ := inside_iff.mp done
+  refine ⟨inside_iff.mpr ⟨hz, ?_⟩, exit⟩
+  rw [← sep_assoc] at mem ⊢
+  exact sep_mono (fun _ x => x) (fun _ x => ⟨spare, old, x⟩) mem
+
+/-- Complete pending-root call. The result is EMPTY when the remaining
+roots are exhausted, and EXPAND for the first fresh one. -/
+theorem linked_restart (b : Restart σ) (v : b.Valid) (ra : Int64) (R : Mem 64 → Prop) :
+    encoding code = some bytes ∧
+    CallSpec code "lasso_pass" ra
+      (fun t => @ABI@.Call 32 (header b.pass 2 b.frame ⋆ b.before R) ra t ∧ ArgU64 t b.pass)
+      (fun t s => @ABI@.Ret 32 (header b.pass b.result b.frame ⋆ b.after R) ra t s ∧ RetU64 s b.result)
+      (by decide) := by
+  exact linked_pass ra b.pass 2 b.frame b.frame b.result (b.before R) (b.after R)
+    (linked_restart_body b v ra 2 b.frame R)
+
+#print axioms linked_restart
+end GenericLasso.Interned.@ARCH@

@@ -1,0 +1,101 @@
+module
+
+public import ControllerJump
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace RaftController.@ARCH@
+open GenericLace.Native GenericLace.Native.Snapshots.@ARCH@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+variable {p : Program} [l : Kraken.WellFormedLayout p] {orig s : MachineData}
+  {j k : Nat} {r : W} {name shadow : Kraken.Label}
+
+theorem Steps.thenReady {P : MachineState → Prop} {c : W} {m : Mem 64}
+    (h : Steps p s k (Ready p orig r c j m))
+    (f : ∀ t, Active orig t r → ctx t = c → t.dmem = m → Steps p t j P) :
+    Steps p s k P := by
+  refine eventually_trans _ _ _ _ h ?_
+  rintro ⟨t,pc⟩ ⟨rfl,a,b,d⟩
+  exact f t a b d
+
+@{def negative (name : Kraken.Label) : Program :=
+  [.instr (.regular .W64 .W64 (.cmp (.reg (.low .rdi .W64))
+    (.regOrMem (.reg (.low .rsi .W64))))),
+    .instr (.regular .W64 .W64 (.jcc .s name))]
+
+def sign (isNeg : Bool) (name shadow : Kraken.Label) : Program :=
+  if isNeg then negative name else negative shadow ++ [jump name,.label shadow]
+
+theorem negative_run (act : Active orig s r) (image : Window p k (negative name))
+    (dest : p[j]? = some (.label name)) :
+    Steps p s k (Ready p orig r (ctx s)
+      (if (get s 0 - get s 1).msb then j else k+2) s.dmem) := by
+  unfold Steps
+  unfold negative at image
+  change Window p k ([_] ++ [_]) at image
+  obtain ⟨a,b⟩ := image.append
+  apply step_at a.one
+  sym only => kstep 0; tactic =>
+  apply step_at b.one
+  sym only => kstep 0; tactic =>
+  simp (config := {zetaDelta := true}) [get]
+  rw [target dest]
+  split <;> exact .done _ ⟨rfl,act,rfl,rfl⟩
+|def sign (isNeg : Bool) (name _shadow : Kraken.Label) : Program :=
+  [.instr ⟨.W64,.SUB_s (.low (.reg .X0) .W64) (.low (.reg .X0) .W64)
+      ⟨.low (.reg .X1) .W64,0,.LSL⟩⟩,
+   .instr ⟨.W64,.ORR_s (.low (.reg .X0) .W64) (.low .XZR .W64)
+      ⟨.low (.reg .X0) .W64,63,.LSR⟩⟩,
+   .instr ⟨.W64,if isNeg then
+    .CBNZ (.low (.reg .X0) .W64) (.label name)
+  else
+    .CBZ (.low (.reg .X0) .W64) (.label name)⟩]
+
+theorem shift_msb (v : W) : v >>> 63 = 0#64 ↔ v.msb = false := by
+  rw [←BitVec.toNat_inj,BitVec.toNat_ushiftRight,Nat.shiftRight_eq_div_pow,
+    BitVec.msb_eq_false_iff_two_mul_lt,BitVec.toNat_zero]
+  omega
+}@
+theorem sign_run {isNeg : Bool} (act : Active orig s r)
+    (image : Window p k (sign isNeg name shadow))
+    (dest : p[j]? = some (.label name)) :
+    Steps p s k (Ready p orig r (ctx s)
+      (if (get s 0 - get s 1).msb == isNeg then j else k+(sign isNeg name shadow).length)
+      s.dmem) := by
+@{  cases isNeg
+  case true =>
+    simp only [beq_iff_eq]
+    exact negative_run act image dest
+  case false =>
+    change Window p k (negative shadow ++ ([jump name] ++ [.label shadow])) at image
+    obtain ⟨a,b⟩ := image.append
+    obtain ⟨c,d⟩ := b.append
+    refine (negative_run act a d.one).thenReady ?_
+    intro t h hc hm
+    cases hx : (get s 0 - get s 1).msb
+    · exact hc ▸ hm ▸ jump_run h c dest
+    · exact hc ▸ hm ▸ label_run h d
+|  unfold Steps
+  cases isNeg <;> simp only [sign,ite_true,ite_false,Bool.false_eq_true] at image ⊢
+  all_goals
+    change Window p k ([_] ++ ([_] ++ [_])) at image
+    obtain ⟨a,b⟩ := image.append
+    obtain ⟨c,d⟩ := b.append
+    apply step_at a.one
+    sym only => kstep 0; tactic =>
+    apply step_at c.one
+    sym only => kstep 0; tactic =>
+    apply step_at d.one
+    sym only => kstep 0; tactic =>
+    simp (config := {zetaDelta := true}) [get,shift_msb]
+    rw [target dest]
+    split <;> exact .done _ ⟨rfl,act,rfl,rfl⟩
+}@
+end RaftController.@ARCH@

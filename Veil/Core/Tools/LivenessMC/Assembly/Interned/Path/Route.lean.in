@@ -1,0 +1,234 @@
+module
+
+public import WitnessSteps
+public import PathStitch
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+open GenericLasso.Interned.Path.Stitch
+namespace Cycle
+open GenericLasso.Interned.Stack (endAt)
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
+  (g : Graph σ) (ptr : σ → W) (c base : W)
+
+def entry (t : MachineData) : MachineState := ⟨t,code.toExecutable.addrOf @pc:lasso_stitch@⟩
+
+def output (done : List σ) (slots : List W) := wordsAt base (done.map ptr ++ slots)
+
+def Called (t : MachineData) (ra : Int64) (x : Control) (reply : Reply)
+    (done : List σ) (slots : List W) (extra : Region) :=
+  @ABI@.Call 0 (x.atMem c ⋆ (reply.body ⋆ (output ptr base done slots ⋆ extra))) ra t ∧ args t c reply
+
+def Returned (t : MachineData) (ra : Int64) (out : Control × Phase) (done : List σ)
+    (slots : List W) (extra : Region) (u : MachineState) :=
+  u.pc = ra ∧ @ABI@.Ret 0 (out.1.atMem c ⋆ (output ptr base done slots ⋆ extra)) ra t u.data ∧
+  RetU64 u.data out.2.word
+
+structure Waiting (t : MachineData) (ra : Int64) (x : Control × Phase) (done : List σ)
+    (slots : List W) (extra : Region) (u : MachineState) (req : Request σ) : Prop where
+  phase : Aligned g ptr x req
+  pos : Position base done.length x.1
+  ret : Returned ptr c base t ra x done slots extra u
+
+/-- The caller supplies one first-edge or path search at a time. The
+machine determines the source, target or mark mask, output cursor and
+whether more searches are necessary. A successful response must contain
+the actual appended path and, for marked hits, the selected edge record. -/
+inductive Execution (answer : List σ) : Region → MachineData → Int64 → MachineState → Prop
+  | step {extra t ra u} (post : MachineState → Prop)
+      (run : step1 code.toExecutable u post)
+      (rest : ∀ z, post z → Execution answer extra t ra z) : Execution answer extra t ra u
+  | done {extra t ra u x written slots}
+      (same : answer = written.dropLast)
+      (pos : Position base answer.length x)
+      (ret : Returned ptr c base t ra (x,.done) written slots extra u) :
+      Execution answer extra t ra u
+  | any {extra t ra u x written slots} (a b : W)
+      (edge : ((findAnyEdge g.succs g.scc).map (fun p => (ptr p.1,ptr p.2))).getD (0,0) = (a,b))
+      (ready : Waiting g ptr c base t ra x written slots extra u .first)
+      (reply : ∀ t' ra' rest, Called ptr c base t' ra' x.1 (.first a b) written slots rest →
+        Execution answer (Reply.body (.first a b) ⋆ rest) t' ra' (entry t')) :
+      Execution answer extra t ra u
+  | miss {extra t ra u x written slots cur need}
+      (no : g.bfs cur need = none)
+      (ready : Waiting g ptr c base t ra x written slots extra u (.seek cur need))
+      (reply : ∀ t' ra' rest, Called ptr c base t' ra' x.1 .miss written slots rest →
+        Execution answer (Reply.body .miss ⋆ rest) t' ra' (entry t')) :
+      Execution answer extra t ra u
+  | marked {extra t ra u x written slots cur need path a b}
+      (hit : g.bfs cur need = some path) (last : path.getLast? = some a)
+      (marked : g.pick need a = some b) (room : path.length ≤ slots.length)
+      (ready : Waiting g ptr c base t ra x written slots extra u (.seek cur need))
+      (reply : ∀ t' ra' rest p (nz : p ≠ 0),
+        let r := Reply.marked (endAt x.1.top path.length 8) (edgeAt g ptr a b p) nz
+        Called ptr c base t' ra' x.1 r (written ++ path) (slots.drop path.length) rest →
+        Execution answer (r.body ⋆ rest) t' ra' (entry t')) :
+      Execution answer extra t ra u
+  | link {extra t ra u x written slots a b}
+      (room : (connector g.scc g.succs g.anchor a).length ≤ slots.length)
+      (ready : Waiting g ptr c base t ra x written slots extra u (.link a b))
+      (reply : ∀ t' ra' rest,
+        let path := connector g.scc g.succs g.anchor a
+        let r := Reply.link (endAt x.1.top path.length 8)
+        Called ptr c base t' ra' x.1 r (written ++ path) (slots.drop path.length) rest →
+        Execution answer (r.body ⋆ rest) t' ra' (entry t')) :
+      Execution answer extra t ra u
+  | back {extra t ra u x written slots cur}
+      (room : (connector g.scc g.succs cur g.anchor).length ≤ slots.length)
+      (ready : Waiting g ptr c base t ra x written slots extra u (.close cur))
+      (reply : ∀ t' ra' rest,
+        let path := connector g.scc g.succs cur g.anchor
+        let r := Reply.back (endAt x.1.top path.length 8)
+        Called ptr c base t' ra' x.1 r (written ++ path) (slots.drop path.length) rest →
+        Execution answer (r.body ⋆ rest) t' ra' (entry t')) :
+      Execution answer extra t ra u
+
+variable {g ptr c base} {t : MachineData} {ra : Int64}
+
+theorem Execution.chain {external : Region} {answer : List σ} {u : MachineState} {post : MachineState → Prop}
+    (run : Eventually (step1 code.toExecutable) post u)
+    (rest : ∀ z, post z → Execution g ptr c base answer external t ra z) :
+    Execution g ptr c base answer external t ra u := by
+  induction run with
+  | done z hit => exact rest z hit
+  | step z mid one _ ih => exact .step mid one ih
+
+omit [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ] in
+private theorem invoke {x : Control} {r : Reply} {done : List σ} {slots : List W} {ext : Region}
+    (call : Called ptr c base t ra x r done slots ext) :
+    Eventually (step1 code.toExecutable)
+      (Returned ptr c base t ra (x.step r) done slots (r.body ⋆ ext)) (entry t) := by
+  have work := (linked_stitch x c r (output ptr base done slots ⋆ ext) ra).2
+  rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl] at work
+  have run := work t call
+  rw [sep_comm_l r.body] at run
+  exact run
+
+theorem execute {req : Request σ} {path : List σ} (route : g.Route req path)
+    (nonzero : ∀ a ∈ g.scc, ptr a ≠ 0)
+    {x : Control × Phase} {written : List σ} {slots : List W} {ext : Region} {s : MachineState}
+    (ready : Waiting g ptr c base t ra x written slots ext s req)
+    (first : req = .first → written = [])
+    (room : path.length ≤ slots.length)
+    (fit : written.length + slots.length < 2 ^ 60) :
+    Execution g ptr c base (written ++ path).dropLast ext t ra s := by
+  induction route generalizing x written slots ext t ra s with
+  | absent no =>
+    refine .any 0 0 (by rw [no];rfl) ready ?_
+    intro t' ra' rest call
+    refine Execution.chain (invoke call) ?_
+    intro u ret
+    rw [Control.step,ite_eq_left rfl] at ret
+    refine .done ?_ ?_ ret
+    · rw [List.append_nil]
+    · simpa [first rfl] using ready.pos
+  | @first a b path edge tail ih =>
+    refine .any (ptr a) (ptr b) (by rw [edge];rfl) ready ?_
+    intro t' ra' rest call
+    refine Execution.chain (invoke call) ?_
+    intro u ret
+    have nz := nonzero _ (Std.HashSet.mem_iff_contains.mpr (findAnyEdge_sound _ _ _ _ edge).1)
+    rw [Control.step,ite_eq_right nz] at ret
+    exact ih (x := ({x.1 with first := ptr a,second := ptr b},.link)) ⟨⟨rfl,ready.phase.2,rfl,rfl⟩,ready.pos,ret⟩ (by simp) room fit
+  | @link a b path tail ih =>
+    let part := connector g.scc g.succs g.anchor a
+    change (part ++ path).length ≤ slots.length at room
+    rw [List.length_append] at room
+    refine .link (a := a) (b := b) (show part.length ≤ _ by omega) ready ?_
+    intro t' ra' rest path' r call
+    refine Execution.chain (invoke call) ?_
+    intro u ret
+    rw [←List.append_assoc]
+    have pos : Position base (written ++ path').length (x.1.step r).1 := by
+      rw [List.length_append];exact ⟨ready.pos.1,ready.pos.advance _⟩
+    refine ih ⟨⟨rfl,ready.phase.2.2.2⟩,pos,ret⟩ (by simp) ?_ ?_
+    · rw [List.length_drop];change path.length ≤ slots.length - part.length;omega
+    · rw [List.length_append,List.length_drop]
+      change written.length + part.length + (slots.length - part.length) < _
+      omega
+  | @close v =>
+    refine .back room ready ?_
+    intro t' ra' rest path' r call
+    refine Execution.chain (invoke call) ?_
+    intro u ret
+    rw [show r = .back (endAt x.1.top path'.length 8) from rfl,Control.step] at ret
+    refine .done rfl ?_ ret
+    have pos : 0 < path'.length := List.length_pos_iff.mpr (connector_ne_nil _ _ _ _)
+    refine ⟨ready.pos.1,?_⟩
+    change endAt x.1.top path'.length 8 - 8 = endAt base (written ++ path').dropLast.length 8
+    rw [ready.pos.advance,List.length_dropLast,List.length_append,discard_tail _ _ (by omega)]
+  | @fail cur need valid no =>
+    refine .miss no ready ?_
+    intro t' ra' rest call
+    refine Execution.chain (invoke call) ?_
+    intro u ret
+    obtain ⟨exit,pos⟩ := exit_miss ready.pos (by omega)
+    rw [List.append_nil]
+    rw [show x.1.step .miss = ((x.1.step .miss).1,.done) from
+      Prod.ext rfl exit] at ret
+    exact .done rfl (by rw [List.length_dropLast];exact pos) ret
+  | @edge cur need path a b tail valid hit last choice more ih =>
+    rw [List.length_append] at room
+    refine .marked hit last choice (by omega) ready ?_
+    intro t' ra' rest p nz r call
+    refine Execution.chain (invoke call) ?_
+    intro u ret
+    rw [←List.append_assoc]
+    have pos : Position base (written ++ path).length (x.1.step r).1 := by
+      rw [List.length_append];exact ⟨ready.pos.1,ready.pos.advance _⟩
+    have aligned := marked_aligned g ptr ready.phase valid a b (endAt x.1.top path.length 8) p nz
+    refine ih ⟨aligned,pos,ret⟩ ?_ ?_ ?_
+    · rw [Graph.next];split <;> simp
+    · rw [List.length_drop];omega
+    · rw [List.length_append,List.length_drop];omega
+
+end Cycle
+open Cycle
+
+/-- The linked cycle controller follows the exact marked or unmarked
+route of `stitchCycleAt`. Each callback must supply the requested path
+in the output buffer. The terminal top pointer delimits exactly the
+Lean cycle, including on failure part way through a marked search. -/
+theorem linked_stitchCycleAt {σ : Type u} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
+    (g : Graph σ) (ptr : σ → W) (c base : W)
+    (n : Nat) (fit : n ≤ 128) (nonzero : ∀ a ∈ g.scc, ptr a ≠ 0)
+    (keys : List σ) (nd : keys.Nodup) (anchor : g.anchor ∈ keys)
+    (members : ∀ v ∈ g.scc, v ∈ keys) (closed : ∀ v ∈ keys, (g.succs v).toList ⊆ keys)
+    (slots : List W) (room : (n+2) * (keys.length+1) ≤ slots.length)
+    (small : slots.length < 2 ^ 60) :
+    encoding code = some bytes ∧
+    ∀ t ra extra, Called ptr c base t ra (init (ptr g.anchor) base n) .init [] slots extra →
+      Execution g ptr c base (stitchCycleAt g.scc g.succs g.labels n g.anchor)
+        (Reply.body .init ⋆ extra) t ra (entry t) := by
+  refine ⟨encoded,?_⟩
+  intro t ra extra call
+  obtain ⟨path,route,eq⟩ := g.route n fit
+  have valid : legal keys g (g.beginAt n) := by rw [Graph.beginAt]; split <;> exact anchor
+  have steps : cost (g.beginAt n) ≤ n+2 := by
+    rw [Graph.beginAt]
+    split
+    · simp [cost]
+    · have h : (required n).size ≤ n := by
+        simpa [required] using (Std.HashSet.size_ofList_le (l := List.range n))
+      rw [cost];omega
+  have cap := Nat.le_trans (Graph.Route.bound keys nd route valid members closed)
+    (Nat.le_trans (Nat.mul_le_mul_right (keys.length+1) steps) room)
+  obtain ⟨pos,aligned⟩ := begin_aligned g ptr base n fit
+  rw [←eq]
+  refine Execution.chain (Cycle.invoke call) ?_
+  intro u ret
+  exact Cycle.execute (written := []) (slots := slots) route nonzero ⟨aligned,pos,ret⟩ (fun _ => rfl) cap (by simpa using small)
+
+end GenericLasso.Interned.@ARCH@.Path

@@ -1,0 +1,362 @@
+module
+
+public import LaceImage
+public import History
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace RaftHistory.@ARCH@
+open GenericLace.Native Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap LaceImage
+open RaftCommit (word sign shifted)
+
+set_option maxHeartbeats 1500000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+private abbrev frame := GenericLace.Native.@ARCH@.frame
+
+private theorem wordMod (n : Nat) : BitVec.ofNat 64 (n % 18446744073709551616) = word n := by
+  apply BitVec.eq_of_toNat_eq; simp [word]
+
+private theorem index (base : W) (i : Nat) :
+    BitVec.ofNat 64 ((base.toNat + (i % 18446744073709551616) <<< 3) %
+      18446744073709551616) = offset base i := by
+  apply BitVec.eq_of_toNat_eq
+  simp [offset, word, Nat.shiftLeft_eq, Nat.mul_mod]
+
+private theorem eqWord {x y : Nat} (hx : x < 2 ^ 64) (hy : y < 2 ^ 64) :
+    word x = word y ↔ x = y := by
+  rw [← BitVec.toNat_inj, word, word, BitVec.toNat_ofNat, BitVec.toNat_ofNat,
+    Nat.mod_eq_of_lt hx, Nat.mod_eq_of_lt hy]
+
+private def active (orig : MachineData) (p : W) (n : Nat) (base : W) (k pc : Nat)
+    (s : MachineState) : Prop :=
+  s.pc = code.toExecutable.addrOf pc ∧ s.data.dmem = orig.dmem ∧ frame orig s.data ∧
+  s.data.regs.@REG0@.toBitVec = p ∧ s.data.regs.@REG1@.toBitVec = word n ∧
+  s.data.regs.@REG2@.toBitVec = base ∧ s.data.regs.@REG3@.toBitVec = word k
+
+private def comparing (orig : MachineData) (p : W) (n : Nat) (base : W) (k : Nat)
+    (q : W) (m i pc : Nat) (s : MachineState) : Prop :=
+  active orig p n base k pc s ∧ s.data.regs.@{r10|X8}@.toBitVec = q ∧
+  s.data.regs.@REG5@.toBitVec = word m ∧ s.data.regs.@REG4@.toBitVec = word i
+
+private def done (orig : MachineData) (out : W × W) (s : MachineState) : Prop :=
+  s.pc = code.toExecutable.addrOf @pc:history_finish@ ∧ s.data.dmem = orig.dmem ∧ frame orig s.data ∧
+  s.data.regs.@{rax|X0}@.toBitVec = out.1 ∧ s.data.regs.@REG3@.toBitVec = out.2
+
+private def compared (orig : MachineData) (p : W) (n : Nat) (base : W) (k : Nat) :
+    Ordering → MachineState → Prop
+  | .lt => active orig p n base k @pc:history_insert@
+  | .eq => done orig (0, word k)
+  | .gt => active orig p n base k @pc:history_next@
+
+variable {orig : MachineData} {p q base : W} {n m k i : Nat}
+
+private theorem left (hi : i < 2^64) (hn : n < 2^64) (s : MachineState)
+    (inv : comparing orig p n base k q m i @pc:history_compare@ s) :
+    Eventually (step1 code.toExecutable)
+      (comparing orig p n base k q m i (if i = n then @pc:history_end@ else @pc:history_right@)) s := by
+  rcases s with ⟨a,pc⟩
+  rcases inv with ⟨⟨hpc, hm, fr, hp, hn', hb, hk⟩, hq, hl, hi'⟩
+  dsimp only at hpc hm hp hn' hb hk hq hl hi'
+  subst pc
+  sym only => kstep 2; tactic =>
+  rename_i v @{_|}@
+  have eq : (v == @{BitVec.zero 64|0}@) = true ↔ i = n := by
+    simp (config := {zetaDelta := true}) [hi', hn',
+      @{BitVec.zero, BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@]
+    @{simp only [wordMod]|skip}@
+    exact eqWord hi hn
+  simp only [eq]
+  by_cases same : i = n
+  · simp only [ite_eq_left same]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨⟨rfl, hm, fr, hp, hn', hb, hk⟩, hq, hl, hi'⟩
+  simp only [same, ite_false]
+  sym only => kstep 0; tactic =>
+  exact .done _ ⟨⟨rfl, hm, fr, hp, hn', hb, hk⟩, hq, hl, hi'⟩
+
+private theorem right (hi : i < 2^64) (hl : m < 2^64) (s : MachineState)
+    (inv : comparing orig p n base k q m i @pc:history_right@ s) :
+    Eventually (step1 code.toExecutable)
+      (comparing orig p n base k q m i (if i = m then @pc:history_next@ else @pc:history_word@)) s := by
+  rcases s with ⟨a,pc⟩
+  rcases inv with ⟨⟨hpc, hm, fr, hp, hn, hb, hk⟩, hq, hl', hi'⟩
+  dsimp only at hpc hm hp hn hb hk hq hl' hi'
+  subst pc
+  sym only => kstep 2; tactic =>
+  rename_i v @{_|}@
+  have eq : (v == @{BitVec.zero 64|0}@) = true ↔ i = m := by
+    simp (config := {zetaDelta := true}) [hi', hl',
+      @{BitVec.zero, BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@]
+    @{simp only [wordMod]|skip}@
+    exact eqWord hi hl
+  simp only [eq]
+  by_cases same : i = m
+  · simp only [ite_eq_left same]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨⟨rfl, hm, fr, hp, hn, hb, hk⟩, hq, hl', hi'⟩
+  simp only [same, ite_false]
+  sym only => kstep 0; tactic =>
+  exact .done _ ⟨⟨rfl, hm, fr, hp, hn, hb, hk⟩, hq, hl', hi'⟩
+
+private theorem stop (hi : i < 2^64) (hl : m < 2^64) (s : MachineState)
+    (inv : comparing orig p n base k q m i @pc:history_end@ s) :
+    Eventually (step1 code.toExecutable)
+      (compared orig p n base k (if i = m then .eq else .lt)) s := by
+  rcases s with ⟨a,pc⟩
+  rcases inv with ⟨⟨hpc, hm, fr, hp, hn, hb, hk⟩, hq, hl', hi'⟩
+  dsimp only at hpc hm hp hn hb hk hq hl' hi'
+  subst pc
+  sym only => kstep 2; tactic =>
+  rename_i v @{_|}@
+  have eq : @{(!(v == BitVec.zero 64))|(v != 0)}@ = true ↔ i ≠ m := by
+    simp (config := {zetaDelta := true}) [hi', hl',
+      @{BitVec.zero, BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@]
+    @{simp only [wordMod]|skip}@
+    exact not_congr (eqWord hi hl)
+  simp only [eq]
+  by_cases same : i = m
+  · simp only [same, ne_eq, not_true_eq_false, ite_false, ite_true]
+    sym only => kstep 2; tactic =>
+    exact .done _ ⟨rfl, hm, fr, rfl, hk⟩
+  simp only [same, ne_eq, not_false_eq_true, ite_true, ite_false]
+  sym only => kstep 0; tactic =>
+  exact .done _ ⟨rfl, hm, fr, hp, hn, hb, hk⟩
+
+private theorem examine {x y : Nat} (hx : x < 2 ^ 63) (hy : y < 2 ^ 63)
+    (cx : Cell (offset p i) (word x) orig.dmem) (cy : Cell (offset q i) (word y) orig.dmem)
+    (s : MachineState) (inv : comparing orig p n base k q m i @pc:history_word@ s) :
+    Eventually (step1 code.toExecutable)
+      (if x < y then active orig p n base k @pc:history_insert@
+       else if y < x then active orig p n base k @pc:history_next@
+       else comparing orig p n base k q m (i+1) @pc:history_compare@) s := by
+  rcases s with ⟨a,pc⟩
+  rcases inv with ⟨⟨hpc, hm, fr, hp, hn, hb, hk⟩, hq, hl, hi⟩
+  dsimp only at hpc hm hp hn hb hk hq hl hi
+  subst pc
+  rw [← hm] at cx cy
+  obtain ⟨_, value⟩ := cx
+  obtain ⟨_, prior⟩ := cy
+  sym only =>
+  @{kstep 2; tactic =>|}@
+  @{rename_i shift|}@
+  @{simp only [show shift = 3 by rfl, Kraken.Effects.All, ite_false, ite_true,|}@
+  @{  show (3 == 0) = false by decide, show (3 == 1) = false by decide, Bool.false_eq_true,|}@
+  @{  show 3 < 64 by decide]|}@
+  @{intro _ _|}@
+  @{sym only =>|}@
+  kstep 2
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hp, hi]
+    @{rw [index]|skip}@
+    exact value
+  case h_len => exact Int.toBytes_length _ _
+  @{kstep 2; tactic =>|}@
+  @{rename_i shift|}@
+  @{simp only [show shift = 3 by rfl, Kraken.Effects.All, ite_false, ite_true,|}@
+  @{  show (3 == 0) = false by decide, show (3 == 1) = false by decide, Bool.false_eq_true,|}@
+  @{  show 3 < 64 by decide]|}@
+  @{intro _ _|}@
+  @{sym only =>|}@
+  kstep 2
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hq, hi]
+    @{rw [index]|skip}@
+    exact prior
+  case h_len => exact Int.toBytes_length _ _
+  kstep @{2|3}@
+  tactic =>
+  rename_i v @{_|}@
+  have lt : @{v.msb|(v != 0)}@ = true ↔ x < y := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    @{simp only [wordMod]|skip}@
+    exact @{sign|shifted}@ hx hy
+  simp only [lt]
+  by_cases less : x < y
+  · simp only [less, ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl, hm, fr, hp, hn, hb, hk⟩
+  simp only [less, ite_false]
+  sym only => kstep 1; tactic =>
+  @{skip|rename_i delta}@
+  have gt : @{(!(v == BitVec.zero 64))|(delta != 0)}@ = true ↔ y < x := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      BitVec.sub_eq_iff_eq_add@{, BitVec.zero|}@]
+    @{simp only [wordMod]|skip}@
+    rw [eqWord (x := x) (y := y) (by omega) (by omega)]
+    omega
+  simp only [gt]
+  by_cases greater : y < x
+  · simp only [greater, ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl, hm, fr, hp, hn, hb, hk⟩
+  simp only [greater, ite_false]
+  sym only => kstep 2; tactic =>
+  refine .done _ ⟨⟨rfl, hm, fr, hp, hn, hb, hk⟩, hq, hl, ?_⟩
+  simp (config := {zetaDelta := true}) [hi]
+  @{rw [wordMod]|skip}@
+  simp [word, BitVec.ofNat_add@{, BitVec.add_comm|}@]
+
+private theorem compareKeys (xs ys : Key) (hx : Small xs) (hy : Small ys)
+    (cx : Fields orig.dmem p i xs) (cy : Fields orig.dmem q i ys)
+    (lenx : n = i + xs.length) (leny : m = i + ys.length) (hn : n < 2 ^ 64) (hm : m < 2 ^ 64) :
+    ∀ s, comparing orig p n base k q m i @pc:history_compare@ s →
+      Eventually (step1 code.toExecutable) (compared orig p n base k (compare xs ys)) s := by
+  induction xs generalizing ys i with
+  | nil =>
+    intro s inv
+    have le := left (by omega) hn s inv
+    rw [ite_eq_left (show i = n by simp at lenx; omega)] at le
+    refine eventually_trans _ _ _ _ le ?_
+    intro u hu
+    have e := stop (by omega) hm u hu
+    cases ys with
+    | nil =>
+      rw [ite_eq_left (show i = m by simp at leny; omega)] at e
+      exact e
+    | cons y ys =>
+      rw [ite_eq_right (show ¬ i = m by simp at leny; omega)] at e
+      exact e
+  | cons x xs ih =>
+    intro s inv
+    rw [List.length_cons] at lenx
+    have le := left (by omega) hn s inv
+    rw [ite_eq_right (show ¬ i = n by omega)] at le
+    refine eventually_trans _ _ _ _ le ?_
+    intro u hu
+    have re := right (by omega) hm u hu
+    cases ys with
+    | nil =>
+      rw [ite_eq_left (show i = m by simp at leny; omega)] at re
+      refine eventually_trans _ _ _ _ re ?_
+      exact fun _ h => .done _ h.1
+    | cons y ys =>
+      rw [List.length_cons] at leny
+      rw [ite_eq_right (show ¬ i = m by omega)] at re
+      refine eventually_trans _ _ _ _ re ?_
+      intro v hv
+      obtain ⟨xCell, xTail⟩ := cx
+      obtain ⟨yCell, yTail⟩ := cy
+      have step := examine (hx x List.mem_cons_self) (hy y List.mem_cons_self) xCell yCell v hv
+      rw [List.compare_cons_cons, Nat.compare_eq_ite_lt]
+      by_cases less : x < y
+      · rw [ite_eq_left less] at step ⊢
+        exact step
+      rw [ite_eq_right less] at step ⊢
+      by_cases greater : y < x
+      · rw [ite_eq_left greater] at step ⊢
+        exact step
+      rw [ite_eq_right greater] at step ⊢
+      exact eventually_trans _ _ _ _ step
+        (ih ys (fun _ h => hx _ (List.mem_cons_of_mem _ h))
+          (fun _ h => hy _ (List.mem_cons_of_mem _ h)) xTail yTail (by omega) (by omega))
+
+private theorem fresh (s : MachineState) (inv : active orig p n base k @pc:history_insert@ s) :
+    Eventually (step1 code.toExecutable) (done orig (1,word k)) s := by
+  rcases s with ⟨a,pc⟩
+  rcases inv with ⟨hpc, hm, fr, -, -, -, hk⟩
+  dsimp only at hpc hm hk
+  subst pc
+  sym only => kstep 1; tactic =>
+  exact .done _ ⟨rfl, hm, fr, rfl, hk⟩
+
+private theorem next (s : MachineState) (inv : active orig p n base (k+1) @pc:history_next@ s) :
+    Eventually (step1 code.toExecutable) (active orig p n (base+16) k @pc:history_scan@) s := by
+  rcases s with ⟨a,pc⟩
+  rcases inv with ⟨hpc, hm, fr, hp, hn, hb, hk⟩
+  dsimp only at hpc hm hp hn hb hk
+  subst pc
+  sym only => kstep 3; tactic =>
+  refine .done _ ⟨rfl, hm, fr, hp, hn, ?_, ?_⟩
+  · simp (config := {zetaDelta := true}) [hb@{, BitVec.add_comm|}@]
+  · simp (config := {zetaDelta := true}) [hk]
+    @{rw [wordMod]|skip}@
+    exact RaftPackets.pred _
+
+private theorem scan (query : Key) (xs : Dictionary)
+    (fields : Fields orig.dmem p 0 query) (read : Read orig.dmem base xs) (fit : Fits query xs) :
+    ∀ s, active orig p query.length base xs.length @pc:history_scan@ s →
+      Eventually (step1 code.toExecutable) (done orig (answer (find query xs))) s := by
+  induction xs generalizing base with
+  | nil =>
+    rintro ⟨a,pc⟩ ⟨hpc, hm, fr, hp, hn, hb, hk⟩
+    dsimp only [List.length_nil] at hpc hm hp hn hb hk
+    subst pc
+    sym only => kstep @{2|1}@; tactic =>
+    rename_i v @{_|}@
+    simp only [show (v == @{BitVec.zero 64|0}@) = true by
+      simp (config := {zetaDelta := true}) [hk@{, BitVec.zero|}@], ite_true]
+    sym only => kstep 0; tactic =>
+    exact fresh _ ⟨rfl, hm, fr, hp, hn, hb, hk⟩
+  | cons x xs ih =>
+    rintro ⟨a,pc⟩ ⟨hpc, hm, fr, hp, hn, hb, hk⟩
+    dsimp only [List.length_cons] at hpc hm hp hn hb hk
+    subst pc
+    have nonzero : a.regs.@REG3@.toBitVec ≠ 0 := hk.symm ▸ RaftPackets.notZero _ fit.count
+    obtain ⟨q, ptr, len, data, rest⟩ := read
+    obtain ⟨size, small⟩ := fit.keys x List.mem_cons_self
+    have suffix : Fits query xs := ⟨fit.queryLength, fit.queryWords,
+      Nat.lt_of_succ_lt fit.count, fun _ h => fit.keys _ (List.mem_cons_of_mem _ h)⟩
+    rw [← hm] at ptr len
+    obtain ⟨_, value⟩ := ptr
+    obtain ⟨_, length⟩ := len
+    sym only => kstep @{2|1}@; tactic =>
+    rename_i v @{_|}@
+    simp only [show (v == @{BitVec.zero 64|0}@) = false by
+      simp (config := {zetaDelta := true}) @{[BitVec.zero]|}@; exact nonzero, Bool.false_eq_true, ite_false]
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hb]; exact value
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hb]; exact length
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    tactic =>
+    refine eventually_trans _ _ _ _
+      (compareKeys (k := xs.length+1) (base := base) query x fit.queryWords small fields data
+        (Nat.zero_add _).symm (Nat.zero_add _).symm fit.queryLength size _
+        ⟨⟨rfl, hm, fr, hp, hn, hb, hk⟩, ?_, ?_, rfl⟩) ?_
+    · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    rw [find]
+    cases compare query x with
+    | lt => exact fresh
+    | eq => exact fun _ h => .done _ h
+    | gt => exact fun u h => eventually_trans _ _ _ _ (next u h) (ih rest suffix)
+
+theorem history (p base : W) (query : Key) (xs : Dictionary) (fit : Fits query xs)
+    (R : Mem 64 → Prop) (ra : Int64) :
+    CallSpec code "raft_history" ra
+      (fun t => @ABI@.Call 0 R ra t ∧ ArgU64 t p ∧ t.regs.@REG1@.toBitVec = word query.length ∧
+        t.regs.@REG2@.toBitVec = base ∧ t.regs.@REG3@.toBitVec = word xs.length ∧
+        Fields t.dmem p 0 query ∧ Read t.dmem base xs)
+      (fun t u => @ABI@.Ret 0 R ra t u ∧ u.dmem = t.dmem ∧
+        RetU64 u (answer (find query xs)).1 ∧
+        u.regs.@{rdx|X1}@.toBitVec = (answer (find query xs)).2)
+      (by decide) := by
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro t ⟨⟨-, hl, mem⟩, hp, hn, hb, hk, fields, read⟩
+  have fr : frame t t := by simp [frame, GenericLace.Native.@ARCH@.frame, SavedRegs]
+  sym only => kstep 1; tactic =>
+  refine eventually_trans _ _ _ _
+    (scan (orig := t) query xs fields read fit _ ⟨rfl, rfl, fr, hp, hn, hb, hk⟩) ?_
+  rintro ⟨u,pc⟩ ⟨hpc, hm, ⟨sp, ret, regs⟩, tag, count⟩
+  dsimp only at hpc hm sp ret tag count
+  subst pc
+  rw [← hm] at mem
+  @{rw [← sp] at mem|skip}@
+  sym only => kstep 2; tactic =>
+  @{refine .done _ ⟨?_, ⟨?_, ret.trans hl, regs, ?_⟩, hm, tag, ?_⟩|refine .done _ ⟨?_, ⟨?_, regs, mem⟩, hm, tag, ?_⟩}@
+  @{· simp only [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]|· simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, ret, hl]}@
+  @{· simp (config := {zetaDelta := true}) [sp]|  exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])}@
+  @{· rw [← sp]; exact Owned.intro mem (Int.toBytes_length _ _)|· exact congrArg UInt64.toBitVec sp}@
+  · simpa (config := {zetaDelta := true}) using count
+
+end RaftHistory.@ARCH@

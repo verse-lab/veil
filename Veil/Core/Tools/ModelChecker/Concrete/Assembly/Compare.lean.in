@@ -1,0 +1,47 @@
+import Check
+import ReferenceSound
+
+open GenericLace.Fast GenericLace.Native GenericLace.Native.@ISA@
+
+/-- The bounded Lean search and the linked FIFO satisfy the same
+safety contract for the owner's model. -/
+theorem reference_and_fifo :
+    letI := LaceImage.layout
+    let m := LaceTarget.model
+    let initial := LaceTarget.roots.map Submission.pack
+    let budget := BitVec.ofNat 64 (Submission.keys.length + 1)
+    (∀ fuel : W, Accepts m budget fuel (m.check fuel.toNat)) ∧
+    Checks m budget (decode m initial.length) (Returns (prog LaceImage.code) Submission.keys initial) := by
+  letI := LaceImage.layout
+  exact ⟨reference_sound Submission.valid Submission.size Submission.member
+      Submission.small Submission.implements,
+    fifo_checks Submission.valid Submission.size Submission.member
+      Submission.small Submission.implements linked_correct.2⟩
+
+/-- The linked function returns a conclusive answer on every legal call
+with the maximum fuel word. The answer satisfies the same safety contract
+as sequential Lace, including the validity of any violation trace. -/
+theorem binary_correct :
+    letI := LaceImage.layout
+    let m := LaceTarget.model
+    let initial := LaceTarget.roots.map Submission.pack
+    encoding (prog LaceImage.code) = some LaceImage.bytes ∧
+    ∃ raw answer,
+      Returns (prog LaceImage.code) Submission.keys initial 0xffffffffffffffff#64 raw ∧
+      decode m initial.length raw = some answer ∧
+      Sound m answer := by
+  letI := LaceImage.layout
+  have enough (budget : W) : budget ≤ 0xffffffffffffffff#64 := by
+    rw [BitVec.le_def]
+    exact Nat.le_sub_one_of_lt budget.isLt
+  obtain ⟨raw, answer, call, decoded, sound, _⟩ :=
+    Checks.conclusive reference_and_fifo.2 _ (enough _)
+  exact ⟨linked_correct.1, raw, answer, call, decoded, sound⟩
+
+open Lean in
+run_meta do
+  for decl in [``reference_and_fifo, ``binary_correct] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"

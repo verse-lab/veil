@@ -1,0 +1,135 @@
+module
+
+public import NativeSearch
+public import NativeCycle
+public import OuterBranches
+import all Lasso.InternNat.Check
+import Lean
+
+/-! Composition for one TGBA. A direct hit uses the path in the DFS
+frames. A recheck hit needs an ambient BFS on the final table. -/
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Native
+open GenericLace.Native Lasso Lasso.InternNat GenericLasso.Interned.Outer
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 16384
+attribute [local instance] PathImage.layout
+
+variable {τ : Type} (image : Executable) (sys : IdSys Nat τ)
+
+/-- A recheck has its own local stem. The required path is the one
+from the actual model roots, so recovery uses the original reachability
+domain and the final snapshot. -/
+abbrev Recover (τ : Type) :=
+  TGBA Nat → Fair → List Nat → St τ → Result Vertex (St τ) → Request → Resume → MachineState → Prop
+
+def Stems (recover : Recover τ) :=
+  ∀ a ds roots st r req k s, Executes sys a ds roots st r →
+    r.request sys a ds (TGBAProduct.initialStates a roots) = some req →
+    recover a ds roots st r req k s → Eventually (step1 image) (Building image req k) s
+
+variable (recover : Recover τ) (a : TGBA Nat) (ds : Fair) (roots : List Nat) (st : St τ)
+
+abbrev Continue (τ : Type) := St τ → Resume
+
+variable (k : Continue τ)
+
+/-- A proof trace for the existing correctness lemmas. Every event is
+proved by the corresponding Kraken execution below. -/
+def trace (sys : IdSys Nat τ) : Backend sys Unit where
+  search a ds roots st _ r _ := Executes sys a ds roots st r
+  build q n _ o _ := Finish n (some q) o
+  searched h := h
+  rebuilt h := h
+
+def startWitness (r : Result Vertex (St τ)) (q : Request) : MachineState → Prop :=
+  match r with
+  | .candidate .. => recover a ds roots st r q (k r.state)
+  | _ => Building image q (k r.state)
+
+/-- At the ABI boundary the caller may marshal the returned data into
+the next descriptor. It must do so from the actual machine state and
+by executing instructions of this same image. -/
+def Handoff (job : SearchCall image sys a ds roots) :=
+  ∀ r, Executes sys a ds roots st r → ∀ z, job.returned r z →
+    ∀ q, r.request sys a ds (TGBAProduct.initialStates a roots) = some q →
+      Eventually (step1 image) (startWitness image recover a ds roots st k r q) z
+
+variable (kept : Formula Nat)
+
+inductive Issued : MachineState → Prop where
+  | absent {s} (none : ltl3ba (kept.toNNF false) = Option.none)
+      (returned : k st (.empty 0) s) : Issued s
+  | active {s a} (translated : ltl3ba (kept.toNNF false) = some a)
+      (job : SearchCall image sys a ds roots)
+      (call : job.called st s) (next : Handoff image sys recover a ds roots st k job)
+      -- A return register alone cannot identify the natural-number count.
+      -- As for Handoff, use the execution proved by SearchCall.run.
+      (returned : ∀ aux mid n last z, Executes sys a ds roots st (.empty aux mid n last) →
+        job.returned (.empty aux mid n last) z → k last (.empty n) z) :
+      Issued s
+
+/-- Only assembly status 0 after exhaustion can report an empty search.
+A returned component is followed through the validation status, including
+the rejected-witness case. -/
+inductive Finished : Outcome → St τ → MachineState → Prop where
+  | absent {s} (none : ltl3ba (kept.toNNF false) = Option.none) : Finished (.empty 0) st s
+  | exhausted {s a aux mid n last}
+      (translated : ltl3ba (kept.toNNF false) = some a)
+      (job : SearchCall image sys a ds roots)
+      (out : job.returned (.empty aux mid n last) s) :
+      Finished (.empty n) last s
+  | reported {s a r q o}
+      (translated : ltl3ba (kept.toNNF false) = some a)
+      (request : Result.request sys a ds (TGBAProduct.initialStates a roots) r = some q)
+      (out : validated q o s) : Finished o r.state s
+
+variable {image sys recover a ds roots st k kept}
+
+theorem split (embed : Embedded PathImage.code.toExecutable image)
+    (cycles : Cycles image) (stems : Stems image sys recover)
+    {s : MachineState} (input : Issued image sys recover ds roots st k kept s) :
+    Eventually (step1 image) (fun z =>
+      ∃ o last, checkSplit sys kept ds roots st = (o,last) ∧
+        Finished image sys ds roots st kept o last z ∧
+        (trace sys).Split kept ds roots st () o last () ∧ k last o z) s := by
+  cases input with
+  | absent none returned =>
+    exact .done _ ⟨_,_,by simp [checkSplit,none],.absent none,.absent none,returned⟩
+  | @active a translated job call next returned =>
+    obtain ⟨r,exec,run⟩ := job.run call
+    refine eventually_trans _ _ _ _ run ?_
+    intro z hz
+    cases req : r.request sys a ds (TGBAProduct.initialStates a roots) with
+    | none =>
+      cases r with
+      | direct | candidate => contradiction
+      | empty aux mid n last =>
+        exact .done _ ⟨_,_,checkSplit_of_search translated exec .exhausted,.exhausted translated job hz,
+          .checked (r := .empty aux mid n last) (y := ()) translated exec .exhausted,
+          returned _ _ _ _ _ exec hz⟩
+    | some q =>
+      have hand := next r exec z hz q req
+      have start : Eventually (step1 image) (Building image q (k r.state)) z := by
+        refine eventually_trans _ _ _ _ hand ?_
+        intro y ready
+        cases r with
+        | direct => exact .done _ ready
+        | empty => contradiction
+        | candidate => exact stems _ _ _ _ _ _ _ _ exec req ready
+      refine eventually_trans _ _ _ _ start ?_
+      intro y prepared
+      refine eventually_weaken _ _ _ _ ?_ (build embed cycles r.explored prepared)
+      rintro u ⟨result,dispatch⟩
+      have proof : (trace sys).Reconstruct
+          (r.request sys a ds (TGBAProduct.initialStates a roots)) r.explored ()
+          (report (q.build r.explored)) () := by
+        rw [req]
+        exact .found (Finish.rebuilt rfl)
+      exact ⟨_,_,checkSplit_of_search translated exec proof.exact,.reported translated req result,
+        .checked translated exec proof,dispatch⟩
+
+end GenericLasso.Interned.@ARCH@.Native

@@ -1,0 +1,134 @@
+module
+
+public import Moves
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Fused
+open GenericLace.Native Input ExpandImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {d : View} {ls : List Action} {t s : MachineData} {dst l v q c : W}
+  {spare : List Row} {F : Heap}
+
+theorem branch (nz : l ≠ 0) (tag : W) (kind : Word d.fields (l+16) tag)
+    (ready : Ready d t (.labels l) dst spare F s) :
+    Runs s @pc:labels@ (fun z =>
+      z.pc = code.toExecutable.addrOf (if tag = 2 then @pc:propose@ else if tag = 1 then @pc:prepare@ else @pc:respond@) ∧
+      Ready d t (.labels l) dst spare F z.data ∧ z.data.regs.@R4@.toBitVec = tag) := by
+  obtain ⟨keep, header, output, cursor, mem⟩ := ready
+  have hl : s.regs.@L@.toBitVec = l := cursor
+  obtain ⟨_, ptr⟩ := View.cell mem kind
+  unfold Runs
+  sym only => kstep @{2|1}@; tactic =>
+  rename_i x@{ _|}@
+  simp only [show (x == @{BitVec.zero 64|0}@) = false by
+    simp (config := {zetaDelta := true}) [hl@{, BitVec.zero|}@]; exact nz, Bool.false_eq_true, ite_false]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hl]; exact ptr
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i k@{ _|}@
+  have prop : (k == @{BitVec.zero 64|0}@) = true ↔ tag = 2 := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      BitVec.sub_eq_iff_eq_add@{, BitVec.zero|}@]
+  simp only [prop]
+  split
+  · sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl, ⟨keep, header, output, hl, mem⟩, ?_⟩
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  sym only => kstep 2; tactic =>
+  rename_i k@{ _|}@
+  have prep : (k == @{BitVec.zero 64|0}@) = true ↔ tag = 1 := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      BitVec.sub_eq_iff_eq_add@{, BitVec.zero|}@]
+  simp only [prep]
+  split
+  all_goals
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl, ⟨keep, header, output, hl, mem⟩, ?_⟩
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+theorem prepare (valid : d.Valid ls) (b : W) (ballot : Word d.fields (l+8) b)
+    (space : 1 ≤ spare.length) (ready : Ready d t (.labels l) dst spare F s) :
+    Runs s @pc:prepare@ (Done d t (.labels l) dst spare F @pc:label_next@ (request 1 b 0 d.messages)) := by
+  unfold Runs
+  sym only => kstep 3; tactic =>
+  apply attempt valid b 1 0 (.labels l) ballot space
+  · exact ready
+  · exact ready.2.2.2.1
+  · rfl
+  · rfl
+
+theorem propose (valid : d.Valid ls) (ready : Ready d t (.labels l) dst spare F s) :
+    Runs s @pc:propose@ (fun z => z.pc = code.toExecutable.addrOf @pc:values@ ∧
+      Ready d t (.values l d.values) dst spare F z.data) := by
+  obtain ⟨keep, header, output, cursor, mem⟩ := ready
+  obtain ⟨_, ptr⟩ := View.cell mem valid.firstValue
+  unfold Runs
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [header]; exact ptr
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨rfl, keep, header, output, ⟨cursor,?_⟩, mem⟩
+  simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+theorem respond (valid : d.Valid ls) (phase ptr : W) (slot : Slot)
+    (address : Word d.fields (l+8) ptr) (readable : Part d.fields (slotAt ptr slot))
+    (small : slot.maximum.toNat < 2 ^ 63) (space : d.messages.length ≤ spare.length)
+    (ready : Ready d t (.labels l) dst spare F s) (kind : s.regs.@R4@.toBitVec = phase+2) :
+    Runs s @pc:respond@ (Done d t (.labels l) dst spare F @pc:label_next@
+      (responses phase slot d.messages)) := by
+  obtain ⟨keep, header, output, cursor, mem⟩ := ready
+  have hl : s.regs.@L@.toBitVec = l := cursor
+  obtain ⟨_, src⟩ := View.cell mem valid.source
+  obtain ⟨_, num⟩ := View.cell mem valid.count
+  obtain ⟨_, acc⟩ := View.cell mem address
+  obtain ⟨G, split⟩ := View.expose (dst := dst) (F := F) readable
+  rw [split] at mem
+  have span := valid.wf.2.1
+  unfold Runs
+  sym only =>
+  kstep 2
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [header]; exact src
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [header]; exact num
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hl]; exact acc
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  refine eventually_trans _ _ _ _ (answering _ phase d.rows ptr dst slot d.messages spare small
+    (fun x hx => (valid.wf.2.2.1 x hx).1) (by omega) space ?_ ?_ ?_ ?_ ?_ G mem) ?_
+  · simp (config := {zetaDelta := true}) [ArgU64, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  · simp (config := {zetaDelta := true}) [output]
+  · simp (config := {zetaDelta := true}) [kind, -BitVec.toNat_add, -BitVec.toInt_add, BitVec.add_sub_cancel]
+  rintro ⟨a,pc⟩ ⟨pc',fr,last,final⟩
+  dsimp only at pc' last final
+  subst pc
+  have fr' : GenericLace.Native.@ISA@.frame s a := fr
+  have held := keep_frame keep fr'
+  have head : a.regs.@H@.toBitVec = d.header := by rw [frame_header fr', header]
+  have lab : a.regs.@L@.toBitVec = l := by rw [Proposal.frame_l fr', hl]
+  rw [← split] at final
+  have post := (congrFun (filled d dst spare (responses phase slot d.messages) F) a.dmem).mp final
+  sym only => kstep 2; tactic =>
+  refine .done _ ⟨rfl, held, head, ?_, lab, post⟩
+  simp (config := {zetaDelta := true}) [last]
+
+end PaxosNative.@ISA@.Fused

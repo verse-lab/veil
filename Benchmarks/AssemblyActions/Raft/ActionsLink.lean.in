@@ -1,0 +1,75 @@
+module
+
+public import Actions
+public import RowsLink
+public import AppendLink
+public import ElectLink
+public import PacketsLink
+public import VoteLink
+public import ReplicateLink
+public import CommitLink
+public import ReceiveLink
+import Lean
+
+@[expose] public section
+
+namespace RaftActions.@ARCH@
+open Veil Raft RaftTimeout
+
+set_option synthInstance.maxSize 8192
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+variable {n : Nat} [NeZero n]
+
+/-- Every case includes the encoded bytes of the corresponding entry point,
+a Kraken ABI specification and equality of decoded outputs to the answer.
+The two senders use zero for the initially unused destination field. -/
+def Returns (th : Config n) (s : Snapshot n) (l : Action n) (answer : Outcomes n) : Prop :=
+  match l with
+  | .Restart i => RaftRows.@ARCH@.Returns th s i .restart answer
+  | .Timeout i => RaftRows.@ARCH@.Returns th s i .timeout answer
+  | .RequestVote i j => RaftVote.@ARCH@.Returns th s i j 0 answer
+  | .BecomeLeader i => RaftElection.@ARCH@.Returns th s i answer
+  | .ClientRequest i => RaftAppend.@ARCH@.Returns th s i answer
+  | .AppendEntries i j => RaftReplicate.@ARCH@.Returns th s i j 0 answer
+  | .AdvanceCommitIndex i => RaftCommit.@ARCH@.Returns th s i answer
+  | .DuplicateMessage => RaftPackets.@ARCH@.Returns th s true answer
+  | .DropMessage => RaftPackets.@ARCH@.Returns th s false answer
+  | .Receive => RaftReceive.@ARCH@.Returns th s answer
+
+/-- All ten actions are backed by linked machine routines, and assembling
+their decoded results with Veil's label order yields exactly the original
+successors and assertion failures, including duplicates. -/
+theorem linked_transitions (th : Config n) (s : Snapshot n)
+    (bounds : inBounds th s) (h : Fits th s) :
+    letI : LogSwitch := ⟨false⟩
+    (∀ label, Returns th s label (execute label th s)) ∧
+    transitions th s =
+      (Raft.enumerableTransitionSystem (Server n) (Members n) serverStates_IndT
+        (Messages n) (Voters n) (Elections n) Logs th).tr th s := by
+  refine ⟨?_, exact_transitions th s bounds h⟩
+  intro l
+  rw [exact_action th s bounds h]
+  cases l with
+  | Restart i => exact RaftRows.@ARCH@.linked_local th s bounds i .restart
+  | Timeout i => exact RaftRows.@ARCH@.linked_local th s bounds i .timeout
+  | RequestVote i j => exact RaftVote.@ARCH@.linked_vote th s i j 0 bounds (h.vote i)
+  | BecomeLeader i => exact RaftElection.@ARCH@.linked_elect th s i bounds h.size (h.logSize i)
+  | ClientRequest i => exact RaftAppend.@ARCH@.linked_append th s i bounds (h.append i)
+  | AppendEntries i j =>
+    exact RaftReplicate.@ARCH@.linked_replicate th s i j 0 bounds (h.replicate i j)
+  | AdvanceCommitIndex i =>
+    exact RaftCommit.@ARCH@.linked_commit th s i bounds (h.advance i) (h.append i).entries h.previous
+  | DuplicateMessage => exact RaftPackets.@ARCH@.linked_packets th s true h.packets h.counts
+  | DropMessage => exact RaftPackets.@ARCH@.linked_packets th s false h.packets h.counts
+  | Receive => exact RaftReceive.@ARCH@.linked_receive th s h.packets h.incoming
+
+open Lean in
+run_meta do
+  let used ← collectAxioms ``linked_transitions
+  unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+    throwError "Unexpected axioms in linked_transitions: {used}"
+  IO.println s!"RaftActions.@ARCH@.linked_transitions uses {used}"
+
+end RaftActions.@ARCH@

@@ -1,0 +1,193 @@
+module
+
+public import ExpandLink
+public import MapsLink
+public import InsertLink
+public import ConsistentLink
+public import InternTableLink
+public import LinkedImage
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Protocol
+open Veil Paxos GenericLace.Native Input
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+local notation "machine" => GenericLace.Native.@ISA@.prog LaceImage.code
+attribute [local instance] ExpandImage.layout MapsImage.layout InsertImage.layout
+  ConsistentImage.layout InternImage.layout LaceImage.layout
+
+/-- All four model functions plus the generic interner are extracted from
+the same linked object. -/
+def Images : Prop :=
+  GenericLace.Native.@ISA@.encoding (GenericLace.Native.@ISA@.prog LaceImage.code) =
+    some LaceImage.bytes ∧
+  GenericLace.Native.@ISA@.encoding ExpandImage.code = some ExpandImage.bytes ∧
+  GenericLace.Native.@ISA@.encoding MapsImage.code = some MapsImage.bytes ∧
+  GenericLace.Native.@ISA@.encoding InsertImage.code = some InsertImage.bytes ∧
+  GenericLace.Native.@ISA@.encoding ConsistentImage.code = some ConsistentImage.bytes ∧
+  GenericLace.Native.@ISA@.encoding InternImage.code = some InternImage.bytes
+
+def MapCall (op : Row) (xs ys : List Slot) (answer : W) : Prop :=
+  ∀ (p ptr dst : W) (spare : List Slot),
+    spare.length = xs.length → spare.length < 2 ^ 64 → ∀ (F : Heap) (ra : Int64),
+      CallSpec machine "paxos_maps" ra
+        (fun a => @ABI@.Call 0 (Maps.region p ptr dst op xs spare ⋆ F) ra a ∧
+          ArgU64 a p ∧ a.regs.@R1@.toBitVec = .ofNat 64 spare.length ∧
+          a.regs.@R2@.toBitVec = ptr ∧ a.regs.@R3@.toBitVec = dst)
+        (fun a u => @ABI@.Ret 0 (Maps.region p ptr dst op xs ys ⋆ F) ra a u ∧ RetU64 u answer)
+        (by decide)
+
+def InsertCall (op : Row) (xs ys : List Row) : Prop :=
+  ∀ (p ptr dst : W) (spare : List Row),
+    xs.length + 1 ≤ spare.length → xs.length < 2 ^ 64 → ∀ (F : Heap) (ra : Int64),
+      CallSpec machine "paxos_insert" ra
+        (fun a => @ABI@.Call 0 (Insertion.region p ptr dst op xs spare ⋆ F) ra a ∧
+          ArgU64 a p ∧ a.regs.@R1@.toBitVec = .ofNat 64 xs.length ∧
+          a.regs.@R2@.toBitVec = ptr ∧ a.regs.@R3@.toBitVec = dst)
+        (fun a u => @ABI@.Ret 0 (Insertion.region p ptr dst op xs
+          (ys ++ spare.drop ys.length) ⋆ F) ra a u ∧ RetU64 u (endAt dst ys))
+        (by decide)
+
+def ConsistencyCall (xs : List Row) (qs : List Agreement.Members) (answer : W) : Prop :=
+  ∀ d : Agreement.Input, d.Valid → d.messages = xs → d.members = qs →
+    ∀ (F : Heap) (ra : Int64),
+      CallSpec machine "paxos_consistent" ra
+        (fun a => @ABI@.Call 0 (d.live F) ra a ∧ ArgU64 a d.header)
+        (fun a u => @ABI@.Ret 0 (d.live F) ra a u ∧ u.dmem = a.dmem ∧ RetU64 u answer)
+        (by decide)
+
+def ExpandCall (ls : List Action) (params : Parameters) (xs ys : List Row) : Prop :=
+  ∀ d : View, d.Valid ls → d.params = params → d.messages = xs →
+    ∀ (dst : W) (spare : List Row), d.params.capacity d.messages.length ls ≤ spare.length →
+      ∀ (F : Heap) (ra : Int64),
+        CallSpec machine "paxos_expand" ra
+          (fun a => @ABI@.Call 48 (d.live dst spare F) ra a ∧ ArgU64 a d.header ∧
+            a.regs.@R1@.toBitVec = dst)
+          (fun a u => @ABI@.Ret 48 (d.live dst (overwritten spare ys) F) ra a u ∧
+            RetU64 u (endAt dst ys)) (by decide)
+
+variable {A V Q : Type} {n : Nat} {C : Type} [Ord A] [Ord V]
+  [DecidableEq A] [Inhabited A] [DecidableEq V] [Inhabited V]
+  [DecidableEq Q] [Inhabited Q] [Membership A Q]
+  [DecidableEq C] [Inhabited C] [TSet A C] [Enumeration A]
+  [Std.TransOrd A] [Std.LawfulEqOrd A] [Std.TransOrd V] [Std.LawfulEqOrd V]
+  [Enumeration V] [Enumeration Q] [Enumeration C]
+  [∀ (a : A) (q : Q), Decidable (a ∈ q)]
+  [Repr A] [Repr V] [Display V] [Display Q] [Display C]
+
+local notation "M" => PaxosMsg A V n
+local notation "L" => OrdList M
+local notation "S" => Paxos.State (FieldConcreteType A V Q n L C)
+local notation "R" => Theory A V Q n L C
+local notation "K" => Paxos.Label A V Q n L C
+
+def copy : Row := ⟨1,0,0,0,0⟩
+
+private theorem maps (k : Codec A V) (s : S) (m : M) (bound : n + 2 ≤ 2 ^ 63) :
+    MapCall (encode k m) (slots k s) (slots k (successor k s (encode k m)))
+      (Maps.verdict (slots k (successor k s (encode k m))) 1) := by
+  intro p ptr dst spare len short F ra
+  have hb : (encode k m).bal.toNat < 2 ^ 63 := by
+    cases m <;> apply ballot_fits bound
+  have run := (MapsRun.linked_maps p ptr dst (encode k m) (slots k s) spare
+    hb (slots_fit k s bound) len (len ▸ short) F ra).2
+  rw [step_slots k s m bound, ← len] at run
+  exact MapsImage.embedded run
+
+private theorem current (k : Codec A V) (s : S) (bound : n + 2 ≤ 2 ^ 63) :
+    MapCall copy (slots k s) (slots k s) (Maps.verdict (slots k s) 1) := by
+  intro p ptr dst spare len short F ra
+  have run := (MapsRun.linked_maps p ptr dst copy (slots k s) spare
+    (by decide) (slots_fit k s bound) len (len ▸ short) F ra).2
+  have same : (slots k s).map (Maps.applyRow copy) = slots k s := by
+    have f : Maps.applyRow copy = id := by funext x; simp [Maps.applyRow,copy]
+    rw [f,List.map_id]
+  rw [same,← len] at run
+  exact MapsImage.embedded run
+
+private theorem verdict_bit (ss : List Slot) (x : W) (hx : x = 0 ∨ x = 1) :
+    Maps.verdict ss x ≠ 0 ↔ Maps.verdict ss x = 1 := by
+  induction ss generalizing x with
+  | nil => rcases hx with rfl | rfl <;> decide
+  | cons s ss ih =>
+    rw [Maps.verdict]
+    apply ih
+    unfold Maps.check
+    split
+    · exact .inl rfl
+    · exact hx
+
+/-- The model interface of one linked executable, for any supported
+instantiation. Initialization, both invariants, the ordered labeled edge
+list, and every destination snapshot are specified by the original Veil
+definitions. Every call uses the step relation and label table of the full
+checker executable. -/
+theorem linked_model (k : Codec A V) (ord : Ordered k) (zero : k.val none = 0)
+    (bound : n + 2 ≤ 2 ^ 63) (inter : quorum_intersection ({} : R)) :
+    letI : LogSwitch := ⟨false⟩
+    let model := Paxos.enumerableTransitionSystem A V Q n L C {}
+    Images ∧
+    (∃ start : S, model.initStates = [start] ∧ messages k start = [] ∧
+      MapCall (reset k) (keysOnly k) (slots k start) 1) ∧
+    ∀ s : S, ∃ ok safe : W,
+      (ok ≠ 0 ∧ safe ≠ 0 ↔ Invariants R S A V Q n L C
+        (FieldConcreteType A V Q n L C) {} s) ∧
+      MapCall copy (slots k s) (slots k s) ok ∧
+      ConsistencyCall (messages k s) (PaxosNative.members Q k) safe ∧
+      let changes := (parameters Q C k).expand (messages k s)
+        ((Enumeration.allValues : List K).map (encodeAction k s));
+        model.tr {} s = ⟨decoded k s changes, []⟩ ∧
+        ExpandCall ((Enumeration.allValues : List K).map (encodeAction k s))
+          (parameters Q C k) (messages k s) changes ∧
+        ∀ x ∈ changes, let dest := successor k s x
+          MapCall x (slots k s) (slots k dest) (Maps.verdict (slots k dest) 1) ∧
+          InsertCall x (messages k s) (messages k dest) := by
+  letI : LogSwitch := ⟨false⟩
+  refine ⟨⟨LaceImage.encoded,ExpandImage.encoded,MapsImage.encoded,InsertImage.encoded,ConsistentImage.encoded,
+    InternImage.encoded⟩,⟨initial,initial_eq,initial_messages _,?_⟩,?_⟩
+  · intro p ptr dst spare len short F ra
+    have run := (MapsRun.linked_maps p ptr dst (reset k) (keysOnly k) spare
+      (by change 0 < 2 ^ 63; decide) (by
+        simp only [keysOnly,List.forall_mem_map]
+        intro a _
+        exact ⟨by change 0 < 2 ^ 63; decide,by change 0 < 2 ^ 63; decide⟩)
+      len (len ▸ short) F ra).2
+    have yes : Maps.verdict ((keysOnly k).map (Maps.applyRow (reset k))) 1 = 1 := by
+      rw [Maps.verdict_one]; simp [keysOnly,Maps.applyRow,reset]
+    rw [yes,show _ = slots k (initial : S) from initial_slots k,← len] at run
+    exact MapsImage.embedded run
+  intro s
+  refine ⟨Maps.verdict (slots k s) 1,
+    bit (Agreement.scan (messages k s) (PaxosNative.members Q k) (messages k s) 0),
+    ?_,current k s bound,?_,expand_eq k s bound (ordList_filter M),?_,?_⟩
+  · have one (v : Bool) : bit v ≠ 0 ↔ v = true := by cases v <;> decide
+    rw [verdict_bit _ _ (.inr rfl),verdict_typeOK _ _ bound,one,consistent_iff _ _ zero bound inter,and_comm]
+  · intro d valid source domain F ra
+    have run := (ConsistencyRun.linked_scan d valid F ra).2
+    rw [domain,source] at run
+    exact ConsistentImage.embedded run
+  · intro d valid params source dst spare space F ra
+    have run := (Fused.linked_expand valid dst spare space F ra).2
+    rw [params,source] at run
+    exact ExpandImage.embedded run
+  · intro x hx
+    obtain ⟨m,rfl⟩ := typed k s _ x hx
+    refine ⟨maps k s m bound,?_⟩
+    intro p ptr dst spare cap short F ra
+    exact InsertImage.embedded (InsertRun.linked_successor_messages k s m ord bound p ptr dst spare
+      cap short F ra).2
+
+end PaxosNative.@ISA@.Protocol
+
+open Lean PaxosNative.@ISA@.Protocol in
+run_meta do
+  for decl in [``linked_model, ``GenericLace.Native.Snapshots.@ISA@.linked_table,
+      ``InternImage.embedded] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"@ISA@ {decl} uses {used}"

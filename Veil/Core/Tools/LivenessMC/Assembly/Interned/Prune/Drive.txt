@@ -1,0 +1,108 @@
+# The caller supplies one new row on EXPAND. Everything between model
+# requests, including all work on pending components, stays in this loop.
+lasso_drive:
+enter
+mov P A
+load X P phase
+eq X 1 supply
+mov A P
+add A 168
+store P tail A
+resume:
+mov A P
+call pass
+eq R 2 pending
+eq R 0 empty
+ne R 3 return
+load X P generation
+ne X 0 return
+load X P explored
+store P first X
+return:
+leave
+
+supply:
+load A P input
+load B P rowCount
+load C P edges
+load D P marks
+load E P generation
+load X P capacity
+lt X B full
+call filter
+load F P top
+store F size R
+jmp resume
+
+pending:
+load F P top
+load B P liveSize
+load X F pos
+sub B X
+load X P maxSlice
+lt X B full
+load G P fresh
+load X P freshEnd
+eq G X full
+load E P saved
+load X P savedEnd
+sub X E
+mov R B
+shl R 3
+lt X R full
+
+# Smallest power w with floor(4*len/3) <= w, i.e. 4*len < 3*w+3.
+mov R B
+shl R 2
+mov D 1
+width:
+mov X D
+add X D
+add X D
+add X 3
+lt R X capture
+add D D
+jmp width
+capture:
+sub D 1
+load A F slot
+load C P buckets
+call capture
+load B P fresh
+load X B 32
+store P saved X
+mov X B
+add X 40
+store P fresh X
+load A P tail
+load C P committed
+load D P selection
+call offer
+store P tail R
+jmp resume
+
+empty:
+load X P generation
+ne X 0 dequeue
+load X P explored
+store P first X
+dequeue:
+mov A P
+add A 168
+store P tail A
+call next
+eq R 0 return
+mov C S
+mov B R
+load D P generation
+add D 1
+eq D 0 full
+store P generation D
+mov A P
+call restart
+jmp resume
+
+full:
+mov R 4
+store P phase R
+jmp return

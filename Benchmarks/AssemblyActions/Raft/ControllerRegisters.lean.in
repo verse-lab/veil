@@ -1,0 +1,121 @@
+module
+
+public import CallSite
+public import Controller
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace RaftController.@ARCH@
+open GenericLace.Native GenericLace.Native.Snapshots.@ARCH@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+abbrev R := @{Reg64|XReg}@
+def reg : Nat → R
+  | 0 => .@REG0@
+  | 1 => .@REG1@
+  | 2 => .@REG2@
+  | 3 => .@REG3@
+  | 4 => .@REG4@
+  | 5 => .@REG5@
+  | _ => .@{rax|X6}@
+
+def get (s : MachineData) : Nat → W
+  | 0 => s.regs.@REG0@.toBitVec
+  | 1 => s.regs.@REG1@.toBitVec
+  | 2 => s.regs.@REG2@.toBitVec
+  | 3 => s.regs.@REG3@.toBitVec
+  | 4 => s.regs.@REG4@.toBitVec
+  | 5 => s.regs.@REG5@.toBitVec
+  | _ => s.regs.@{rax|X6}@.toBitVec
+
+abbrev ctx (s : MachineData) := s.regs.@{r11|X11}@.toBitVec
+abbrev runtime (s : MachineData) := s.regs.@{r15|X28}@.toBitVec
+
+def Before (s t : MachineData) : Nat → Prop
+  | 0 => True
+  | j+1 => Before s t j ∧ get t j = get s j
+
+theorem Before.refl {s : MachineData} {i : Nat} : Before s s i := by
+  induction i <;> simp_all [Before]
+
+theorem Before.trans {s t u : MachineData} {i : Nat} (h : Before s t i) (g : Before t u i) :
+    Before s u i := by
+  induction i with
+  | zero => trivial
+  | succ i ih => exact ⟨ih h.1 g.1,g.2.trans h.2⟩
+
+structure Stable (orig s : MachineData) (i : Nat) (t : MachineData) : Prop where
+  active : Active orig t (runtime s)
+  context : ctx t = ctx s
+  memory : t.dmem = s.dmem
+  lower : Before s t i
+
+theorem pointer {orig t : MachineData} {x : W} (h : Active orig t x) : runtime t = x := by
+  obtain ⟨@{_,_,_,_,_,_,_,hp|_,_,_,_,_,_,_,_,_,_,_,hp}@⟩ := h
+  exact hp
+
+theorem Stable.trans {orig s t u : MachineData} {i : Nat} (h : Stable orig s i t)
+    (g : Stable orig t i u) : Stable orig s i u :=
+  ⟨pointer h.active ▸ g.active, g.context.trans h.context,
+    g.memory.trans h.memory, h.lower.trans g.lower⟩
+
+def Window (p : Program) (k : Nat) (ds : Program) : Prop := ∃ rest, p.drop k = ds ++ rest
+
+theorem Window.append {p ds es : Program} {k : Nat} (h : Window p k (ds ++ es)) :
+    Window p k ds ∧ Window p (k + ds.length) es := by
+  obtain ⟨r,h⟩ := h
+  refine ⟨⟨es ++ r,by rw [h,List.append_assoc]⟩,⟨r,?_⟩⟩
+  rw [← List.drop_drop,h,List.append_assoc,List.drop_left]
+
+theorem Window.one {p : Program} {d : Directive} {k : Nat} (h : Window p k [d]) :
+    p[k]? = some d := by
+  obtain ⟨r,h⟩ := h
+  have g : (p.drop k)[0]? = some d := by rw [h]; rfl
+  rw [List.getElem?_drop, Nat.add_zero] at g
+  exact g
+
+def constant (i n : Nat) : Directive :=
+  .instr @{(.regular .W64 .W64 (.mov (.reg (.low (reg i) .W64)) (.imm (.int64 (Int64.ofNat n)))))|⟨.W64,.MOVZ (.low (.reg (reg i)) .W64) (.int64 (Int64.ofNat n)) .LSL0⟩}@
+
+variable (p : Program) [Kraken.WellFormedLayout p]
+def Result (orig s : MachineData) (k i : Nat) (x : W) (u : MachineState) : Prop :=
+  u.pc = p.toExecutable.addrOf k ∧ Stable orig s i u.data ∧ get u.data i = x
+
+def Steps (s : MachineData) (k : Nat) (P : MachineState → Prop) :=
+  Eventually (step1 p.toExecutable) P ⟨s,p.toExecutable.addrOf k⟩
+
+variable {p} {s orig : MachineData} {i k n : Nat}
+
+theorem ofNat64 (n : Nat) : BitVec.ofInt 64 (Int64.ofNat n).toInt = word n := by
+  rw [← Int64.toInt_toBitVec,BitVec.ofInt_toInt]
+  rfl
+
+theorem mask16 {n : Nat} (h : n < 65536) :
+    BitVec.ofInt 64 (Int64.ofNat n).toInt &&& 65535#64 = word n := by
+  rw [ofNat64]
+  have lt : word n < 65536#64 := by
+    rw [BitVec.lt_def]; simp [word]; omega
+  apply BitVec.eq_of_toNat_eq; rw [BitVec.toNat_and]
+  exact Nat.and_two_pow_sub_one_of_lt_two_pow (n := 16) (BitVec.lt_def.mp lt)
+
+theorem setConst (act : Active orig s (runtime s)) (bound : i < 7)
+    (image : Window p k [constant i n]) (_small : n < 65536) :
+    Steps p s k (Result p orig s (k+1) i (word n)) := by
+  unfold Steps
+  apply step_at image.one
+  unfold constant
+  match i with
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 =>
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl,⟨act,rfl,rfl,?_⟩,?_⟩
+    · simp only [Before,get,reg,and_true]
+    · simp (config := {zetaDelta := true}) [get,reg@{|,mask16 _small}@]
+  | i+7 => omega
+
+end RaftController.@ARCH@

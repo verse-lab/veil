@@ -1,0 +1,132 @@
+module
+
+public import RouteMemory
+public import CrossRoute
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Cross
+open GenericLasso.Interned.Cross GenericLasso.Interned.Dispatch GenericLace.Native Lasso DijkstraImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 5000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {t : MachineData} {ra : Int64} {p phase top frame marks bits : W} {R : Loop.Region}
+    {s : MachineState}
+
+def Next (t : MachineData) (ra : Int64) (p phase top frame : W) (R : Loop.Region)
+    (action ptr raw bits : W) (z : MachineState) :=
+  (action = 0 → AtPush t ra p phase top (frame+80) R ptr bits z) ∧
+  (action = 1 → AtDispatch t ra p phase top frame R z) ∧
+  (action = 2 → AtUpdate t ra p phase top frame R raw bits z) ∧
+  (action = 4 → AtPop t ra p phase top frame R z)
+
+theorem dispatch (i : Input) (cursor : i.cursor = frame+16)
+    (low : i.low = 0) (pos : i.pos = 0) (mask : i.mask = 0) (full : i.full = 0)
+    (start : AtDispatch t ra p phase top frame (window i frame marks bits i.idx ⋆ R) s) :
+    Eventually (step1 code.toExecutable)
+      (Next t ra p phase top frame (window i frame marks bits i.next ⋆ R)
+        i.action i.ptr i.raw bits) s := by
+  rcases s with ⟨u,pc⟩
+  rcases start with ⟨hpc,active⟩
+  dsimp only at hpc active
+  subst pc
+  obtain ⟨inv,before⟩ := inside_iff.mp active
+  have edges : Cell (frame + 32) i.edges u.dmem := by
+    simp only [window,metadata,sep_assoc] at before
+    repeat rw [sep_comm_l _ (wordAt _ i.edges)] at before
+    exact ⟨_,before⟩
+  have call := dispatch_call i frame (metadata i frame marks bits ⋆ (saveArea t ra p phase top ⋆ R))
+    cursor low pos mask full
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at call
+  refine eventually_trans _ _ _ _ (call u (inv.ready ⟨inv.top,edges,?_⟩)) ?_
+  · rwa [sep_comm_l (saveArea t ra p phase top), window, sep_assoc] at before
+  rintro ⟨v, pc⟩ ⟨hpc, out⟩
+  dsimp only at hpc out
+  subst pc
+  obtain ⟨inv', ha, hs, post⟩ := inv.afterCall (u := v) out
+  rw [←sep_assoc (i.memory _), ←window] at post
+  have stored : (spill v ⋆ (saveArea t ra p phase top ⋆
+      (window i frame marks bits i.next ⋆ R))) v.dmem := by
+    rwa [inv.spill_eq inv',sep_comm_l (saveArea t ra p phase top)]
+  by_cases route : i.action = 0 ∨ i.action = 2
+  · rw [sep_comm_l] at post
+    obtain ⟨index, labels, mark, row, edge⟩ := routing cursor route post
+    have go := (linked_route_edge v frame i.idx marks bits i.edges i.ptr i.action route
+      ha inv'.top index labels mark (fun _ => ⟨row, edge⟩)).2
+    refine eventually_weaken _ _ _ _ ?_ go
+    rintro ⟨w,pc⟩ ⟨same, sp, _, label, @DF@ regs, result⟩
+    dsimp only at same sp label regs result ⊢
+    rcases route with push | update
+    · simp only [push, show (0 : W) ≠ 2 by decide, ite_false] at result
+      have inside := inv'.reframe (u := w) sp @FWD@regs result.2.1
+      rw [push]
+      refine ⟨fun _ => ⟨result.1,inside_iff.mpr ⟨inside,?_⟩,result.2.2,label⟩,
+        fun h => absurd h (by decide),fun h => absurd h (by decide),fun h => absurd h (by decide)⟩
+      rw [inv'.spill_eq inside,same]
+      exact stored
+    · rw [ite_eq_left update] at result
+      have inside := inv'.reframe (u := w) sp @FWD@regs result.2.1
+      rw [update]
+      refine ⟨fun h => absurd h (by decide),fun h => absurd h (by decide),
+        fun _ => ⟨result.1,inside_iff.mpr ⟨inside,?_⟩,?_,label⟩,fun h => absurd h (by decide)⟩
+      · rw [inv'.spill_eq inside,same]
+        exact stored
+      · rw [result.2.2]; exact hs
+  · obtain ⟨nz, nu⟩ := not_or.mp route
+    refine .done _ ⟨fun h => (nz h).elim,fun eq => ⟨?_,inside_iff.mpr ⟨inv',stored⟩⟩,
+      fun h => (nu h).elim,fun eq => ⟨?_,inside_iff.mpr ⟨inv',stored⟩⟩⟩
+    all_goals dsimp only; rw [eq];rfl
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [Inhabited σ]
+    {c : Search σ} {a : DijkstraAux σ} {f : Step σ} {fs : List (Step σ)} {n : Nat}
+
+theorem linked_end (h : Invariant c a (f::fs)) (endRow : ¬ f.idx < f.succ.size)
+    (start : AtDispatch t ra c.pass phase top (c.frame fs.length) (c.loop n a (f::fs) R) s) :
+    Eventually (step1 code.toExecutable)
+      (AtPop t ra c.pass phase top (c.frame fs.length) (c.loop n a (f::fs) R)) s := by
+  obtain ⟨done,next,_,eq⟩ := Search.at_end n R h endRow
+  rw [eq] at start ⊢
+  have go := dispatch (c.input f fs 0 0) rfl rfl rfl rfl rfl start
+  rw [next] at go
+  exact eventually_weaken _ _ _ _ (fun _ z => z.2.2.2 done) go
+
+variable [LawfulBEq σ] [LawfulHashable σ]
+
+theorem linked_edge (h : Invariant c a (f::fs)) (more : f.idx < f.succ.size)
+    (start : AtDispatch t ra c.pass phase top (c.frame fs.length) (c.loop n a (f::fs) R) s) :
+    let q := f.succ[f.idx]
+    let bits := BitVec.ofNat 64 (marksToBitmask f.succMarks[f.idx]!)
+    let heap := c.loop n a (advance f::fs) R
+    Eventually (step1 code.toExecutable)
+      (match dijkstraGetStatus a q with
+      | .unknown => AtPush t ra c.pass phase top (c.frame (advance f::fs).length) heap (c.ptr q) bits
+      | .dead => AtDispatch t ra c.pass phase top (c.frame fs.length) heap
+      | .live => AtUpdate t ra c.pass phase top (c.frame fs.length) heap
+          (.ofNat 64 (a.liveIndex.getD q 0 + 1)) bits) s := by
+  dsimp only
+  obtain ⟨ne,_,pre,post⟩ := Search.at_edge n R h more
+  rw [pre] at start
+  rw [post]
+  let q := f.succ[f.idx]
+  let i := c.input f fs (c.ptr q) (Stack.status a.liveIndex a.dead q)
+  have go := dispatch i rfl rfl rfl rfl rfl start
+  obtain ⟨action,raw⟩ := classify h q i ne rfl
+  rw [action] at go
+  refine eventually_weaken _ _ _ _ ?_ go
+  intro u out
+  cases eq : dijkstraGetStatus a f.succ[f.idx] with
+  | unknown =>
+    rw [List.length_cons,c.frame_next]
+    exact out.1 (by unfold q;rw [eq];rfl)
+  | dead => exact out.2.1 (by unfold q;rw [eq];rfl)
+  | live =>
+    rw [←raw eq]
+    exact out.2.2.1 (by unfold q;rw [eq];rfl)
+
+#print axioms linked_end
+#print axioms linked_edge
+end GenericLasso.Interned.@ARCH@.Cross

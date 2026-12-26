@@ -1,0 +1,120 @@
+module
+
+public import PassAgain
+public import PassAppend
+public import BoundaryExpand
+import all Lasso.InternNat.Check
+import all Lasso.SCC.StreettPruneFastP
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@
+open GenericLace.Native Lasso Lasso.InternNat PassImage Boundary Loop
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {σ : Type u} {L : Type w} {μ : Type x}
+  [BEq σ] [Hashable σ] [Inhabited σ] [LawfulBEq σ] [LawfulHashable σ]
+  (c : Arena σ L)
+  (expand : μ → σ → Expansion σ × μ) (roots : List σ) (m : μ)
+  {a : StreettAuxF σ} {f : Frame σ Nat} {fs : Frames σ} {bits : List W}
+  {t s : MachineData} {ra : Int64} {phase initial old : W} {R : Loop.Region}
+
+omit [LawfulBEq σ] [LawfulHashable σ] in
+theorem claim_region (h : Invariant c.d c.cs a fs bits) {p : W}
+    (inside : Active t ra c.pass phase initial p (c.loop a fs bits old R) s) :
+    ∃ x y, Active t ra c.pass phase initial p
+      (c.lease (Recorded.materialize a fs) fs bits old R x y) s := by
+  obtain ⟨inv,mem⟩ := inside_iff.mp inside
+  rw [←sep_assoc] at mem
+  obtain ⟨z,w,j,d,save,data⟩ := mem
+  obtain ⟨x,y,room⟩ := c.claim h old R data
+  refine ⟨x,y,inside_iff.mpr ⟨inv,?_⟩⟩
+  rw [←sep_assoc]
+  exact ⟨z,w,j,d,save,room⟩
+
+/-- Discovery of an arbitrary tree edge, from the common memory invariant
+through the actual machine return. The callback receives the fresh vertex,
+its capacity and the writable buffers. The tree's other rows remain owned. -/
+theorem linked_request (h : Invariant c.d c.cs a (f::fs) bits)
+    (ix : f.val.idx < f.val.succ.size)
+    (fresh : liveStatusOfP a.liveIndex a.dead f.val.succ[f.val.idx] = .unknown)
+    (inside : Active t ra c.pass phase initial (c.frame fs.length)
+      (c.loop a (f::fs) bits old R) s) :
+    let q := f.val.succ[f.val.idx]
+    let ms := f.val.succMarks[f.val.idx]'(by rw [f.property];exact ix)
+    let parent := advance f::fs
+    let b := Recorded.materialize a parent
+    let fr := c.frame b.dstack.size
+    let data := c.request q fr b.live.size bits.length ⋆ c.preserved b parent bits old R q ms
+    c.run expand roots m a (f::fs) =
+      c.run expand roots (expand m q).2 (streettPushF a q ms).1
+        (newFrame q a.live.size ms (expand m q).1::parent) ∧
+    Eventually (step1 code.toExecutable) (fun u =>
+      u.pc = ra ∧ @ABI@.Ret 32 (header c.pass 1 fr ⋆ data) ra t u.data ∧ RetU64 u.data 1)
+      ⟨s, code.toExecutable.addrOf @pc:pass_dispatch@⟩ := by
+  intro q ms parent b fr data
+  refine ⟨?_,?_⟩
+  · have eq : c.tree expand m a (f::fs) =
+        c.tree expand (expand m q).2 (streettPushF a q ms).1
+          (newFrame q a.live.size ms (expand m q).1::parent) := by
+      rw [Arena.tree,dfsGoM.eq_def]
+      simp only [ix,dite_true,streettOpsP,fresh]
+      rfl
+    rw [Arena.run,eq,Arena.run]
+  obtain ⟨x,y,lease⟩ := claim_region c h inside
+  obtain ⟨low,mask,top,hl,hm,_⟩ := h.back
+  obtain ⟨valid,addr,result,tail,before,after⟩ := c.child_step h old R x y top hl hm ix fresh
+  rw [before] at lease
+  have call := (linked_child _ valid (fun _ => #[]) (fun _ _ => Std.HashSet.emptyWithCapacity 0)
+    expand m fs t ra phase initial tail).2.2
+  rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl,addr,result,after] at call
+  have put : c.issued b parent bits old R q ms = data := c.handoff (h.bump ix) old R q ms
+  rw [← put]
+  exact call s lease
+
+omit [LawfulBEq σ] [LawfulHashable σ] in
+/-- On resumption the only new data is the model's expansion of the
+requested key. Starting at the public ABI, retain and advance the two
+physical buffers, and recover the same invariant for the next dispatch. -/
+theorem linked_receive (h : Invariant c.d c.cs a fs bits)
+    (q : σ) (ms : Std.HashSet Nat) (out : Expansion σ) (legal : Legal c.d c.cs out.val)
+    (old : W) (R : Loop.Region) (ra : Int64) :
+    let b := Recorded.materialize a fs
+    let fr := c.frame b.dstack.size
+    let x := newFrame q a.live.size ms out
+    let supplied := c.response q fr b.live.size bits.length out ⋆ c.preserved b fs bits old R q ms
+    CallSpec code "lasso_pass" (code.toExecutable.addrOf @pc:pass_dispatch@)
+      (fun t => @ABI@.Call 32 (header c.pass 1 fr ⋆ supplied) ra t ∧ ArgU64 t c.pass)
+      (fun t u => Active t ra c.pass 1 fr (c.frame fs.length)
+        (c.loop (streettPushF a q ms).1 (x::fs) (bits ++ Slices.masks x) old R) u)
+      (by decide) := by
+  intro b fr x supplied
+  rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro t ⟨⟨align,reg,mem⟩,arg⟩
+  generalize eq : supplied = x' at mem
+  repeat rw [←sep_assoc] at mem
+  subst x'
+  obtain ⟨z,w,j,d,save,data⟩ := mem
+  obtain ⟨e,loaded⟩ := c.receive h old R q ms out legal data
+  obtain ⟨valid,fit⟩ := c.sufficient h q ms out legal e
+  have call := (linked_materialize _ valid ra (c.renewed b fs bits old R ms out)).2
+  rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl,ite_eq_right fit] at call
+  simp only [ite_eq_right fit] at call
+  have depth : b.dstack.size = fs.length :=
+    (congrArg Array.size (Recorded.preserved a _).2.2.2.1).trans h.history.shape.depth
+  have same : c.frame fs.length = fr := congrArg c.frame depth.symm
+  have join : (c.supplied b bits.length q ms out e).dispatch
+      (c.renewed b fs bits old R ms out) =
+      c.loop (streettPushF a q ms).1 (x::fs) (bits ++ Slices.masks x) old R :=
+    c.extend_loop h old R q ms out legal e
+  rw [← join,same]
+  refine call t ⟨⟨align,reg,?_⟩,arg⟩
+  repeat rw [←sep_assoc]
+  exact ⟨z,w,j,d,save,loaded⟩
+
+end GenericLasso.Interned.@ARCH@

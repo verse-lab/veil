@@ -1,0 +1,21 @@
+import LaceTarget
+
+open LaceTarget GenericLace GenericLace.Native
+
+namespace Submission
+
+-- Replace the holes with definitions and proofs. See AGENT.md.
+def pack (s : model.State) : W := by exact ?_
+def keys : List W := by exact ?_
+def rows : Rows := by exact ?_
+
+theorem member : roots.map pack ⊆ keys := by exact ?_
+theorem small : (roots.map pack).length < 2^24 := by exact ?_
+theorem size : keys.length < 2^40 := by exact ?_
+theorem bounds : ∀ k ∈ keys, k.toNat % 8 = 0 ∧ k.toNat < 2^40 := by exact ?_
+theorem valid : Valid keys rows := by exact ?_
+
+theorem implements : ImplementsRows model pack rows roots := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+
+end Submission

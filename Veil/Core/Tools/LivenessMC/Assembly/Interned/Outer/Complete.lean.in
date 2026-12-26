@@ -1,0 +1,96 @@
+module
+
+public import NativeBinary
+public import OuterCrossTransfer
+import all Lasso.InternNat.Check
+import all Veil.Core.Tools.LivenessMC.LivenessMC
+import Lean
+
+/-! The route depends only on the property. At specialization time
+it selects the entry ABI and the observation addresses together.
+Both routes have the same executable result specification. -/
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Complete
+open GenericLace.Native Lasso Lasso.InternNat Veil Veil.LivenessMC
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@
+open GenericLasso.Interned.@ARCH@.Outer.Cross (Engine)
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 32768
+attribute [local instance] DriveImage.layout BranchImage.layout PathImage.layout HandoffImage.layout
+
+def Output (σ : Type) [BEq σ] [Hashable σ] : Bool → Type
+  | true => Native.Output σ
+  | false => Outer.Cross.Output σ
+
+variable {σ : Type} [BEq σ] [Hashable σ]
+
+def exit : {route : Bool} → Output σ route → Int64
+  | true, out => (out : Native.Output σ).exit
+  | false, out => (out : Outer.Cross.Output σ).exit
+
+def readResult : {route : Bool} → Output σ route → MachineState → Option (EmptinessResult (σ × Nat))
+  | true, out => Native.readResult out
+  | false, out => Outer.Cross.readResult out
+
+variable [LawfulBEq σ] [LawfulHashable σ] (image : Executable) (system : Engine (σ × Bool))
+    (product : Engine ((σ × Nat) × Bool)) (step : LSys.StepFn Nat σ)
+    (φ : Formula Nat) (initial : List σ)
+
+/-- The selected entry consumes the original roots. A caller supplies
+machine implementations of its model and ABI transfers on that route. -/
+def Enter : {route : Bool} → Output σ route → MachineState → Prop
+  | true, out => Native.Start out image step φ initial
+  | false, out => Outer.Cross.Called out image system product initial step φ
+
+variable {image system product step φ initial} [Inhabited σ]
+    {edge : Nat → Bool} {s : MachineState}
+
+theorem run_fair {route : Bool} {out : Output σ route}
+    (embed : Native.Embedded HandoffImage.code.toExecutable image)
+    (feasible : system.Sound image) (latched : product.Sound image)
+    (finite : FiniteReach initial (LSys.targets fun q => (step q).1))
+    (select : pruneApplicableNat edge φ = route)
+    (input : Enter image system product step φ initial out s) :
+    Eventually (step1 image) (fun z =>
+      z.pc = exit out ∧ readResult out z = some (checkFair φ initial step edge)) s := by
+  cases route with
+  | true =>
+    exact Native.run_interned (Native.search_in embed) (Native.path_in embed)
+      (Native.branch_in embed) select input
+  | false =>
+    exact Outer.Cross.run_check (Native.path_in embed) (Native.branch_in embed)
+      feasible latched finite select input
+
+variable {ρ l : Type} [BEq l] [Hashable l] {th : ρ}
+    (sys : EnumerableTransitionSystem ρ (List ρ) σ (List σ) Int l (Transitions l Int σ) th)
+    (p : LivenessProperty ρ σ l)
+
+abbrev Report := Output σ (pruneApplicableNat p.isEdgeAtom p.φ)
+
+/-- For every formula, the observed result equals Veil's own interned
+checker. This includes the explored count or the exact stem and loop.
+The second conjunct about the answer recovers Veil's run semantics. -/
+theorem run_veil (out : Report p)
+    (embed : Native.Embedded HandoffImage.code.toExecutable image)
+    (feasible : system.Sound image) (latched : product.Sound image)
+    (input : Enter image system product (sysStepOf sys p th) p.φ sys.initStates out s)
+    (finite : FiniteReach sys.initStates (LSys.targets (sysStepsLabelled sys (edgeLabelling p)))) :
+    Eventually (step1 image) (fun z =>
+      z.pc = exit out ∧ ∃ answer, readResult out z = some answer ∧
+        answer = checkFairInterned sys p ∧ Native.Correct sys p answer) s := by
+  have work := run_fair (edge := p.isEdgeAtom) embed feasible latched
+    (by simpa only [sysStepOf_eq] using finite) rfl input
+  exact eventually_weaken _ _ _ _ (fun z hz => ⟨hz.1,_,hz.2,rfl,Native.correct sys p finite⟩) work
+
+open Lean in
+run_meta do
+  for decl in [``run_fair,``run_veil] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Complete

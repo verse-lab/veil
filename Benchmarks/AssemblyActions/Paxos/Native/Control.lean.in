@@ -1,0 +1,88 @@
+module
+
+public import CallSite
+public import DispatchImage
+public import Execution
+import Kraken.@CPU@.Parser
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Controller
+open GenericLace.Native GenericLace.Native.@ISA@ GenericLace.Native.Snapshots.@ISA@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.Parser Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+def body : Program := ⸨prog|
+@MODEL@⸩
+
+def provider (tail : Program) := bridge ++ (body ++ tail)
+variable (tail : Program) [Kraken.WellFormedLayout (prog (provider tail))]
+local notation "image" => prog (provider tail)
+
+def At (orig : MachineData) (r : Runtime) (m : Mem 64) (n : Nat) (t : MachineState) : Prop :=
+  t.pc = (image).toExecutable.addrOf n ∧ t.data.dmem = m ∧ Active orig t.data r.ptr
+
+def Run (t : MachineState) (P : MachineState → Prop) := Eventually (step1 (image).toExecutable) P t
+
+def Current (orig : MachineData) (r : Runtime) (parent : W) (m : Mem 64)
+    (n : Nat) (t : MachineState) : Prop :=
+  At tail orig r m n t ∧ t.data.regs.@R0@.toBitVec = r.context ∧
+  t.data.regs.@R1@.toBitVec = parent
+
+def Prepared (orig : MachineData) (r : Runtime) (m : Mem 64)
+    (n : Nat) (input : Args → Prop) (t : MachineState) : Prop :=
+  At tail orig r m n t ∧ input (args t.data)
+
+def Result (orig : MachineData) (r : Runtime) (m : Mem 64) (n : Nat) (out : W)
+    (t : MachineState) : Prop := At tail orig r m (n+1) t ∧ t.data.regs.@RET@.toBitVec = out
+
+variable {orig : MachineData} {r : Runtime} {m : Mem 64} {t : MachineState}
+
+theorem cache {parent old : W} (read : Cell (r.context+88) old m)
+    (start : Current tail orig r parent m @pc:model_next@ t) :
+    Run tail t (Current tail orig r parent m
+      (if old = parent then @pc:paxos_cached@ else @pc:model_next@+4)) := by
+  rcases t with ⟨s,pc⟩
+  rcases start with ⟨⟨here,hm,active⟩,hp,hq⟩
+  dsimp only at here hm hp hq
+  subst pc m
+  obtain ⟨_,mem⟩ := read
+  unfold Run
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact mem
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i a@{ _|}@
+  have eq : (a == @{BitVec.zero 64|0}@) = true ↔ old = parent := by
+    simp (config := {zetaDelta := true}) [hq,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      @{BitVec.zero,BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@]
+  simp only [eq]
+  split <;> (sym only => kstep 0; tactic => exact .done _ ⟨⟨rfl,rfl,active⟩,hp,hq⟩)
+
+theorem tableRegister {s : MachineData} {ptr : W} (active : Active orig s ptr) :
+    s.regs.@CTX@.toBitVec = ptr := by
+  obtain ⟨@{_,_,_,_,_,_,_,hp|_,_,_,_,_,_,_,_,_,_,_,hp}@⟩ := active
+  exact hp
+
+theorem invoke {dest name : Kraken.Label} {n k : Nat} {pre post : Input.Heap} {out : W}
+    {input : Args → Prop} (instruction : (image)[k]? = some (direct dest))
+    (ready : CallReady orig) (mem : stackFrame orig n pre m)
+    (site : Contract (image) dest name n input pre post out)
+    (entry : Prepared tail orig r m k input t) :
+    Run tail t (fun u => ∃ v, Result tail orig r v k out u ∧ stackFrame orig n post v) := by
+  rcases t with ⟨s,pc⟩
+  rcases entry with ⟨⟨here,hm,active⟩,values⟩
+  dsimp only at here hm values
+  subst pc m
+  refine eventually_weaken _ _ _ _ ?_ (call (image) instruction ready active mem values site)
+  rintro u ⟨here,state,ret,post⟩
+  exact ⟨u.data.dmem,⟨⟨here,rfl,state⟩,ret⟩,post⟩
+
+end PaxosNative.@ISA@.Controller

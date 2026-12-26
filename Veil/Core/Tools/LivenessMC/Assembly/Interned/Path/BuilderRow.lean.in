@@ -1,0 +1,100 @@
+module
+
+public import PathBuilderRun
+public import WitnessBuilder
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path.Build
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Stitch
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+open GenericLasso.Interned.Stack (endAt)
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
+
+def owned (p : W) (q : Query σ) (x : Cursor) (b : Buffer σ) (R : Region) :=
+  x.atMem (p+144) ⋆ Bfs.buffer q x b R
+
+omit [LawfulHashable σ] in
+theorem linked_reconstruct_row (k : Caller) (phase : W) (nz : k.base+144 ≠ 0)
+    (q : Query σ) (x : Cursor) (b : Buffer σ) (R : Region) (seed : Bool)
+    (p : W) (xs : List σ) (cover : xs ⊆ q.keys) (short : xs.length < 2 ^ 64)
+    (packed : ∃ mark extra, R = row q.ptr mark p xs ⋆ extra) :
+    let par := if seed then 0 else x.head
+    let r := enqueue q.domain par q.stamp b.seen xs
+    r.2.length ≤ b.slots.length →
+    let out := x.after par (endAt x.tail r.2.length 16)
+    ∀ s, BfsReady k phase (.row p xs.length q.gen q.stamp seed) (owned k.base q x b R) s →
+      Eventually (step1 code.toExecutable)
+        (k.At (destination out.2) phase (owned k.base q out.1 (q.update b x.tail par r) R)) s := by
+  intro par r room out s ready
+  refine eventually_trans _ _ _ _ ?_ (linked_reconstruct_dispatch k phase out.2 _)
+  apply linked_reconstruct_bfs k phase x _ _ out _ _ s ready
+  obtain ⟨mark,extra,eq⟩ := packed
+  have work := Bfs.row_step _ nz x seed q.ptr q.keys q.nd q.domain q.gen q.stamp q.tag b.seen
+    q.test mark xs b.slots cover short p (b.pool ⋆ extra) room
+  unfold Bfs.buffer Bfs.storage Query.update
+  rw [eq,Cursor.after_tail]
+  refine Eq.mp ?_ work
+  congr 1
+  · unfold Bfs.storage;ac_rfl
+  · unfold Bfs.storage;rw [queue_cells];dsimp only [r,par];ac_rfl
+
+omit [LawfulBEq σ] [LawfulHashable σ] in
+theorem answer (k : Caller) (phase : W) (q : Query σ) (x : Cursor) (b : Buffer σ)
+    (R : Region) (yes : Bool) :
+    let out := x.answer yes
+    ∀ s, BfsReady k phase (.answer yes) (owned k.base q x b R) s →
+      Eventually (step1 code.toExecutable)
+        (k.At (destination out.2) phase (owned k.base q out.1 b R)) s := by
+  intro out s ready
+  refine eventually_trans _ _ _ _ ?_ (linked_reconstruct_dispatch k phase out.2 _)
+  apply linked_reconstruct_bfs k phase x _ _ out _ _ s ready
+  unfold Bfs.buffer out
+  rw [Cursor.answer_tail]
+  exact Bfs.target_step _ _ _ _
+
+variable (d : Network σ)
+
+def fixed (stamp : W) :=
+  wordAt (d.p+40) d.gen ⋆ (wordAt (d.p+48) stamp ⋆ (wordAt (d.p+56) d.queue ⋆
+    (wordAt (d.p+64) (d.ptr d.g.anchor) ⋆ (wordAt (d.p+72) d.roots ⋆
+      (wordAt (d.p+80) (.ofNat 64 d.keys.length) ⋆ d.rootsAt)))))
+
+def fields (stamp : W) (x : Control) (src selected : W) (R : Region) :=
+  wordAt (d.p+24) src ⋆ (wordAt (d.p+176) selected ⋆ (x.atMem (d.p+88) ⋆ (fixed d stamp ⋆ R)))
+
+def store (req : Request σ) (stamp : W) (x : Control) (src selected : W)
+    (c : Cursor) (b : Buffer σ) (R : Region) :=
+  owned d.p (d.search req stamp) c b (fields d stamp x src selected R)
+
+def Loc (req : Request σ) (stamp : W) (x : Control) (src selected : W)
+    (out : Cursor × Event) (b : Buffer σ) (R : Region) : Goal :=
+  fun a s => (a.caller d.p).At (destination out.2) req.phase
+    (store d req stamp x src selected out.1 b (R ⋆ a.frame d.p)) s
+
+omit [LawfulBEq σ] [LawfulHashable σ] in
+theorem cuts (stamp : W) (x : Control) (src selected : W) (R : Region)
+    {req : Request σ} (ready : req.ready d.g d.ptr x) :
+    ∃ mark extra, fields d stamp x src selected R =
+      row d.ptr mark (d.seedAddr req) (req.starts d.g) ⋆ extra := by
+  obtain ⟨mark,extra,eq⟩ := d.seed_row ready
+  let other := wordAt (d.p+24) src ⋆ (wordAt (d.p+176) selected ⋆
+    (wordAt (d.p+40) d.gen ⋆ (wordAt (d.p+48) stamp ⋆ (wordAt (d.p+56) d.queue ⋆
+      (wordAt (d.p+64) (d.ptr d.g.anchor) ⋆ (wordAt (d.p+72) d.roots ⋆
+        (wordAt (d.p+80) (.ofNat 64 d.keys.length) ⋆ R)))))))
+  refine ⟨mark,extra ⋆ other,?_⟩
+  rw [←sep_assoc,←eq]
+  unfold fields fixed other
+  ac_rfl
+
+end GenericLasso.Interned.@ARCH@.Path.Build

@@ -1,0 +1,89 @@
+module
+
+public import MapsProof
+public import MapsModel
+import all Kraken.Separation
+
+public section
+
+namespace PaxosNative.@ISA@.MapsRun
+open Veil Paxos GenericLace.Native Maps MapsImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+attribute [local instance] layout
+
+variable {A V Q : Type} {n : Nat} {L C : Type} [Ord A] [TSet (PaxosMsg A V n) L]
+  [DecidableEq A] [Inhabited A] [DecidableEq V] [Inhabited V]
+  [DecidableEq Q] [Inhabited Q] [Membership A Q]
+  [DecidableEq L] [Inhabited L] [DecidableEq C] [Inhabited C]
+  [TSet A C] [Enumeration A] [Std.TransOrd A] [Std.LawfulEqOrd A]
+  [Enumeration V] [Enumeration Q] [Enumeration C]
+  [∀ (a : A) (q : Q), Decidable (a ∈ q)]
+  [Repr A] [Repr V] [Display V] [Display Q] [Display L] [Display C]
+
+local notation "S" => Paxos.State (FieldConcreteType A V Q n L C)
+local notation "M" => PaxosMsg A V n
+
+/-- Starting with the independent acceptor keys, one call initializes all
+three maps of the unique initial state and checks its ballot invariant.
+The message list starts empty. -/
+theorem linked_initial (k : Codec A V) (p ptr dst : W) (spare : List Slot)
+    (len : spare.length = (Enumeration.allValues : List A).length)
+    (short : spare.length < 2 ^ 64) (F : Mem 64 → Prop) (ra : Int64) :
+    letI : LogSwitch := ⟨false⟩
+    GenericLace.Native.@ISA@.encoding code = some bytes ∧
+    ∃ init : S, (Paxos.enumerableTransitionSystem A V Q n L C {}).initStates = [init] ∧
+      messages k init = [] ∧
+      CallSpec code "paxos_maps" ra
+        (fun a => @ABI@.Call 0 (region p ptr dst (reset k) (keysOnly k) spare ⋆ F) ra a ∧
+          ArgU64 a p ∧ a.regs.@R1@.toBitVec = .ofNat 64 spare.length ∧
+          a.regs.@R2@.toBitVec = ptr ∧ a.regs.@R3@.toBitVec = dst)
+        (fun a u => @ABI@.Ret 0 (region p ptr dst (reset k) (keysOnly k) (slots k init) ⋆ F)
+          ra a u ∧ RetU64 u 1) (by decide) := by
+  letI : LogSwitch := ⟨false⟩
+  have count : spare.length = (keysOnly k).length := by simp [keysOnly, len]
+  have fit : ∀ x ∈ keysOnly k, fits x := by
+    simp only [keysOnly, List.forall_mem_map]
+    intro a _
+    exact ⟨by change 0 < 2 ^ 63; decide, by change 0 < 2 ^ 63; decide⟩
+  obtain ⟨enc,run⟩ := linked_maps p ptr dst (reset k) (keysOnly k) spare
+    (by change 0 < 2 ^ 63; decide) fit count (count ▸ short) F ra
+  have ok : verdict ((keysOnly k).map (applyRow (reset k))) 1 = 1 := by
+    rw [verdict_one]
+    simp [keysOnly, applyRow, reset]
+  rw [ok, initial_slots (Q:=Q) (n:=n) (L:=L) (C:=C), ← count] at run
+  exact ⟨enc,initial,initial_eq,initial_messages _,run⟩
+
+/-- On each typed row of the transition list the same function writes
+the exact successor maps and returns one iff Veil's TypeOK holds there. -/
+theorem linked_successor_maps (k : Codec A V) (s : S) (m : M)
+    (bound : n + 2 ≤ 2 ^ 63) (p ptr dst : W) (spare : List Slot)
+    (len : spare.length = (slots k s).length)
+    (short : spare.length < 2 ^ 64) (F : Mem 64 → Prop) (ra : Int64) :
+    let op := encode k m
+    let next := successor k s op
+    GenericLace.Native.@ISA@.encoding code = some bytes ∧
+    ∃ answer : W, (answer = 1 ↔ TypeOK ({} : Theory A V Q n L C) next) ∧
+      CallSpec code "paxos_maps" ra
+        (fun a => @ABI@.Call 0 (region p ptr dst op (slots k s) spare ⋆ F) ra a ∧
+          ArgU64 a p ∧ a.regs.@R1@.toBitVec = .ofNat 64 spare.length ∧
+          a.regs.@R2@.toBitVec = ptr ∧ a.regs.@R3@.toBitVec = dst)
+        (fun a u => @ABI@.Ret 0 (region p ptr dst op (slots k s) (slots k next) ⋆ F)
+          ra a u ∧ RetU64 u answer) (by decide) := by
+  have hb : (encode k m).bal.toNat < 2 ^ 63 := by
+    cases m <;> apply ballot_fits bound
+  obtain ⟨enc,run⟩ := linked_maps p ptr dst (encode k m) (slots k s) spare
+    hb (slots_fit k s bound) len (len ▸ short) F ra
+  rw [step_slots k s m bound, ← len] at run
+  exact ⟨enc,_,verdict_typeOK _ _ bound,run⟩
+
+end PaxosNative.@ISA@.MapsRun
+
+open Lean PaxosNative.@ISA@.MapsRun in
+run_meta do
+  for decl in [``linked_initial, ``linked_successor_maps, ``PaxosNative.typed] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"@ISA@ {decl} uses {used}"

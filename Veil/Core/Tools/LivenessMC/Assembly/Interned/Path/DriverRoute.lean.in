@@ -1,0 +1,177 @@
+module
+
+public import PathDriverStart
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Validate
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+namespace Driver
+variable {σ : Type u} {L : Type w} [BEq σ] [Inhabited σ]
+
+def AfterShape (k : Caller) (j : Job σ L) (x : Walker) (R : Region)
+    (s : MachineState) : Prop :=
+  if j.eligible then Init k j 1 x (j.start 1).cur R s
+  else k.At @pc:report_empty@ 0 (x.atMem (k.base+104) ⋆ (j.inputs k.base ⋆ R)) s
+
+theorem dispatch (k : Caller) (j : Job σ L) (x : Walker) (R : Region) :
+    ∀ s, Shaped k j 0 (x.atMem (k.base+104) ⋆ R) s →
+      Eventually (step1 code.toExecutable) (AfterShape k j x R) s := by
+  rintro ⟨t,pc⟩ ⟨⟨hpc,inside,mem⟩,r⟩
+  dsimp only at hpc inside mem r
+  subst pc
+  have hp := inside.ctx
+  have access := mem
+  rw [sep_comm_l,Job.inputs,sep_assoc] at access
+  obtain ⟨_,_,⟨_,stem⟩,⟨_,stemEnd⟩,_⟩ := Job.read_paths access
+  rw [sep_comm_l _ (x.atMem _)] at mem
+  unfold RetU64 at r
+  sym only => kstep 2; tactic =>
+  rename_i v @FLAGS@
+  have bad : (v == @ZERO@) = true ↔ j.eligible = false := by
+    cases eq : j.eligible <;>
+      simp (config := {zetaDelta := true}) [r,eq@BV@]
+  unfold AfterShape
+  cases eq : j.eligible
+  · simp only [bad,eq,ite_true,Bool.false_eq_true,ite_false]
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl,inside.frame ?_,mem⟩
+    simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+  simp only [bad,eq,Bool.true_eq_false,ite_false,ite_true]
+  sym only =>
+  kstep 2
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact stem
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact stemEnd
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  refine .done _ ⟨⟨rfl,inside.reframe ?_ @{?_|}@ ?_ ?_,mem⟩,?_,?_,?_,rfl⟩
+  · rfl
+  @{· rfl|}@
+  · simp (config := {zetaDelta := true}) [SavedRegs]
+  · simp (config := {zetaDelta := true})
+  all_goals simp (config := {zetaDelta := true}) [Job.start,Job.stemEnd,beginWalk,closePtr,
+      BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+omit [BEq σ] in
+private theorem read_loop {j : Job σ L} {m : Mem 64} {R : Region} (ne : j.loop ≠ [])
+    (mem : (j.arrays ⋆ R) m) : Cell j.dst (closePtr j.ptr j.loop.head?) m := by
+  rw [Job.arrays,vectors,sep_assoc,sep_assoc] at mem
+  repeat rw [sep_comm_l _ (wordsAt j.dst _)] at mem
+  cases e : j.loop with
+  | nil => contradiction
+  | cons a xs =>
+    rw [e] at mem
+    exact (endpoints mem).1
+
+omit [BEq σ] in
+theorem loopStart (k : Caller) (j : Job σ L) (ne : j.loop ≠ []) (x : Walker) (R : Region) :
+    ∀ s, k.At @pc:report_begin_loop@ 1 (x.atMem (k.base+104) ⋆ (j.inputs k.base ⋆ R)) s →
+      Eventually (step1 code.toExecutable) (Init k j 2 x (j.start 2).cur R) s := by
+  rintro ⟨t,pc⟩ ⟨hpc,inside,mem⟩
+  dsimp only at hpc inside mem
+  subst pc
+  have hp := inside.ctx
+  have access := mem
+  simp only [Job.inputs,sep_assoc] at access
+  repeat rw [sep_comm_l _ (j.paths _)] at access
+  obtain ⟨_,_,_,_,⟨_,dst⟩,⟨_,stop⟩⟩ := Job.read_paths access
+  repeat rw [sep_comm_l _ (j.arrays)] at access
+  obtain ⟨_,head⟩ := read_loop ne access
+  sym only =>
+  kstep 2
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact dst
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact stop
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl];exact head
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨⟨rfl,inside.reframe ?_ @{?_|}@ ?_ ?_,mem⟩,?_,?_,?_,rfl⟩
+  · rfl
+  @{· rfl|}@
+  · simp (config := {zetaDelta := true}) [SavedRegs]
+  · simp (config := {zetaDelta := true})
+  all_goals simp (config := {zetaDelta := true}) [Job.start,Job.loopEnd,beginWalk,
+      BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+def destination (phase : W) : Status → Nat
+ | .invalid => @pc:report_empty@
+ | .ask => @pc:report_ask@
+ | .done => if phase = 1 then @pc:report_begin_loop@ else @pc:report_approve@
+
+theorem branch (k : Caller) (phase : W) (x : Walker) (ev : Status) (R : Region) :
+    ∀ s, Sent k phase (x,ev) R s →
+      Eventually (step1 code.toExecutable)
+        (k.At (destination phase ev) phase (x.atMem (k.base+104) ⋆ R)) s := by
+  rintro ⟨t,pc⟩ ⟨⟨hpc,inside,mem⟩,r⟩
+  dsimp only at hpc inside mem r
+  subst pc
+  change t.regs.@FST@.toBitVec = ev.word at r
+  sym only => kstep 2; tactic =>
+  rename_i v @FLAGS@
+  have reject : (v == @ZERO@) = true ↔ ev = .invalid := by
+    cases ev <;> simp (config := {zetaDelta := true}) [r,Status.word@BV@]
+  by_cases no : ev = .invalid
+  · simp only [reject,no,ite_true]
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl,inside.frame ?_,mem⟩
+    simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+  simp only [reject,no,ite_false]
+  sym only => kstep 2; tactic =>
+  rename_i v @FLAGS@
+  have ask : (v == @ZERO@) = true ↔ ev = .ask := by
+    cases ev <;> simp (config := {zetaDelta := true}) [r,Status.word@BV@]
+  by_cases query : ev = .ask
+  · simp only [ask,query,ite_true]
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl,inside.frame ?_,mem⟩
+    simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+  have done : ev = .done := by cases ev <;> simp_all
+  simp only [ask,query,ite_false]
+  rw [done]
+  sym only => kstep 2; tactic =>
+  rename_i v @FLAGS@
+  have first : (v == @ZERO@) = true ↔ phase = 1 := by
+    simp (config := {zetaDelta := true}) [inside.top,BitVec.sub_eq_iff_eq_add@BV@]
+  by_cases stem : phase = 1
+  all_goals
+    try rw [stem] at inside
+    simp only [first,destination,stem,ite_true,ite_false]
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl,inside.frame ?_,mem⟩
+    simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+
+end Driver
+
+open Driver
+
+/-- On the initial call the machine validates the report shape before
+launching a stem walk. Empty ranges and mismatched endpoints terminate
+without asking for an edge. -/
+theorem linked_report_route {σ : Type u} {L : Type w} [BEq σ] [LawfulBEq σ] [Inhabited σ]
+    (k : Caller) (j : Job σ L) (valid : j.Valid) (x : Walker) (R : Region)
+    (t : MachineData) (ready : k.Live 0 (x.atMem (k.base+104) ⋆ (j.inputs k.base ⋆ R)) t) :
+    Eventually (step1 code.toExecutable) (AfterShape k j x R) ⟨t,resumePC 0⟩ := by
+  have h := ready.2
+  rw [sep_comm_l _ (j.inputs _)] at h
+  exact eventually_trans _ _ _ _
+    (linked_report_shape k j valid 0 _ t ⟨ready.1,h⟩)
+    (dispatch k j x R)
+
+end GenericLasso.Interned.@ARCH@.Path

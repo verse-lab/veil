@@ -1,0 +1,58 @@
+module
+
+public import AppendProof
+public import AppendModel
+public import RaftElectionModel
+import Lean
+
+@[expose] public section
+
+namespace RaftAppend.@ARCH@
+open Veil Raft RaftTimeout GenericLace.Native Std.ExtHashMap LaceImage RaftPackets
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@
+
+set_option synthInstance.maxSize 8192
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+def Returns {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n) (i : Server n)
+    (expected : Outcomes n) : Prop :=
+    GenericLace.Native.@ARCH@.encoding code = some bytes ∧
+    ∃ out : W × List Entry,
+      (∀ (base : W) (spare : Entry) (R : Mem 64 → Prop) (ra : Int64),
+        CallSpec code "raft_append" ra
+          (fun a =>
+            @ABI@.Call 0 (slots base (encodedLog s i ++ [spare]) ⋆ R) ra a ∧ ArgU64 a base ∧
+            a.regs.@REG1@.toBitVec = .ofNat 64 (encodedLog s i).length ∧
+            a.regs.@REG2@.toBitVec = encode (role s i) ∧
+            a.regs.@REG3@.toBitVec = .ofNat 64 (term s i) ∧
+            a.regs.@REG4@.toBitVec = .ofNat 64 (requests s) ∧
+            a.regs.@REG5@.toBitVec = .ofNat 64 th.MaxClientRequests)
+          (fun a b => @ABI@.Ret 0 (after base spare out ⋆ R) ra a b ∧ RetU64 b out.1)
+          (by decide)) ∧
+      RaftAppend.decode th s i out = expected
+
+/-- An enabled request writes the complete new log entry in the next slot
+and returns the new request counter. Zero means no outcome and no write. -/
+theorem linked_append {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
+    (i : Server n) (bounds : inBounds th s) (fits : Fits th s i) :
+    letI : LogSwitch := ⟨false⟩
+    Returns th s i
+      (Raft.NextAct.extracted (Config n) (Snapshot n) (Server n)
+        (Members n) serverStates_IndT (Messages n) (Voters n) (Elections n) Logs (.ClientRequest i) th s) := by
+  refine ⟨encoded, result th s i, ?_, successors th s i bounds fits⟩
+  intro base spare
+  have fit (k : Nat) (h : k < 2 ^ 63) : (BitVec.ofNat 64 k).toNat < 2 ^ 63 := by
+    rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+    exact h
+  exact append_log base _ spare _ _ _ _ (fit _ fits.current) (fit _ fits.limit)
+
+open Lean in
+run_meta do
+  let used ← collectAxioms ``linked_append
+  unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+    throwError "Unexpected axioms in linked_append: {used}"
+  IO.println s!"RaftAppend.@ARCH@.linked_append uses {used}"
+
+end RaftAppend.@ARCH@

@@ -1,0 +1,91 @@
+# The first call validates both buffer bounds and the overlap.
+# A request returns the phase and the next pair in the walker.
+lasso_report:
+enter
+mov P A
+load F P top
+load X P phase
+eq X 1 stem
+eq X 2 loop
+shape:
+load A P 8
+load B P 16
+load C P 24
+load D P 40
+load E P 48
+load G P 56
+call shape
+after_shape:
+eq R 0 empty
+mov F 1
+load A P 24
+load B P 40
+mov C 0
+jmp start
+begin_loop:
+mov F 2
+load A P 48
+load B P 56
+load C A 0
+start:
+store P 104 A
+store P 112 B
+store P 120 C
+mov X 0
+store P 128 X
+store P 136 X
+load X P 96
+store P 144 X
+mov X 0
+store P 152 X
+mov B 1
+jmp neutral
+
+# The stem only asks for ambient successor membership.
+stem:
+load B P 160
+neutral:
+mov C 1
+mov D 0
+mov E 0
+sub E 1
+mov G 0
+jmp send
+loop:
+load B P 160
+load C P 168
+load D P 176
+load E P 184
+load G P 192
+send:
+mov A P
+add A 104
+call validate
+after_walk:
+eq R 0 empty
+eq R 1 ask
+eq F 1 begin_loop
+approve:
+load A P 64
+load B P 72
+load C P 80
+mov D P
+add D 136
+load E P 88
+call accept
+after_accept:
+eq S 0 full
+jmp empty
+
+ask:
+mov R F
+jmp return
+full:
+mov R 4
+jmp return
+empty:
+mov R 0
+return:
+store P top F
+store P phase R
+leave

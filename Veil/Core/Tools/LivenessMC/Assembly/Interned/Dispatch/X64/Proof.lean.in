@@ -1,0 +1,173 @@
+module
+
+public import PassImage
+public import Dispatch
+import Kraken.X64.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+open GenericLasso.Interned.Dispatch GenericLace.Native PassImage
+open Kraken.X64 Kraken.X64.SysV Kraken.X64.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+
+def returns (i : Input) (action status : W) : Prop :=
+  letI := layout
+  ∀ (R : Mem 64 → Prop) (ra : Int64),
+    CallSpec code "lasso_dispatch" ra
+      (fun t => SysV.Call 0 (i.memory i.idx ⋆ R) ra t ∧
+        t.regs.rdi.toBitVec = i.cursor ∧ t.regs.rsi.toBitVec = i.edges ∧
+        t.regs.rdx.toBitVec = i.low ∧ t.regs.rcx.toBitVec = i.pos ∧
+        t.regs.r8.toBitVec = i.mask ∧ t.regs.r9.toBitVec = i.full)
+      (fun t s => SysV.Ret 0 (i.memory i.next ⋆ R) ra t s ∧
+        s.regs.rax.toBitVec = action ∧ s.regs.rdx.toBitVec = status) (by decide)
+
+local macro "finishCall " post:ident ptr:ident : tactic => `(tactic|
+  (refine Eventually.done _ ⟨?_, ⟨?_, ‹_›, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_⟩, ?_⟩
+   · simp only [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]
+   · simp (config := { zetaDelta := true })
+   · simp (config := { zetaDelta := true }) [Owned.zero, emp_sep, ($ptr:ident), BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+     exact Owned.intro $post (Int.toBytes_length _ _)
+   · simp (config := { zetaDelta := true }) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]))
+
+theorem computes : Computes returns := by
+  intro i
+  letI := layout
+  unfold returns
+  intro R ra
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro t ⟨⟨-, hdf, hmem⟩, hcursor, hedges, hlow, hpos, hmask, hfull⟩
+  simp only [Owned.zero, emp_sep] at hmem
+  rw [sep_comm_l] at hmem
+  obtain ⟨⟨_, idx⟩, ⟨_, size⟩, result⟩ := Input.access hmem
+  sym only =>
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hcursor]
+    exact idx
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hcursor]
+    exact size
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i v _
+  have test : (v == BitVec.zero 64) = true ↔ i.idx = i.size := by
+    simp (config := { zetaDelta := true }) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, BitVec.zero, BitVec.sub_eq_iff_eq_add]
+  simp only [test]
+  split
+  · rename_i done
+    rw [ite_eq_left done] at result
+    rw [sep_comm_l] at result
+    sym only => kstep 3; tactic =>
+    rename_i v _
+    have root : (!(v == BitVec.zero 64)) = true ↔ i.low ≠ i.pos := by
+      simp (config := { zetaDelta := true }) [hlow, hpos, BitVec.zero, BitVec.sub_eq_iff_eq_add]
+    simp only [root]
+    split
+    · rename_i nonroot
+      simp only [Input.action, Input.raw, ite_eq_left done, ite_eq_left nonroot]
+      sym only => kstep; tactic =>
+      finishCall result hcursor
+    rename_i rootCase
+    sym only => kstep 2; tactic =>
+    rename_i v _
+    have discard : (!(v == BitVec.zero 64)) = true ↔ i.mask ≠ i.full := by
+      simp (config := { zetaDelta := true }) [hmask, hfull, BitVec.zero, BitVec.sub_eq_iff_eq_add]
+    simp only [discard]
+    split
+    all_goals
+      rename_i branch
+      simp only [Input.action, Input.raw, ite_eq_left done, ite_eq_right rootCase]
+      first | rw [ite_eq_left branch] | rw [ite_eq_right branch]
+      sym only => kstep; tactic =>
+      finishCall result hcursor
+  · rename_i more
+    rw [ite_eq_right more] at result
+    obtain ⟨⟨_, ptr⟩, ⟨_, status⟩, post⟩ := result
+    have advance : BitVec.ofNat 64 ((1 + i.idx.toNat) % 2^64) = i.idx + 1 := by
+      apply BitVec.eq_of_toNat_eq
+      simp [Nat.add_comm]
+    rw [sep_comm_l, ← advance] at post
+    have stride : i.idx <<< 4 = (i.idx + i.idx) * 8 := by
+      rw [BitVec.shiftLeft_eq_mul_twoPow, ← BitVec.mul_two, BitVec.mul_assoc]
+      rfl
+    rw [stride] at ptr
+    sym only =>
+    kstep 2
+    kstep 1
+    case h_mem =>
+      tactic =>
+      simp (config := { zetaDelta := true }) [hedges, BitVec.ofInt_ofBytes_toBytes 64 8 rfl, BitVec.ofInt_mul]
+      rw [show BitVec.ofNat 64 ((i.idx.toNat + i.idx.toNat) % 18446744073709551616) =
+        i.idx + i.idx from by
+          change BitVec.ofNat 64 (i.idx + i.idx).toNat = _
+          rw [BitVec.ofNat_toNat, BitVec.setWidth_eq]]
+      exact ptr
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    case h_mem =>
+      tactic =>
+      simp (config := { zetaDelta := true }) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+      exact status
+    case h_len => exact Int.toBytes_length _ _
+    kstep 2
+    case h_mem =>
+      tactic =>
+      simp (config := { zetaDelta := true }) [hcursor]
+      exact idx
+    case h_len => exact Int.toBytes_length _ _
+    kstep 2
+    tactic =>
+    rename_i v _
+    have fresh : (v == BitVec.zero 64) = true ↔ i.status = 0 := by
+      simp (config := { zetaDelta := true }) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, BitVec.zero]
+    simp only [fresh]
+    split
+    · rename_i push
+      simp only [Input.action, Input.raw, ite_eq_right more, ite_eq_left push]
+      sym only =>
+      kstep 2
+      case h_mem =>
+        tactic =>
+        simp (config := { zetaDelta := true }) [hcursor, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+        exact post
+      case h_len => exact Int.toBytes_length _ _
+      kstep 0
+      tactic =>
+      finishCall post hcursor
+    rename_i known
+    sym only => kstep 3; tactic =>
+    rename_i v _
+    have dead : (v == BitVec.zero 64) = true ↔ i.status + 1 = 0 := by
+      simp (config := { zetaDelta := true }) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, BitVec.zero, BitVec.add_comm]
+    simp only [dead]
+    split
+    all_goals
+      rename_i branch
+      simp only [Input.action, Input.raw, ite_eq_right more, ite_eq_right known]
+      first | rw [ite_eq_left branch] | rw [ite_eq_right branch]
+      sym only =>
+      kstep 2
+      case h_mem =>
+        tactic =>
+        simp (config := { zetaDelta := true }) [hcursor, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+        exact post
+      case h_len => exact Int.toBytes_length _ _
+      kstep 0
+      tactic =>
+      finishCall post hcursor
+
+theorem linked_dispatch :
+    letI := layout
+    GenericLasso.Interned.X64.encoding code = some bytes ∧ Correct returns :=
+  ⟨encoded, dispatch_correct computes⟩
+
+#print axioms linked_dispatch

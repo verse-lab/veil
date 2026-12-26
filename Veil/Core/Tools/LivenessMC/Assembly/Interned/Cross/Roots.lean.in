@@ -1,0 +1,130 @@
+module
+
+public import CrossBoundary
+public import RootCursor
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Lasso.SCC.DijkstraSCC
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Cross
+open GenericLasso.Interned.Cross GenericLasso.Interned.Boundary GenericLace.Native DijkstraImage Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] DijkstraImage.layout
+
+variable {σ : Type u} [BEq σ] [Hashable σ] {c : Search σ} {a : DijkstraAux σ}
+  {t : MachineData} {phase top base : W} {ra : Int64} {R : Loop.Region} {n : Nat}
+  {q : σ} {roots : List σ} {s : MachineState}
+
+theorem linked_exhausted
+    (start : AtRoot t ra c.pass phase top c.dfs
+      (c.loop n a [] (c.unread base [] ⋆ R)) s) :
+    Eventually (step1 code.toExecutable) (Returned t ra c.pass 0 c.dfs
+      (c.loop n a [] (c.unread base [] ⋆ R))) s := by
+  rcases s with ⟨u,pc⟩
+  rcases start with ⟨hpc,active⟩
+  dsimp only at hpc active
+  subst pc
+  obtain ⟨inside,mem⟩ := inside_iff.mp active
+  rw [←sep_assoc] at mem
+  obtain ⟨⟨_,cur⟩,⟨_,last⟩⟩ := Search.exhausted mem
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [inside.ctx]; exact cur
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [inside.ctx]; exact last
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i v @FLAGS@
+  simp only [show (v == @ZERO@) = true by simp (config := {zetaDelta := true})
+    @{[BitVec.zero]|}@, ite_true]
+  sym only => kstep 0; tactic =>
+  exact linked_empty (phase := phase) (top := top) ⟨rfl,active⟩
+
+variable [Inhabited σ] [LawfulBEq σ] [LawfulHashable σ]
+
+open Classical in
+theorem linked_root (inv : Invariant c a []) (hq : q ∈ c.d.keys)
+    (short : (q::roots).length < 2 ^ 61)
+    (start : AtRoot t ra c.pass phase top c.dfs
+      (c.loop n a [] (c.unread base (q::roots) ⋆ R)) s) :
+    let rest := c.loop n a [] (c.unread (base+8) roots ⋆ (wordAt base (c.ptr q) ⋆ R))
+    Eventually (step1 code.toExecutable)
+      (if dijkstraGetStatus a q = .unknown then
+        AtPush t ra c.pass phase top c.dfs rest (c.ptr q) 0
+       else AtRoot t ra c.pass phase top c.dfs rest) s := by
+  intro rest
+  rcases s with ⟨u,pc⟩
+  rcases start with ⟨hpc,active⟩
+  dsimp only at hpc active
+  subst pc
+  obtain ⟨inside,mem⟩ := inside_iff.mp active
+  rw [←sep_assoc] at mem
+  obtain ⟨ne,⟨_,cur⟩,⟨_,last⟩,⟨_,key⟩,⟨_,tag⟩,post⟩ := Search.read_next hq short mem
+  rw [sep_assoc] at post
+  let val := Stack.status a.liveIndex a.dead q
+  have fresh : val = 0 ↔ dijkstraGetStatus a q = .unknown := Search.fresh inv q
+  have norm : BitVec.ofNat 64 ((8 + base.toNat) % 18446744073709551616) = base + 8 := by
+    apply BitVec.eq_of_toNat_eq
+    simp [Nat.add_comm]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [inside.ctx]; exact cur
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [inside.ctx]; exact last
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i v @FLAGS@
+  have cnd : (v == @ZERO@) = false := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,BitVec.sub_eq_iff_eq_add@BV@]
+    exact ne
+  simp only [cnd,Bool.false_eq_true,ite_false]
+  simp (config := {zetaDelta := true}) at tag post
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]; exact key
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [inside.ctx]; exact cur
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [inside.ctx,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    try rw [norm]; simp
+    exact tag
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i v @FLAGS@
+  have cnd : @NEZERO@ = true ↔ dijkstraGetStatus a q ≠ .unknown := by
+    rw [ne_eq,←fresh]
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl@BV@]
+  simp only [cnd]
+  by_cases old : dijkstraGetStatus a q ≠ .unknown
+  · rw [ite_eq_left old,ite_eq_right old]
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl,inside_iff.mpr ⟨inside.frame (by repeat' first | constructor | rfl),?_⟩⟩
+    simp (config := {zetaDelta := true}) [inside.ctx,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    try rw [norm]; simp
+    exact post
+  rw [ite_eq_right old, ite_eq_left (Classical.not_not.mp old)]
+  sym only => kstep 1; tactic =>
+  refine .done _ ⟨rfl,inside_iff.mpr ⟨inside.frame (by repeat' first | constructor | rfl),?_⟩,?_,?_⟩
+  · simp (config := {zetaDelta := true}) [inside.ctx,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    try rw [norm]; simp
+    exact post
+  all_goals simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+#print axioms linked_root
+#print axioms linked_exhausted
+end GenericLasso.Interned.@ARCH@.Cross

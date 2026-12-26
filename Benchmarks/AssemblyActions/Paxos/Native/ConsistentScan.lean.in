@@ -1,0 +1,191 @@
+module
+
+public import ConsistentQuorum
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.ConsistencyRun
+open GenericLace.Native Agreement ConsistentImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {s : MachineData} {d : Agreement.Input} {p seen : W} {t : MachineState} {x : Row}
+
+def Stop (s : MachineData) (answer : Bool) (t : MachineState) :=
+  t.pc = code.toExecutable.addrOf (if answer then @pc:votes_good@ else @pc:votes_bad@) ∧
+  t.data.dmem = s.dmem ∧ GenericLace.Native.@ISA@.frame s t.data
+
+def Next (s : MachineData) (d p : W) : Option W → MachineState → Prop
+  | none => Stop s false
+  | some seen => Base s d p seen @pc:next_vote@
+
+def update (d : Agreement.Input) (x : Row) (seen : W) : Option W :=
+  if x.tag ≠ 4 then some seen
+  else if x.value = seen then some seen
+  else if accepted d.messages d.members x then
+    if seen = 0 then some x.value else none
+  else some seen
+
+private theorem found (row : ReadRow p x s.dmem)
+    (h : Base s d.header p seen @pc:quorum_found@ t) :
+    Run t (Next s d.header p (if seen = 0 then some x.value else none)) := by
+  rcases t with ⟨b,pc⟩
+  rcases h with ⟨here,hm,fr,hd,hp,hs⟩
+  dsimp only at here hm hp hs
+  subst pc
+  rw [← hm] at row
+  obtain ⟨_,v⟩ := row.2.2.2.2
+  unfold Run
+  sym only => kstep @{2|1}@; tactic =>
+  rename_i prev@{ _|}@
+  have known : @{(!(prev == BitVec.zero 64))|(prev != 0)}@ = true ↔ seen ≠ 0 := by
+    simp (config := {zetaDelta := true}) [hs@{, BitVec.zero|}@]
+  by_cases had : seen ≠ 0
+  · simp only [known,had,ite_true,ite_false,not_false_eq_true,Ne]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,hm,fr⟩
+  have fresh := Classical.byContradiction had
+  simp only [known,had,ite_false,ite_eq_left fresh]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact v
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨rfl,hm,fr,hd,hp,?_⟩
+  simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+private theorem candidate (c : Check s d) (row : ReadRow p x s.dmem)
+    (ne : p ≠ endAt d.rows d.messages)
+    (h : Base s d.header p seen @pc:check_vote@ t) :
+    Run t (Next s d.header p (update d x seen)) := by
+  rcases t with ⟨b,pc⟩
+  rcases h with ⟨here,hm,fr,hd,hp,hs⟩
+  dsimp only at here hm hp hd hs
+  subst pc
+  have last := c.cell c.valid.stop
+  have first := c.cell c.valid.firstQuorum
+  have src := row
+  rw [← hm] at src last first
+  obtain ⟨⟨_,tag⟩,_,_,_,⟨_,v⟩⟩ := src
+  obtain ⟨_,stop⟩ := last
+  obtain ⟨_,quorum⟩ := first
+  unfold Run
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hd]; exact stop
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i endcmp@{ _|}@
+  have more : (endcmp == @{BitVec.zero 64|0}@) = false := by
+    simp (config := {zetaDelta := true}) [hp,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      @{BitVec.zero,BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@,ne]
+  simp only [more,Bool.false_eq_true,ite_false]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact tag
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i kind@{ _|}@
+  have other : @{(!(kind == BitVec.zero 64))|(kind != 0)}@ = true ↔ x.tag ≠ 4 := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      BitVec.sub_eq_iff_eq_add@{, BitVec.zero|}@]
+  simp only [other,update]
+  split
+  · sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,hm,fr,hd,hp,hs⟩
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact v
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i val@{ _|}@
+  have same : (val == @{BitVec.zero 64|0}@) = true ↔ x.value = seen := by
+    simp (config := {zetaDelta := true}) [hs,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      @{BitVec.zero,BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@]
+  simp only [same]
+  split
+  · sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,hm,fr,hd,hp,hs⟩
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hd]; exact quorum
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine eventually_trans _ _ _ _ (quorums (seen:=seen) c row d.members
+    c.valid.length c.valid.quorums ?_) ?_
+  · refine ⟨⟨rfl,hm,fr,hd,hp,hs⟩,?_⟩
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  intro u hu
+  split
+  · rename_i yes
+    rw [ite_eq_left yes] at hu
+    exact found row hu
+  · rename_i no
+    rw [ite_eq_right no] at hu
+    exact .done _ hu
+
+theorem execute (c : Check s d) (ys : List Row) (r : ReadRows s.dmem p ys)
+    (last : endAt p ys = endAt d.rows d.messages) (short : ys.length * 40 < 2 ^ 64)
+    (h : Base s d.header p seen @pc:check_vote@ t) :
+    Run t (Stop s (scan d.messages d.members ys seen)) := by
+  induction ys generalizing t p seen with
+  | nil =>
+    rcases t with ⟨b,pc⟩
+    rcases h with ⟨here,hm,fr,hd,hp,hs⟩
+    dsimp only at here hm hd hp
+    subst pc
+    have finish := c.cell c.valid.stop
+    rw [← last,← hm] at finish
+    obtain ⟨_,stop⟩ := finish
+    unfold Run
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hd]; exact stop
+    case h_len => exact Int.toBytes_length _ _
+    kstep 2
+    tactic =>
+    rename_i endcmp@{ _|}@
+    have yes : (endcmp == @{BitVec.zero 64|0}@) = true := by
+      simp (config := {zetaDelta := true}) [endAt,hp,BitVec.ofInt_ofBytes_toBytes 64 8 rfl@{, BitVec.zero|}@]
+    simp only [yes,ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,hm,fr⟩
+  | cons x ys ih =>
+    have ne : p ≠ endAt d.rows d.messages := last ▸ before_end p x ys short
+    have eq : scan d.messages d.members (x :: ys) seen =
+        match update d x seen with
+        | none => false
+        | some v => scan d.messages d.members ys v := by
+      rw [scan,update]
+      (repeat' split) <;> first | rfl | grind
+    rw [eq]
+    refine eventually_trans _ _ _ _ (candidate c r.1 ne h) ?_
+    intro u hu
+    cases decision : update d x seen with
+    | none =>
+      rw [decision] at hu
+      exact .done _ hu
+    | some v =>
+      rw [decision] at hu
+      rcases u with ⟨b,pc⟩
+      rcases hu with ⟨here,hm,fr,hd,hp,hs⟩
+      dsimp only at here hp
+      subst pc
+      rw [endAt_cons] at last
+      sym only => kstep 2; tactic =>
+      refine ih (seen:=v) r.2 last (by simp at short; omega) ?_
+      refine ⟨rfl,hm,fr,hd,?_,hs⟩
+      simp (config := {zetaDelta := true}) [hp@{, BitVec.add_comm|}@]
+
+end PaxosNative.@ISA@.ConsistencyRun

@@ -1,0 +1,15 @@
+import ExpandLink
+import FusedAllowed
+import FusedRequest
+import FusedResponses
+import Expand
+
+open Lean PaxosNative.@ISA@.Fused in
+run_meta do
+  for decl in [``linked_transitions, ``linked_filtered_transitions, ``linked_expand, ``enumerate,
+      ``ExpandImage.encoded, ``PaxosNative.expand_eq, ``PaxosNative.well_formed,
+      ``PaxosNative.Parameters.expand_le, ``Proposal.permission, ``Request.attempt, ``answering] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"@ISA@ {decl} uses {used}"

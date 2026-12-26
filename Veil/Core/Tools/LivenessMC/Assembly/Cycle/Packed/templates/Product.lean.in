@@ -1,0 +1,21 @@
+import LassoTarget
+import ProductPlugin
+
+open LassoTarget GenericLasso.Packed GenericLasso.Fast GenericLace.Native
+
+namespace Submission
+
+def valid (name : Lean.Name) (x : model.State × Nat) : Prop := by exact ?_
+def code (name : Lean.Name) (x : model.State × Nat) : Vertex := by exact ?_
+def view (x : W) : model.State := by exact ?_
+def roots (name : Lean.Name) : List W := by exact ?_
+def edges : Edges := by exact ?_
+def next (x : W) : List W := by exact ?_
+
+theorem plugin : ProductPlugin model valid code view next edges roots where
+  finite := by exact ?_
+  assumptions := by exact ?_
+  indexed := by exact ?_
+  properties := by exact ?_
+
+end Submission

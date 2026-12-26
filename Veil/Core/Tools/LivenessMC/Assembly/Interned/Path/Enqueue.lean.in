@@ -1,0 +1,231 @@
+module
+
+public import WitnessAppend
+public import PathImage
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+def RowData (orig : MachineData) (ctx p : W) (n : Nat) (d par gen stamp : W)
+    (m : Mem 64) (u : MachineData) :=
+  u.dmem = m ∧ GenericLace.Native.@ARCH@.frame orig u ∧
+  u.regs.@ARG@.toBitVec = p ∧ u.regs.@LEN@.toBitVec = .ofNat 64 n ∧
+  u.regs.@LOW@.toBitVec = d ∧ u.regs.@ALIVE@.toBitVec = par ∧
+  u.regs.@{r8|X4}@.toBitVec = gen ∧ u.regs.@{r9|X5}@.toBitVec = stamp ∧
+  u.regs.@{rax|X8}@.toBitVec = ctx
+
+def AtRow (orig : MachineData) (ctx p : W) (n : Nat) (d par gen stamp : W)
+    (m : Mem 64) (s : MachineState) : Prop :=
+  s.pc = code.toExecutable.addrOf @pc:enqueue_loop@ ∧ RowData orig ctx p n d par gen stamp m s.data
+
+def Enqueued (orig : MachineData) (ctx par d : W) (m : Mem 64) (s : MachineState) : Prop :=
+  s.pc = code.toExecutable.addrOf @pc:enqueue_done@ ∧ s.data.dmem = m ∧
+  GenericLace.Native.@ARCH@.frame orig s.data ∧ s.data.regs.@LOW@.toBitVec = d ∧
+  s.data.regs.@ALIVE@.toBitVec = par ∧ s.data.regs.@{rax|X8}@.toBitVec = ctx
+
+private def Decision (orig : MachineData) (ctx p : W) (n : Nat) (d par gen stamp q tag old : W)
+    (m : Mem 64) (s : MachineState) : Prop :=
+  s.pc = code.toExecutable.addrOf (if Accept gen par stamp tag old then @pc:enqueue_keep@
+    else @pc:enqueue_skip@) ∧ RowData orig ctx p (n+1) d par gen stamp m s.data ∧
+  s.data.regs.@{r10|X6}@.toBitVec = q
+
+private theorem inspect (orig : MachineData) {ctx p d par gen stamp q tag old : W}
+    {n : Nat} {m : Mem 64} (src : Cell p q m) (member : Cell (q+8) tag m)
+    (status : Cell q old m) (short : n+1 < 2 ^ 64) (s : MachineState)
+    (atRow : AtRow orig ctx p (n+1) d par gen stamp m s) :
+    Eventually (step1 code.toExecutable) (Decision orig ctx p n d par gen stamp q tag old m) s := by
+  obtain ⟨u,pc⟩ := s
+  obtain ⟨hpc,hm,fr,hp,hn,hd,hl,hg,hs,hc⟩ := atRow
+  dsimp only at hpc hm hp hn hd hl hg hs hc
+  subst pc m
+  obtain ⟨_,src⟩ := src
+  obtain ⟨_,member⟩ := member
+  obtain ⟨_,status⟩ := status
+  have nz : u.regs.@LEN@.toBitVec ≠ 0 := hn.symm ▸ Scan.length_ne n short
+  sym only => kstep @{2|1}@; tactic =>
+  rename_i v @FLAGS@
+  simp only [show (v == @ZERO@) = false by
+    simp (config := {zetaDelta := true}) @{[BitVec.zero]|}@; exact nz,Bool.false_eq_true,ite_false]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact src
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact member
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i v @FLAGS@
+  have inside : @NEZERO@ = true ↔ tag ≠ gen := by
+    simp (config := {zetaDelta := true}) [hg,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      @{BitVec.sub_eq_iff_eq_add,BitVec.zero|BitVec.xor_eq_zero_iff}@]
+  by_cases eq : tag = gen
+  case neg =>
+    simp only [inside,eq,ne_eq,not_false_eq_true,ite_true]
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨?_,⟨rfl,fr,hp,hn,hd,hl,hg,hs,hc⟩,?_⟩
+    · rw [ite_eq_right (fun k => eq k.1)]
+    · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  simp only [inside,eq,ne_eq,not_true_eq_false,ite_false]
+  sym only => kstep @{2|1}@; tactic =>
+  rename_i v @FLAGS@
+  have root : (v == @ZERO@) = true ↔ par = 0 := by
+    simp (config := {zetaDelta := true}) [hl@BV@]
+  by_cases zero : par = 0
+  · simp only [root,zero,ite_true]
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨?_,⟨rfl,fr,hp,hn,hd,hl.trans zero,hg,hs,hc⟩,?_⟩
+    · simp only [Accept,eq_self,true_or,and_self,ite_true]
+    · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  simp only [root,zero,ite_false]
+  sym only =>
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact status
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i v @FLAGS@
+  have repeated : (v == @ZERO@) = true ↔ old = stamp := by
+    simp (config := {zetaDelta := true}) [hs,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      @{BitVec.sub_eq_iff_eq_add,BitVec.zero|BitVec.xor_eq_zero_iff}@]
+  by_cases hit : old = stamp
+  all_goals
+    simp only [repeated,hit,ite_true,ite_false]
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨?_,⟨rfl,fr,hp,hn,hd,hl,hg,hs,hc⟩,?_⟩
+    · simp only [Accept,zero,hit,ne_eq,not_true_eq_false,not_false_eq_true,false_or,true_and,ite_true,ite_false]
+    · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+open GenericLasso.Interned.Stack (endAt endAt_succ statusAt)
+
+theorem enqueue_loop (orig : MachineData) {ctx p d gen par stamp : W} {n k : Nat} {m out : Mem 64}
+    (copy : Transfer gen par stamp p n d m k out) (short : n < 2 ^ 64) :
+    ∀ s, AtRow orig ctx p n d par gen stamp m s →
+      Eventually (step1 code.toExecutable) (Enqueued orig ctx par (endAt d k 16) out) s := by
+  induction copy with
+  | done =>
+    rintro ⟨u,pc⟩ ⟨hpc,hm,fr,hp,hn,hd,hl,hg,hs,hc⟩
+    dsimp only at hpc hm hn hd
+    subst pc
+    sym only => kstep @{2|1}@; tactic =>
+    rename_i v @FLAGS@
+    simp only [show (v == @ZERO@) = true by simp (config := {zetaDelta := true}) [hn@BV@],ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,hm,fr,by simpa [endAt] using hd,hl,hc⟩
+  | @skip p d m n k out q tag old src member status no rest ih =>
+    intro s inv
+    refine eventually_trans _ _ _ _ (inspect orig src member status short s inv) ?_
+    rintro ⟨u,pc⟩ ⟨hpc,⟨hm,fr,hp,hn,hd,hl,hg,hs,hc⟩,ht⟩
+    dsimp only at hpc hm hp hn hd hl hg hs hc ht
+    rw [ite_eq_right no] at hpc
+    subst pc
+    sym only => kstep 3; tactic =>
+    apply ih (by omega)
+    refine ⟨rfl,hm,fr,?_,?_,hd,hl,hg,hs,hc⟩
+    all_goals simp (config := {zetaDelta := true}) [hp,hn@{,BitVec.add_comm,Nat.mod_eq_of_lt short|}@] <;> try exact Scan.pred _
+  | @keep p d m n k out q tag old a b src member status ok key link rest ih =>
+    intro s inv
+    refine eventually_trans _ _ _ _ (inspect orig src member status short s inv) ?_
+    rintro ⟨u,pc⟩ ⟨hpc,⟨hm,fr,hp,hn,hd,hl,hg,hs,hc⟩,ht⟩
+    dsimp only at hpc hm hp hn hd hl hg hs hc ht
+    rw [ite_eq_left ok] at hpc
+    subst pc m
+    obtain ⟨_,status⟩ := status
+    obtain ⟨_,key⟩ := key
+    obtain ⟨_,link⟩ := link
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [ht];exact status
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [ht,hs,hd];exact key
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [ht,hs,hd];exact link
+    case h_len => exact Int.toBytes_length _ _
+    kstep 4
+    tactic =>
+    rw [endAt_succ]
+    apply ih (by omega)
+    refine ⟨rfl,?_,fr,?_,?_,?_,hl,hg,hs,hc⟩
+    all_goals simp (config := {zetaDelta := true}) [ht,hs,hd,hp,hn,hl,store,write@{,BitVec.add_comm,Nat.mod_eq_of_lt short|}@] <;> try exact Scan.pred _
+
+private theorem finish (t : MachineData) (ra : Int64) (body : Mem 64 → Prop) (par next : W)
+    (call : @ABI@.Call 0 body ra t) :
+    ∀ z, Enqueued t 0 par next t.dmem z → Eventually (step1 code.toExecutable)
+      (fun z => z.pc = ra ∧ @ABI@.Ret 0 body ra t z.data ∧ RetU64 z.data next) z := by
+  obtain ⟨-,@{hdf|hlr}@,mem⟩ := call
+  simp only [Owned.zero,emp_sep] at mem
+  rintro ⟨u,pc⟩ ⟨hpc,hm,hsp,more,_,zero⟩
+  dsimp only at hpc hm hsp more zero
+  subst pc
+  obtain ⟨@{sp,df,saved|sp,lr,saved}@⟩ := hsp
+  rw [←hm@{,←sp|}@] at mem
+  sym only => kstep @{2|1}@; tactic =>
+  rename_i v @FLAGS@
+  simp only [show @NEZERO@ = false by simp (config := {zetaDelta := true}) [zero@BV@],Bool.false_eq_true,ite_false]
+  sym only => kstep 2; tactic =>
+  refine .done _ ⟨?_,⟨?_,@{df.trans hdf,saved|saved}@,?_⟩,?_⟩
+  · @{rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]|simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, lr, hlr]; exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])}@
+  · @{simp (config := {zetaDelta := true}) [sp]|exact congrArg UInt64.toBitVec sp}@
+  · simp only [Owned.zero,emp_sep@{,←sp|}@]
+    @{exact Owned.intro mem (Int.toBytes_length _ _)|exact mem}@
+  · simp (config := {zetaDelta := true}) [more]
+
+/-- For ordered seeds or one BFS expansion, the linked enqueue loop
+performs the exact ordered enqueue operation used by `bfs_correct`.
+A queue slot stores the discovered vertex and the address of its parent. -/
+theorem linked_enqueue {σ : Type u} [BEq σ] [LawfulBEq σ] [Hashable σ]
+    (ptr : σ → W) (keys : List σ) (nd : keys.Nodup)
+    (domain : Std.HashSet σ) (gen parent stamp : W) (tag seen : σ → W)
+    (test : ∀ q ∈ keys, tag q = gen ↔ domain.contains q)
+    (marking : σ → MarkSet) (xs : List σ) (slots : List (W × W)) (covered : xs ⊆ keys)
+    (room : (enqueue domain parent stamp seen xs).2.length ≤ slots.length)
+    (short : xs.length < 2^64) (p d : W) (R : Mem 64 → Prop) (ra : Int64) :
+    let r := enqueue domain parent stamp seen xs
+    let body := fun vis spare => row ptr marking p xs ⋆ (statusAt (fun q => ptr q+8) tag keys ⋆
+       (statusAt ptr vis keys ⋆ (queue d spare ⋆ R)))
+    encoding code = some bytes ∧
+    CallSpec code "lasso_enqueue" ra
+      (fun t => @ABI@.Call 0 (body seen slots) ra t ∧ ArgU64 t p ∧
+        t.regs.@LEN@.toBitVec = .ofNat 64 xs.length ∧ t.regs.@LOW@.toBitVec = d ∧
+        t.regs.@ALIVE@.toBitVec = parent ∧ t.regs.@{r8|X4}@.toBitVec = gen ∧
+        t.regs.@{r9|X5}@.toBitVec = stamp)
+      (fun t u => @ABI@.Ret 0 (body r.1 (cells ptr parent r.2 slots)) ra t u ∧
+        RetU64 u (endAt d r.2.length 16)) (by decide) := by
+  intro r body
+  refine ⟨encoded,?_⟩
+  rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro t ⟨call,hp,hn,hd,hl,hg,hs⟩
+  have mem := call.2.2
+  simp only [Owned.zero,emp_sep,body] at mem
+  @{rw [sep_comm_l,sep_comm_l _ (statusAt _ _ _),sep_comm_l _ (statusAt ptr seen _),sep_comm_l _ (queue _ _)] at mem|}@
+  obtain ⟨out,copy,post⟩ := transfer ptr keys nd domain gen parent stamp tag seen test marking xs slots covered room mem
+  have fr : GenericLace.Native.@ARCH@.frame t t := by simp [GenericLace.Native.@ARCH@.frame,SavedRegs]
+  have ret : @ABI@.Call 0 (body r.1 (cells ptr parent r.2 slots)) ra {t with dmem := out} := by
+    refine ⟨call.1,call.2.1,?_⟩
+    simp only [Owned.zero,emp_sep]
+    @{repeat rw [sep_comm_l _ (Eq _)] at post|}@
+    exact post
+  sym only => kstep 1; tactic =>
+  refine eventually_trans _ _ _ _ (enqueue_loop t (ctx := 0) copy short _ ⟨rfl,rfl,fr,hp,hn,hd,hl,hg,hs,?_⟩)
+    (finish _ _ _ parent (endAt d r.2.length 16) ret)
+  simp (config := {zetaDelta := true})
+
+end GenericLasso.Interned.@ARCH@.Path

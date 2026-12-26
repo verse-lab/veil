@@ -1,0 +1,119 @@
+module
+
+public import OuterSplit
+public import StemSnapshot
+public import PathCompose
+public import PathEmit
+import all Lasso.InternNat.Check
+import all Lasso.SCC.WitnessExtraction
+import Kraken.@CPU@.Sep
+import all Kraken.Separation
+
+/-! A hit in a recheck obtains the stem from the final table. A null
+BFS result is passed to the emitter as a null slot, producing [anchor].
+This is the actual getD fallback on the candidate branch of checkSplit. -/
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Outer
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso Lasso.InternNat
+open GenericLasso.Interned.Outer GenericLasso.Interned.@ARCH@.Path
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+def EmitStem (ptr : Vertex → W) (pool : Region) (tip : W) (anchor : Vertex)
+    (stem : List Vertex) : Prop :=
+  ∀ (base : W) (slots : List W), stem.length ≤ slots.length →
+    ∀ (R : Region) (ra : Int64),
+      CallSpec code "lasso_emit" ra
+        (fun t => @ABI@.Call 0 (pool ⋆ (saved ptr base [] slots ⋆ R)) ra t ∧ ArgU64 t tip ∧
+          t.regs.@LEN@.toBitVec = base ∧ t.regs.@LOW@.toBitVec = ptr anchor)
+        (fun t u => @ABI@.Ret 0 (pool ⋆ (saved ptr base stem (slots.drop stem.length) ⋆ R)) ra t u ∧
+          RetU64 u base ∧ u.regs.@SND@.toBitVec = GenericLasso.Interned.Stack.endAt base stem.length 8)
+        (by decide)
+
+private theorem ready {ptr : Vertex → W} {pool : Region} {tip : W}
+    {path : List Vertex} (chain : Chain ptr pool tip path) (anchor : Vertex) :
+    EmitStem ptr pool tip anchor (emitted anchor path) := by
+  intro base slots room R ra
+  simpa [GenericLasso.Interned.Stack.endAt] using
+    (linked_emit chain anchor [] slots room base R ra).2
+
+def StemReady (q : Query Vertex) (c : W) (b : Arena Vertex)
+    (admit : Region → MachineData → Int64 → Prop) (anchor : Vertex) (stem : List Vertex)
+    (u : MachineState) : Prop :=
+  ∃ external t ra, ∃ (x : Cursor) (a : Buffer Vertex) (hit : Bool), admit external t ra ∧
+    b.Reusable q x.tail a ∧
+    Bfs.Returned q c t ra (x, if hit then .found else .empty) a external u ∧
+    EmitStem q.ptr a.pool (if hit then x.probe else 0) anchor stem
+
+theorem toReady {q : Query Vertex} {c : W} {b : Arena Vertex}
+    {admit : Region → MachineData → Int64 → Prop} {u : MachineState}
+    (anchor : Vertex) (starts : List Vertex)
+    (run : Bfs.Observed q c b admit (bfsFindPath q.domain q.succs starts q.target) u) :
+    StemReady q c b admit anchor
+      ((bfsFindPath q.domain q.succs starts q.target).getD [anchor]) u := by
+  obtain ⟨ext,t,ra,x,a,caller,reuse,res⟩ := run
+  cases h : bfsFindPath q.domain q.succs starts q.target with
+  | none =>
+    rw [h] at res
+    exact ⟨ext,t,ra,x,a,false,caller,reuse,res,ready .root anchor⟩
+  | some path =>
+    rw [h] at res
+    obtain ⟨ret,chain⟩ := res
+    obtain ⟨ne,_⟩ := bfsFindPath_sound _ _ _ _ _ h
+    refine ⟨ext,t,ra,x,a,true,caller,reuse,ret,?_⟩
+    simpa [emitted, ne] using ready chain anchor
+
+/-- All work after the search uses the same snapshot. The BFS arena
+may contain more than the dead set, so rechecks can reuse its storage. -/
+theorem linked_stem {σ : Type v} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
+    (step : LSys.StepFn Nat σ) (tgba : TGBA Nat) (ds : Fair) (roots : List Nat)
+    (st middle last : St (IdTable σ)) (aux : StreettAuxF Vertex)
+    (anchor : Vertex) (wit : Array Vertex) (ws : Array (Array Vertex)) (opts : Array Nat)
+    (C : Candidate Vertex) (n : Nat)
+    (run : Executes (internSys step) tgba ds roots st
+      (.candidate aux middle anchor wit ws opts C n last))
+    (indexed : st.table.Indexed)
+    (init : ∀ v ∈ TGBAProduct.initialStates tgba roots, v.1 < st.table.states.size)
+    (q : Query Vertex)
+    (edges : q.succs = TGBAProduct.getSuccessorsOfStep tgba (last.snapshot (internSys step)))
+    (target : q.target = (· == anchor))
+    (domain : ∀ v, Reachable (TGBAProduct.initialStates tgba roots) q.succs v → v ∈ q.domain)
+    (c : W) (nz : c ≠ 0) (covered : TGBAProduct.initialStates tgba roots ⊆ q.keys)
+    (a : Buffer Vertex) (x : Cursor) (zero : x.head = x.tail)
+    (fresh : ∀ v, a.seen v ≠ q.stamp)
+    (room : (TGBAProduct.initialStates tgba roots).length + q.keys.length ≤ a.slots.length)
+    (fit : a.slots.length < 2 ^ 60) (clear : Clear x.tail a.slots.length)
+    (image : Executable)
+    (embed_path : ∀ post s, Eventually (step1 code.toExecutable) post s → Eventually (step1 image) post s)
+    (admit : Region → MachineData → Int64 → Prop)
+    (handlers : Bfs.Handlers q c ⟨x.tail,a⟩ admit image) :
+    let starts := TGBAProduct.initialStates tgba roots
+    let succs := TGBAProduct.getSuccessorsOfStep tgba (last.snapshot (internSys step))
+    encoding code = some bytes ∧
+    ∀ t ra p marks extra, admit (row q.ptr marks p starts ⋆ extra) t ra →
+      Bfs.Called q c t ra x a (row q.ptr marks p starts ⋆ extra)
+        (fun t => Bfs.rowArgs t c p starts.length q.gen q.stamp true) →
+      Eventually (step1 image)
+        (StemReady q c ⟨x.tail,a⟩ admit anchor
+          ((bfsFindPath aux.dead succs starts (· == anchor)).getD [anchor])) (Bfs.entry t) := by
+  intro starts succs
+  obtain ⟨enc,work⟩ := linked_bfsFindPath q c nz starts covered a x zero fresh room fit clear
+  refine ⟨enc, ?_⟩
+  intro t ra p marks extra ok call
+  refine eventually_trans _ _ _ _ ((work t ra p marks extra call).compose handlers embed_path ok) ?_
+  intro u done
+  have post := toReady anchor starts done
+  rw [edges] at domain
+  cases run with
+  | candidate first prune =>
+    have eq := Prune.bfs_snapshot step tgba ds starts (compile tgba ds) rfl st middle last aux
+      indexed init first prune q.domain domain (· == anchor)
+    rw [edges, target, eq] at post
+    exact .done _ post
+
+end GenericLasso.Interned.@ARCH@.Outer

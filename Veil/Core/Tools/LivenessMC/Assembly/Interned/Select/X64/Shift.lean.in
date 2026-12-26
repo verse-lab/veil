@@ -1,0 +1,234 @@
+module
+
+public import Proof
+public import Input
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@
+open GenericLace.Native Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open PassImage Select
+
+set_option maxHeartbeats 5000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+/-- Only the counter, raw marks and arithmetic flags may change. -/
+def Shifted (n : Nat) (t s : MachineData) : Prop :=
+  s.dmem = t.dmem ∧ s.zmms = t.zmms ∧ s.df = t.df ∧
+  s.regs = { t.regs with r10 := s.regs.r10, r9 := s.regs.r9 } ∧
+  s.regs.r10.toBitVec = 0 ∧ s.regs.r9.toBitVec = t.regs.r9.toBitVec >>> n
+
+/-- The controller shifts by one per option. This also handles n = 64. -/
+theorem linked_shift (n : Nat) (fit : n < 2^64) :
+    encoding code = some bytes ∧
+    CallSpec code "pass_shift" (code.toExecutable.addrOf @pc:pass_select@)
+      (fun t => t.regs.r10.toBitVec = .ofNat 64 n) (Shifted n) (by decide) := by
+  refine ⟨encoded, ?_⟩
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  induction n with
+  | zero =>
+    intro t hn
+    sym only => kstep 2; tactic =>
+    rename_i test _
+    simp only [show (test == BitVec.zero 64) = true by
+      simp (config := {zetaDelta := true}) [BitVec.zero, hn], ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl, rfl, rfl, rfl, rfl, hn, (BitVec.ushiftRight_zero _).symm⟩
+  | succ n ih =>
+    intro t hn
+    have nz : t.regs.r10.toBitVec ≠ 0 := hn.symm ▸ length_ne _ fit
+    sym only => kstep 2; tactic =>
+    rename_i test _
+    simp only [show (test == BitVec.zero 64) = false by
+      simp (config := {zetaDelta := true}) [BitVec.zero]; exact nz,
+      Bool.false_eq_true, ite_false]
+    sym only => kstep 1; tactic =>
+    rename_i count
+    simp only [show count = 1 by rfl, Kraken.Effects.All, beq_self_eq_true, ite_true, ite_false,
+      show (1 == 0) = false by decide, Bool.false_eq_true, show 1 < 64 by decide]
+    intro _
+    sym only => kstep 2; tactic =>
+    refine eventually_trans _ _ _ _ (ih (by omega) _ ?_) ?_
+    · simp (config := {zetaDelta := true}) [hn, Nat.mod_eq_of_lt fit]
+      exact Select.pred _
+    rintro s ⟨pc, mem, same, df, regs, counter, marks⟩
+    refine .done _ ⟨pc, mem, same, df, regs, counter, ?_⟩
+    rw [marks, Nat.add_comm n, BitVec.shiftRight_add]
+    simp (config := {zetaDelta := true})
+
+/-- The next PC distinguishes acceptance, a failed conjunct without
+branches, and a pending candidate array to be consumed by the caller. -/
+def afterSelect (mask status : W) : Int64 :=
+  code.toExecutable.addrOf
+    (if status = 0 then @pc:pass_found@ else if mask = 0 then @pc:pass_flush@ else @pc:pass_return@)
+
+def selectInputs (pass spec : W) (opts : List (W × W)) (gs : List W)
+    (committed alive seen old : W) (R : Mem 64 → Prop) (t : MachineData) : Prop :=
+  t.regs.rsp.toBitVec.toNat % 16 = 0 ∧ t.df = false ∧ t.regs.rbx.toBitVec = pass ∧
+  t.regs.rsi.toBitVec = .ofNat 64 opts.length ∧ t.regs.r8.toBitVec = alive ∧
+  t.regs.r9.toBitVec = seen ∧ (Owned 8 (t.regs.rsp.toBitVec - 8) ⋆ (inputAt pass spec opts gs committed old ⋆ R)) t.dmem
+
+def selectOutput (pass spec : W) (opts : List (W × W)) (gs : List W)
+    (committed mask status : W) (R : Mem 64 → Prop) (t s : MachineData) : Prop :=
+  SavedRegs t s ∧ s.regs.rsp.toBitVec = t.regs.rsp.toBitVec ∧ s.df = false ∧
+  (Owned 8 (t.regs.rsp.toBitVec - 8) ⋆ (inputAt pass spec opts gs committed mask ⋆ R)) s.dmem ∧
+  (status ≠ 0 → mask ≠ 0 → s.regs.rax.toBitVec = 2)
+
+/-- The controller fetches the property and calls the linked selector.
+It writes the returned mask before following the branch dictated by both words. -/
+theorem linked_select_call (pass spec : W) (opts : List (W × W)) (gs : List W)
+    (committed alive seen old : W) (R : Mem 64 → Prop)
+    (no : opts.length < 2^64) (ng : gs.length < 2^64) :
+    let result := Select.run opts gs committed alive seen
+    encoding code = some bytes ∧
+      CallSpec code "pass_select" (afterSelect result.1 (.ofNat 64 result.2))
+        (selectInputs pass spec opts gs committed alive seen old R)
+        (selectOutput pass spec opts gs committed result.1 (.ofNat 64 result.2) R) (by decide) := by
+  intro result
+  refine ⟨encoded, ?_⟩
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro t ⟨align, df, hp, hn, ha, hs, mem⟩
+  have helper := select spec opts gs committed alive seen no ng
+    (inputAt pass spec opts gs committed old ⋆ R) (code.toExecutable.addrOf @pc:pass_select+5@)
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at helper
+  obtain ⟨bs, len, stack⟩ := Owned.elim mem
+  rw [sep_comm_l] at mem
+  obtain ⟨⟨_, ptr⟩, ⟨_, count⟩, ⟨_, bits⟩, read⟩ := inputAt.read mem
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact ptr
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact count
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact bits
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}); exact stack
+  case h_len => exact len
+  kstep 0
+  tactic =>
+  refine eventually_trans _ _ _ _ (helper _ ?_) ?_
+  · refine ⟨⟨?_, df, ?_⟩, ?_, hn, ?_, ?_, ha, hs, ?_⟩
+    · simp (config := {zetaDelta := true}) [BitVec.toNat_sub]
+      simp at align
+      omega
+    · simp (config := {zetaDelta := true}) [Owned.zero, emp_sep]
+      exact Mem.storeInt_sep _ 8 _ _ _ ⟨stack, len⟩ _
+    · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    · have h := Mem.storeInt_sep _ 8 _ _ _ ⟨stack, len⟩
+        (code.toExecutable.addrOf @pc:pass_select+5@).toBitVec.toInt
+      rw [sep_comm_l] at h
+      exact (inputAt.read h).2.2.2
+  rintro ⟨s, pc⟩ ⟨hpc, ⟨hsp, hdf, saved, mem'⟩, -, mask, status⟩
+  dsimp only at hpc hdf mask status
+  subst pc
+  simp (config := {zetaDelta := true}) [Owned.zero, emp_sep] at hsp mem'
+  rw [BitVec.sub_add_cancel] at hsp
+  rw [sep_comm_l] at mem'
+  have p : s.regs.rbx.toBitVec = pass := by
+    have same : s.regs.rbx = t.regs.rbx := saved.1
+    rw [same, hp]
+  change s.regs.rax.toBitVec = result.1 at mask
+  change s.regs.rdx.toBitVec = BitVec.ofNat 64 result.2 at status
+  obtain ⟨⟨_, dst⟩, post⟩ := inputAt.store result.1 mem'
+  rw [sep_comm_l] at post
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [p]; exact dst
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i test _
+  have accepted : (test == BitVec.zero 64) = true ↔ BitVec.ofNat 64 result.2 = 0 := by
+    simp (config := {zetaDelta := true}) [BitVec.zero, status, ← BitVec.toNat_inj]
+  simp only [accepted]
+  split
+  · next yes =>
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨?_, saved, hsp, hdf, ?_, ?_⟩
+    · simp only [afterSelect, ite_eq_left yes]
+    · simp (config := {zetaDelta := true}) [p, mask]; exact post
+    · exact fun ne => (ne yes).elim
+  next no =>
+    sym only => kstep 2; tactic =>
+    rename_i test _
+    have empty : (test == BitVec.zero 64) = true ↔ result.1 = 0 := by
+      simp (config := {zetaDelta := true}) [BitVec.zero, mask]
+    simp only [empty]
+    split
+    · next yes =>
+      sym only => kstep 0; tactic =>
+      refine .done _ ⟨?_, saved, hsp, hdf, ?_, ?_⟩
+      · simp only [afterSelect, ite_eq_right no, ite_eq_left yes]
+      · simp (config := {zetaDelta := true}) [p, mask]; exact post
+      · exact fun _ ne => (ne yes).elim
+    next nonempty =>
+      sym only => kstep 2; tactic =>
+      refine .done _ ⟨?_, saved, hsp, hdf, ?_, ?_⟩
+      · simp only [afterSelect, ite_eq_right no, ite_eq_right nonempty]
+      · simp (config := {zetaDelta := true}) [p, mask]; exact post
+      · exact fun _ _ => rfl
+
+/-- Starting with the two scan words, the controller reaches the correct
+success, exhausted or pending continuation with exactly Lasso's options. -/
+theorem linked_shift_select {State : Type u} {L : Type w} [BEq State]
+    (cs : Lasso.CompiledSpec State L) (hw : cs.WF)
+    (hn : cs.numOptions ≤ 64) (hm : cs.numOptMarks ≤ 64)
+    (ng : cs.conjunctStart.size - 1 < 2^64) (pass spec : W) (committed : Nat)
+    (alive raw old : W) (R : Mem 64 → Prop) :
+    let opts := Select.options cs 0
+    let gs := Select.groups cs 0
+    let seen := raw.toNat >>> cs.numOptions
+    encoding code = some bytes ∧ ∃ mask status : W,
+      (if status = 0 then
+        Lasso.firstUnsatisfied cs committed alive.toNat seen = none ∧
+        Lasso.selectedOptions cs committed alive.toNat seen = decode mask
+       else Lasso.firstUnsatisfied cs committed alive.toNat seen = some (decode mask)) ∧
+      CallSpec code "pass_shift" (afterSelect mask status)
+        (fun t => t.regs.r10.toBitVec = .ofNat 64 cs.numOptions ∧
+          selectInputs pass spec opts gs (.ofNat 64 committed) alive raw old R t)
+        (selectOutput pass spec opts gs (.ofNat 64 committed) mask status R) (by decide) := by
+  intro opts gs seen
+  let result := Select.run opts gs (.ofNat 64 committed) alive (raw >>> cs.numOptions)
+  refine ⟨encoded, result.1, .ofNat 64 result.2, ?_, ?_⟩
+  · have agreed := (Select.correct hw hn hm ng committed alive.toNat seen).words
+    simpa only [seen, result, opts, gs, ← BitVec.toNat_ushiftRight, BitVec.ofNat_toNat,
+      BitVec.setWidth_eq] using agreed
+  have shift := (linked_shift cs.numOptions (by omega)).2
+  have call := (linked_select_call pass spec opts gs (.ofNat 64 committed) alive
+    (raw >>> cs.numOptions) old R (by unfold opts; rw [options_length]; omega)
+    (by simpa only [gs, groups_length, Nat.sub_zero] using ng)).2
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at shift call ⊢
+  rintro t ⟨counter, align, df, hp, len, ha, hr, mem⟩
+  refine eventually_trans _ _ _ _ (shift t counter) ?_
+  rintro ⟨s, pc⟩ ⟨hpc, same, -, direction, regs, -, marks⟩
+  dsimp only at hpc same regs marks direction
+  subst pc
+  have pre : selectInputs pass spec opts gs (.ofNat 64 committed) alive
+      (raw >>> cs.numOptions) old R s := by
+    refine ⟨?_, direction.trans df, ?_, ?_, ?_, marks.trans (by rw [hr]), ?_⟩
+    all_goals rw [regs]
+    · exact align
+    · exact hp
+    · exact len
+    · exact ha
+    · rw [same]; exact mem
+  refine eventually_weaken _ _ _ _ ?_ (call s pre)
+  intro z hz
+  unfold selectOutput SavedRegs at hz
+  rw [regs] at hz
+  exact hz
+
+#print axioms linked_shift
+#print axioms linked_select_call
+#print axioms linked_shift_select
+
+end GenericLasso.Interned.@ARCH@

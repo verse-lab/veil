@@ -55,6 +55,8 @@ The [docs/](docs/) directory documents the Veil DSL and its tools:
   checking with `#model_check`.
 - [TemporalChecker-Guide.md](docs/TemporalChecker-Guide.md) — model checking
   temporal properties with `#temporal_check`.
+- [Assembly checkers](Veil/Core/Tools/Assembly/README.md) — x86-64 and ARM64
+  search loops, correctness theorems and model plug-in workspaces.
 - [Synthesizer-Guide.md](docs/Synthesizer-Guide.md) — invariant synthesis
   with `#updr`.
 

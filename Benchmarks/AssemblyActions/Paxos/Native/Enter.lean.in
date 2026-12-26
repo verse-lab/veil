@@ -1,0 +1,123 @@
+module
+
+public import Iterate
+public import ExpandStack
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Fused
+open GenericLace.Native Input ExpandImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+abbrev original (s : MachineData) :=
+  spills (s.regs.@SP@.toBitVec - 48)
+    s.regs.@H@.toBitVec s.regs.@D@.toBitVec s.regs.@L@.toBitVec
+    s.regs.@V@.toBitVec s.regs.@Q@.toBitVec s.regs.@C@.toBitVec
+
+abbrev reserve (s : MachineData) (ra : Int64) (F : Heap) :=
+  original s ⋆ (@{RetCell ra s.regs.rsp.toBitVec ⋆ |}@F)
+
+abbrev Protected (s : MachineData) (ra : Int64) (t : MachineData) :=
+  t.regs.@SP@.toBitVec = s.regs.@SP@.toBitVec - 48 ∧
+  @{t.df = false|t.regs.X30.toBitVec = ra.toBitVec ∧ t.regs.X25 = s.regs.X25 ∧ t.regs.X26 = s.regs.X26 ∧ t.regs.X27 = s.regs.X27 ∧ t.regs.X28 = s.regs.X28 ∧ t.regs.X29 = s.regs.X29}@
+
+theorem preserve {s t a : MachineData} {ra : Int64}
+    (protect : Protected s ra t) (keep : Keep t a) : Protected s ra a := by
+  simp only [Protected, Keep] at *
+  grind
+
+theorem enter {d : View} {ls : List Action} (valid : d.Valid ls) (s : MachineData)
+    (dst : W) (spare : List Row) (F : Heap) (ra : Int64)
+    (call : @ABI@.Call 48 (d.live dst spare F) ra s)
+    (arg : ArgU64 s d.header) (out : s.regs.@R1@.toBitVec = dst) :
+    Runs s @pc:paxos_expand@ (fun z => z.pc = code.toExecutable.addrOf @pc:labels@ ∧
+      Protected s ra z.data ∧ Ready d z.data (.labels d.labels) dst spare (reserve s ra F) z.data) := by
+  obtain ⟨align, abi, mem⟩ := call
+  @{rw [sep_comm_l] at mem|}@
+  obtain ⟨⟨_,_,len0,r0⟩, ⟨_,_,len1,r1⟩, ⟨_,_,len2,r2⟩,
+          ⟨_,_,len3,r3⟩, ⟨_,_,len4,r4⟩, ⟨_,_,len5,r5⟩, wrote⟩ :=
+    Input.save s.regs.@H@.toBitVec s.regs.@D@.toBitVec s.regs.@L@.toBitVec
+      s.regs.@V@.toBitVec s.regs.@Q@.toBitVec s.regs.@C@.toBitVec mem
+  have post : d.live dst spare (reserve s ra F) (saved s.dmem (s.regs.@SP@.toBitVec-48)
+      s.regs.@H@.toBitVec s.regs.@D@.toBitVec s.regs.@L@.toBitVec
+      s.regs.@V@.toBitVec s.regs.@Q@.toBitVec s.regs.@C@.toBitVec) := by
+    simp only [View.live, reserve, original, sep_assoc, sep_comm, sep_comm_l] at wrote ⊢
+    exact wrote
+  obtain ⟨_, first⟩ := View.cell post valid.firstLabel
+  unfold Runs
+  sym only =>
+  kstep @{3|2
+  tactic =>
+  rename_i res
+  have aligned : (BitVec.extractLsb' 0 64 res % 16#64 != 0#64) = false := by
+    have eq : BitVec.extractLsb' 0 64 res % 16#64 = 0#64 := by
+      apply BitVec.eq_of_toNat_eq
+      simp (config := { zetaDelta := true }) [BitVec.toNat_sub]
+      simp at align
+      omega
+    rw [eq]; rfl
+  simp only [aligned, Bool.false_eq_true, ite_false]
+  sym only =>
+  kstep 0}@
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [-BitVec.toInt_sub, -BitVec.toNat_sub]; exact r0
+  case h_len => exact len0
+  kstep 1@{|
+  tactic =>
+  simp only [aligned, Bool.false_eq_true, ite_false]
+  sym only =>
+  kstep 0}@
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [-BitVec.toInt_sub, -BitVec.toNat_sub]; exact r1
+  case h_len => exact len1
+  kstep 1@{|
+  tactic =>
+  simp only [aligned, Bool.false_eq_true, ite_false]
+  sym only =>
+  kstep 0}@
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [-BitVec.toInt_sub, -BitVec.toNat_sub]; exact r2
+  case h_len => exact len2
+  kstep 1@{|
+  tactic =>
+  simp only [aligned, Bool.false_eq_true, ite_false]
+  sym only =>
+  kstep 0}@
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [-BitVec.toInt_sub, -BitVec.toNat_sub]; exact r3
+  case h_len => exact len3
+  kstep 1@{|
+  tactic =>
+  simp only [aligned, Bool.false_eq_true, ite_false]
+  sym only =>
+  kstep 0}@
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [-BitVec.toInt_sub, -BitVec.toNat_sub]; exact r4
+  case h_len => exact len4
+  kstep 1@{|
+  tactic =>
+  simp only [aligned, Bool.false_eq_true, ite_false]
+  sym only =>
+  kstep 0}@
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [-BitVec.toInt_sub, -BitVec.toNat_sub]; exact r5
+  case h_len => exact len5
+  kstep 3
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [arg, -BitVec.toInt_sub, -BitVec.toNat_sub]
+    exact first
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨rfl, ⟨?_, abi@{|,rfl,rfl,rfl,rfl,rfl}@⟩, by simp [Keep],
+    ?_, ?_, ?_, ?_⟩
+  · simp (config := {zetaDelta := true})
+  · simp (config := {zetaDelta := true}) [arg]
+  · simp (config := {zetaDelta := true}) [out]
+  · simp (config := {zetaDelta := true}) [AtCursor, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  · simp (config := {zetaDelta := true}) [-BitVec.toInt_sub, -BitVec.toNat_sub]
+    exact post
+
+end PaxosNative.@ISA@.Fused

@@ -1,0 +1,123 @@
+module
+
+public import ControlRefresh
+public import ControlDeliver
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Controller
+open GenericLace.Native GenericLace.Native.Snapshots GenericLace.Native.@ISA@
+open GenericLace.Native.Snapshots.@ISA@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Input Snapshot
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+variable {orig : MachineData} {r : Runtime} {d : Domain} {parent : W}
+  {ss : List Slot} {xs ys spare : List Row} {F : Input.Heap}
+  {m : Mem 64} {t : MachineState}
+
+structure ControlWords (r : Runtime) (parent i : W) (F : Input.Heap) : Prop extends
+    Pointers r parent F where
+  candidate : Word F (r.ptr+80) r.candidate
+  remaining : Word F (r.ptr+88) r.remaining
+  index : Word F (r.ptr+48) i
+
+private theorem combine {P G H : Input.Heap} (h : Part G P) : Part (G ⋆ H) P := by
+  obtain ⟨R,rfl⟩ := h
+  exact ⟨R ⋆ H,sep_assoc _ _ _⟩
+
+private theorem expose {i : W} (words : ControlWords r parent i F) (parentSlots : List Slot)
+    (parentRows : List Row) (d : Domain) (rest : Input.Heap) :
+    Fields r parent parentSlots parentRows
+      (F ⋆ ((header parent parentSlots parentRows).heap r.context ⋆
+        (immutable d r parentSlots ⋆ rest))) := by
+  refine ⟨combine words.context,combine words.source,combine words.candidate,
+    combine words.remaining,?_,?_,?_,?_⟩
+  all_goals
+    simp only [Header.heap,header,immutable,sep_assoc]
+    unfold Word Part
+  · rw [sep_comm_l]
+    exact ⟨_,rfl⟩
+  · repeat rw [sep_comm_l _ (wordAt (r.context+16) _)]
+    exact ⟨_,rfl⟩
+  · repeat rw [sep_comm_l _ (wordAt (r.context+24) _)]
+    exact ⟨_,rfl⟩
+  · repeat rw [sep_comm_l _ (wordAt (r.context+96) _)]
+    exact ⟨_,rfl⟩
+
+theorem exposeRow {i : W} (words : ControlWords r parent i F)
+    (orig : MachineData) (d : Domain) (ss : List Slot) (xs before after spare : List Row)
+    (op : Row) (old sz n : W) (maps : List Slot) (msgs : List Row) :
+    let ptr := endAt d.first before
+    let cache := Cache.updated d parent ss xs (before ++ op :: after) spare
+    ∃ G, Fields r parent ss xs G ∧
+      cache.heap orig d r parent ss xs
+        (F ⋆ (wordAt (r.context+112) old ⋆ destination r.candidate sz n maps msgs)) =
+      working r parent ptr op ss xs old sz n maps msgs (G ⋆ returnSlot orig) ∧
+      ∀ updated out, delivered r parent ptr op ss xs updated out msgs (G ⋆ returnSlot orig) =
+        cache.heap orig d r parent ss xs
+          (F ⋆ (wordAt (r.context+112) ptr ⋆ (dataAt r.candidate (pack updated out) ⋆
+            rowsAt (endAt (source r.candidate updated) out) (msgs.drop out.length)))) := by
+  let ptr := endAt d.first before
+  let all := before ++ op :: after
+  let rest := stack orig ⋆ (rowAt d.clear Protocol.copy ⋆ (Maps.slotsAt d.stable ss ⋆
+    (wordAt (r.context+80) (endAt d.first all) ⋆ (wordAt (r.context+88) parent ⋆
+    (rowsAt d.first before ⋆ (rowsAt (ptr+40) after ⋆
+      rowsAt (endAt d.first all) (spare.drop all.length)))))))
+  refine ⟨_,expose words ss xs d rest,?_,?_⟩
+  · simp only [Cache.heap,Cache.updated,arena,buffers,cacheArea,working,overwritten,
+      rows_append,rowsAt,rest,ptr,all]
+    ac_rfl
+  · intro updated out
+    simp only [Cache.heap,Cache.updated,arena,buffers,cacheArea,delivered,overwritten,
+      rows_append,rowsAt,rest,ptr,all]
+    ac_rfl
+
+private theorem address (p : W) (xs : List Row) (limit : p.toNat + xs.length * 40 < 2 ^ 63) :
+    (endAt p xs).toNat = p.toNat + xs.length * 40 := by
+  have n : xs.length < 2 ^ 64 := by omega
+  have b : xs.length * 40 < 2 ^ 64 := by omega
+  simp [endAt,BitVec.toNat_add,BitVec.toNat_mul,Nat.mod_eq_of_lt n,
+    Nat.mod_eq_of_lt b,Nat.mod_eq_of_lt (show p.toNat + xs.length * 40 < 2 ^ 64 by omega)]
+
+variable (tail : Program) [Kraken.WellFormedLayout (prog (provider tail))]
+
+theorem choose {before after : List Row}
+    (words : ControlWords r parent (.ofNat 64 before.length) F)
+    (limit : d.first.toNat + (before ++ after).length * 40 < 2 ^ 63)
+    (start : Expanded tail orig r d parent ss xs (before ++ after) spare F t) :
+    Run tail t (fun u => ∃ v, (if after.length = 0 then At tail orig r v @pc:model_done@ u
+      else Picked tail orig r parent (endAt d.first before) v u) ∧
+      (Cache.updated d parent ss xs (before ++ after) spare).heap orig d r parent ss xs F v) := by
+  classical
+  rcases start with ⟨m,loaded,mem⟩
+  obtain ⟨_,_,first,_⟩ := reads words.toPointers mem
+  have index : Cell (r.ptr+48) (.ofNat 64 before.length) m := by
+    have read := mem
+    simp only [Cache.heap,arena,buffers,sep_assoc] at read
+    rw [sep_comm_l] at read
+    exact words.index.cell read
+  have stop : Cell (r.context+80) (endAt d.first (before ++ after)) m := by
+    have read := mem
+    simp only [Cache.heap,Cache.updated,arena,buffers,cacheArea,sep_assoc] at read
+    exact ⟨_,read⟩
+  have e := address d.first (before ++ after) limit
+  have b : d.first.toNat + before.length*40 < 2^63 := by
+    rw [List.length_append] at limit; omega
+  have s := address d.first before b
+  have rel : endAt d.first before < endAt d.first (before ++ after) ↔ after.length ≠ 0 := by
+    rw [BitVec.lt_def,e,s,List.length_append]
+    omega
+  refine eventually_trans _ _ _ _ (select tail index first stop loaded) ?_
+  intro u h
+  have next := bound tail (ptr:=endAt d.first before) (s ▸ b) (e ▸ limit) h
+  simp only [rel] at next
+  refine eventually_weaken _ _ _ _ ?_ next
+  intro z step
+  refine ⟨m,?_,mem⟩
+  by_cases empty : after.length = 0 <;> simp only [empty,ne_eq,not_true_eq_false,not_false_eq_true,
+    ite_true,ite_false] at step ⊢ <;> exact step
+
+end PaxosNative.@ISA@.Controller

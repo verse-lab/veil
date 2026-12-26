@@ -1,0 +1,36 @@
+module
+
+public import OuterComplete
+import Kraken.@CPU@.OmniSemantics
+
+/-! A user can append a model using arbitrary instruction widths in its
+own segment. The placement of checker instructions must remain stable.
+No condition is imposed on the unused tail of the old width function. -/
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Complete
+open Kraken.@CPU@
+
+variable (checker model : Program)
+    [old : Kraken.WellFormedLayout checker]
+    [full : Kraken.WellFormedLayout (checker ++ model)]
+
+structure Placement : Prop where
+  start : full.start = old.start
+  width : ∀ i, i < checker.length → full.instrSize i = old.instrSize i
+
+variable {checker model}
+
+theorem Placement.executable (placed : Placement checker model) :
+    (full.take checker).toLayout.apply checker = checker.toExecutable :=
+  Linked.sameExecutable (full.take checker).toLayout old.toLayout placed.start placed.width
+
+theorem Placement.embed (placed : Placement checker model)
+    (closed : checker.usedLabels ⊆ Kraken.Program.labels checker) :
+    Native.Embedded checker.toExecutable (checker ++ model).toExecutable := by
+  intro post z run
+  exact @Eventually.append_left checker model full closed post z
+    (Eq.mp (congrArg (fun image => Eventually (step1 image) post z) placed.executable.symm) run)
+
+end GenericLasso.Interned.@ARCH@.Complete

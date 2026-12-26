@@ -1,0 +1,38 @@
+module
+
+public import OuterController
+import Kraken.@CPU@.Sep
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Outer
+open GenericLace.Native BranchImage GenericLasso.Interned.Outer.Branch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+attribute [local instance] layout
+namespace Branch
+
+def enter (t : MachineData) : MachineState := ⟨t,code.toExecutable.addrOf 0⟩
+
+def Called (status total delta cursor stop : W) (t : MachineData) (ra : Int64) (R : Mem 64 → Prop) : Prop :=
+  @ABI@.Call 0 R ra t ∧ ArgU64 t status ∧ t.regs.@LEN@.toBitVec = total ∧
+    t.regs.@LOW@.toBitVec = delta ∧ t.regs.@ALIVE@.toBitVec = cursor ∧
+    t.regs.@{r8|X4}@.toBitVec = stop
+
+def Returned (out : W × W) (t : MachineData) (ra : Int64) (R : Mem 64 → Prop) (u : MachineState) : Prop :=
+  u.pc = ra ∧ @ABI@.Ret 0 R ra t u.data ∧ RetU64 u.data out.1 ∧ u.data.regs.@SND@.toBitVec = out.2
+
+end Branch
+
+theorem linked_branch (image : Executable)
+    (embed_branch : ∀ post s, Eventually (step1 code.toExecutable) post s → Eventually (step1 image) post s)
+    {status total delta cursor stop : W} {t : MachineData} {ra : Int64} {R : Mem 64 → Prop}
+    (call : Branch.Called status total delta cursor stop t ra R) :
+    Eventually (step1 image) (Branch.Returned (advance status total delta cursor stop) t ra R)
+      (Branch.enter t) := by
+  have work := (linked_branches status total delta cursor stop).2 R ra
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at work
+  exact embed_branch _ _ (work t call)
+
+end GenericLasso.Interned.@ARCH@.Outer

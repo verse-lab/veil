@@ -1,0 +1,77 @@
+module
+
+public import Branch
+public import BranchImage
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Outer
+open GenericLace.Native BranchImage GenericLasso.Interned.Outer.Branch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 4000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+def Invocation (status total delta cursor stop : W) (out : W × W) : Prop :=
+  ∀ (R : Mem 64 → Prop) (ra : Int64),
+    CallSpec code "lasso_branches" ra
+      (fun a => @ABI@.Call 0 R ra a ∧ ArgU64 a status ∧ a.regs.@LEN@.toBitVec = total ∧
+        a.regs.@LOW@.toBitVec = delta ∧ a.regs.@ALIVE@.toBitVec = cursor ∧
+        a.regs.@{r8|X4}@.toBitVec = stop)
+      (fun a b => @ABI@.Ret 0 R ra a b ∧ RetU64 b out.1 ∧ b.regs.@SND@.toBitVec = out.2) (by decide)
+
+private theorem machine_add (x y : W) :
+    BitVec.ofNat 64 ((x.toNat + y.toNat) % 18446744073709551616) = x+y := by
+  apply BitVec.eq_of_toNat_eq
+  simp
+
+set_option linter.unusedSimpArgs false
+local macro "finishBranch " m:ident _lr:ident hs:ident ht:ident hd:ident hc:ident : tactic =>
+  `(tactic| (
+    refine .done _ ⟨?_, ⟨@{?_, (by assumption), ⟨rfl,rfl,rfl,rfl,rfl,rfl⟩|rfl, ⟨rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl⟩}@, ?_⟩, ?_, ?_⟩
+    @{· rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]|· simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self]; rw [($_lr)]; exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])}@
+    @{· simp (config := {zetaDelta := true})|}@
+    · simp only [Owned.zero, emp_sep]
+      exact @{Owned.intro ($m) (Int.toBytes_length _ _)|$m}@
+    · simp (config := {zetaDelta := true}) [($hs), ($hc), BitVec.add_comm] <;> exact Classical.byContradiction (by assumption)
+    · simp (config := {zetaDelta := true}) [($ht), ($hd), machine_add, BitVec.add_comm]))
+
+theorem linked_branches (status total delta cursor stop : W) :
+    encoding code = some bytes ∧
+    Invocation status total delta cursor stop (advance status total delta cursor stop) := by
+  refine ⟨encoded, ?_⟩
+  intro R ra
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro a ⟨⟨-, @{hdf|hlr}@, mem⟩, hs, ht, hd, hc, he⟩
+  simp only [Owned.zero, emp_sep] at mem
+  sym only => kstep @{3|1}@; tactic =>
+  rename_i v @FLAGS@
+  have terminal : @NEZERO@ = true ↔ status ≠ 0 := by
+    simp (config := {zetaDelta := true}) [hs@BV@]
+  simp only [terminal, advance]
+  split
+  · sym only => kstep; tactic =>
+    finishBranch mem @{hdf|hlr}@ hs ht hd hc
+  · sym only => kstep @{8|7}@; tactic =>
+    rename_i v @FLAGS@
+    have overflow : @{v.msb|(v != 0)}@ = true ↔ total.uaddOverflow delta := by
+      simpa (config := {zetaDelta := true}) [ht, hd@{, machine_add, BitVec.add_comm|}@] using @{carry_msb|carry}@ total delta
+    simp only [overflow]
+    split
+    · sym only => kstep; tactic =>
+      finishBranch mem @{hdf|hlr}@ hs ht hd hc
+    · sym only => kstep @{2|3}@; tactic =>
+      rename_i v @FLAGS@
+      have done : (v == @ZERO@) = true ↔ cursor = stop := by
+        simpa (config := {zetaDelta := true}) [hc, he@BV@] using equal cursor stop
+      simp only [done]
+      split
+      all_goals
+        sym only => kstep; tactic =>
+        finishBranch mem @{hdf|hlr}@ hs ht hd hc
+
+end GenericLasso.Interned.@ARCH@.Outer

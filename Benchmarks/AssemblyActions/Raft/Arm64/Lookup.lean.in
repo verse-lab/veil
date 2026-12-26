@@ -1,0 +1,88 @@
+private def active (orig : MachineData) (p base : W)
+    (n : Nat) (m : Mem 64) (s : MachineState) : Prop :=
+  s.pc = code.toExecutable.addrOf @pc:vote_loop@ ∧ s.data.dmem = m ∧
+  GenericLace.Native.Arm64.frame orig s.data ∧
+  s.data.regs.X1.toBitVec = p ∧ s.data.regs.X3.toBitVec = base ∧
+  s.data.regs.X4.toBitVec = .ofNat 64 n
+
+private def complete (orig : MachineData) (out : Mem 64) (pc : Nat) (s : MachineState) : Prop :=
+  s.pc = code.toExecutable.addrOf pc ∧ s.data.dmem = out ∧
+  GenericLace.Native.Arm64.frame orig s.data
+
+private theorem lookupKeys (orig : MachineData) (p base : W) (x : Key) (ks : List Key) (m : Mem 64)
+    (bound : ks.length < 2 ^ 64) (key : readable m p x) (dict : readableKeys m base ks) :
+    ∀ s, active orig p base ks.length m s →
+      Eventually (step1 code.toExecutable) (complete orig m (if x ∈ ks then @pc:vote_present@ else @pc:vote_absent@)) s := by
+  induction ks generalizing base with
+  | nil =>
+    rintro ⟨a, pc⟩ ⟨hpc, hm, fr, -, -, hn⟩
+    dsimp only [List.length_nil] at hpc hm hn
+    subst pc
+    simp only [List.not_mem_nil, ite_false]
+    sym only => kstep 1; tactic =>
+    rename_i test
+    simp only [show (test == 0) = true by
+      simp (config := {zetaDelta := true}) [hn], ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl, hm, fr⟩
+  | cons y ys ih =>
+    rintro ⟨a, pc⟩ ⟨hpc, hm, fr, hp, hb, hn⟩
+    dsimp only [List.length_cons] at hpc hm hp hb hn bound
+    subst pc m
+    obtain ⟨⟨_, a0⟩, ⟨_, a1⟩, ⟨_, a2⟩, ⟨_, a3⟩, ⟨_, a4⟩⟩ := key
+    obtain ⟨⟨⟨_, b0⟩, ⟨_, b1⟩, ⟨_, b2⟩, ⟨_, b3⟩, ⟨_, b4⟩⟩, rest⟩ := dict
+    have nz : a.regs.X4.toBitVec ≠ 0 := hn.symm ▸ RaftPackets.notZero _ bound
+    sym only => kstep 1; tactic =>
+    rename_i test
+    simp only [show (test == 0) = false by
+      simp (config := {zetaDelta := true}); exact nz, Bool.false_eq_true, ite_false]
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact a0
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hb]; exact b0
+    case h_len => exact Int.toBytes_length _ _
+    kstep 2
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact a1
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hb]; exact b1
+    case h_len => exact Int.toBytes_length _ _
+    kstep 3
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact a2
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hb]; exact b2
+    case h_len => exact Int.toBytes_length _ _
+    kstep 3
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact a3
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hb]; exact b3
+    case h_len => exact Int.toBytes_length _ _
+    kstep 3
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact a4
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hb]; exact b4
+    case h_len => exact Int.toBytes_length _ _
+    kstep 3
+    tactic =>
+    rename_i result
+    have found : (result == 0) = true ↔ x = y := by
+      simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+        BitVec.or_eq_zero_iff, BitVec.xor_eq_zero_iff]
+      simpa [RaftVote.diff, BitVec.or_eq_zero_iff, BitVec.xor_eq_zero_iff] using diff_zero x y
+    simp only [List.mem_cons, found]
+    by_cases eq : x = y
+    · simp only [eq, true_or, ite_true]
+      sym only => kstep 0; tactic =>
+      exact .done _ ⟨rfl, rfl, fr⟩
+    simp only [eq, false_or, ite_false]
+    sym only => kstep 3; tactic =>
+    apply ih (base+40) (by omega) rest
+    refine ⟨rfl, rfl, fr, hp, ?_, ?_⟩
+    · simp (config := {zetaDelta := true}) [hb]
+    · simp (config := {zetaDelta := true}) [hn]
+      exact RaftPackets.pred _

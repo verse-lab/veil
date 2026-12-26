@@ -1,0 +1,158 @@
+module
+
+public import DispatchStorage
+import all Kraken.Separation
+import Lean
+
+@[expose] public section
+
+namespace GenericLace.Native.Snapshots.@ISA@.Dispatch
+open GenericLace.Native.@ISA@
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 1500000
+set_option maxRecDepth 8192
+
+/-- Only the private model data is protocol-specific. The FIFO, interner
+and storage cursor do not inspect its representation. -/
+structure Model (M : Type) where
+  heap : M → Heap
+  valid : Store → M → Prop
+
+variable {M : Type} (model : Model M)
+
+def Model.storage (u : Catalog) (a : Addresses) (orig : MachineData) (base : W) :
+    Option (List W) → Heap
+  | none => fun _ => True
+  | some seen => fun m => ∃ s scratch old w, Store.Valid u seen s ∧ model.valid s w ∧
+      a.heap orig base scratch old s (model.heap w) m
+
+def Model.settled (s : Store) (q : Query) (out : Response) (written : Heap) : Prop :=
+  match out with
+  | .rejected => True
+  | .done => ∃ w, model.valid s w ∧
+      q.candidate ⋆ written = wordsAt s.p s.words ⋆ model.heap w
+  | .edge ys => ∃ w tail, s.words.length = ys.length + 3 + tail.length ∧
+      model.valid (s.commit q.link q.key ys tail) w ∧
+      written = wordsAt (s.p + (bytes ys + 24)) tail ⋆ model.heap w
+
+def Query.Handles (q : Query) (src : Program) [Kraken.WellFormedLayout (prog src)]
+    (input : Heap) (out : Response) (output : Heap) : Prop :=
+  let fifo := driver src q.orig
+  ∀ (scratch : Scratch) (old : W) (F : Heap) (m : Mem 64) (t : MachineState),
+    fifo.ask q.v q.x.key q.i m t → q.start scratch old input F m →
+    Eventually fifo.step (fun u => ∃ v, fifo.accept q.v q.x.key q.i (q.result out) v u ∧
+      q.finish out output F v) t
+
+variable (src : Program) [Kraken.WellFormedLayout (prog src)]
+
+def Model.serves (u : Catalog) (a : Addresses) (orig : MachineData) :=
+  ∀ (st : Fifo) (k : W) (pre : List W), k ∈ u.keys → Native.Cursor u.rows u.roots st k pre →
+    ∀ (s : Store) (w : M) (x : Node), Store.Valid u st.seen s → model.valid s w →
+      x ∈ s.xs → x.key = k → ∀ v,
+    ∃ (link key : W) (input output extra : Heap),
+      let q := a.query s orig v x (.ofNat 64 pre.length) link key
+      let out := Response.atIndex u k pre.length
+      wordsAt s.p s.words ⋆ model.heap w = q.candidate ⋆ (input ⋆ extra) ∧
+      q.Handles src input out output ∧ model.settled s q out (output ⋆ extra)
+
+variable {src} {u : Catalog} {a : Addresses} {orig : MachineData} {base : W}
+  {st : Fifo} {k : W} {pre : List W} {s : Store} {x : Node}
+
+theorem cursor_small (hu : Catalog.Valid u) (hk : k ∈ u.keys)
+    (path : Native.Cursor u.rows u.roots st k pre) : pre.length < 2 ^ 64 := by
+  rcases path.row with ⟨_,rfl⟩ | ⟨rest,row⟩
+  · decide
+  have := (hu.valid.closed k hk _ row).2
+  rw [List.length_append] at this
+  omega
+
+theorem assigned (hu : Catalog.Valid u) (hk : k ∈ u.keys)
+    (path : Native.Cursor u.rows u.roots st k pre) (hs : Store.Valid u st.seen s)
+    (v : V) (x : Node) (i link key : W) :
+    (a.query s orig v x i link key).result (Response.atIndex u k pre.length) =
+      Native.answer u.rows k (.ofNat 64 pre.length) := by
+  simp only [Native.answer,BitVec.toNat_ofNat,Nat.mod_eq_of_lt (cursor_small hu hk path),
+    Response.atIndex]
+  rcases path.row with ⟨row,rfl⟩ | ⟨rest,row⟩
+  · rw [row]
+    rfl
+  simp only [row,List.getElem?_append_right (Nat.le_refl pre.length),Nat.sub_self]
+  cases rest with
+  | nil => rfl
+  | cons y ys =>
+    have child := (hu.valid.closed k hk _ row).1 (List.mem_append_right pre (.head _))
+    exact hs.result hu child (hu.first path row)
+
+private theorem discard (q : Query) (output extra F : Heap) (m : Mem 64)
+    (h : q.finish .rejected output (extra ⋆ F) m) : (F ⋆ (fun _ => True)) m := by
+  have full : (F ⋆ q.finish .rejected output extra) m := by
+    refine Eq.mp (congrArg (fun P : Heap => P m) ?_) h
+    unfold Query.finish emission
+    ac_rfl
+  exact sep_mono (fun _ h => h) (fun _ _ => trivial) full
+
+private theorem restoreStore (hu : Catalog.Valid u) (hk : k ∈ u.keys)
+    (path : Native.Cursor u.rows u.roots st k pre) (hs : Store.Valid u st.seen s)
+    (v : V) (x : Node) (i link key : W)
+    {output extra F : Heap} {m : Mem 64} :
+    let q := a.query s orig v x i link key
+    let out := Response.atIndex u k pre.length
+    model.settled s q out (output ⋆ extra) →
+    q.finish out output (extra ⋆ F) m →
+    (F ⋆ model.storage u a orig v.base
+      (postSeen st (Native.answer u.rows k (.ofNat 64 pre.length)))) m := by
+  intro q out settled mem
+  simp only [out,Response.atIndex,Native.answer,BitVec.toNat_ofNat,
+    Nat.mod_eq_of_lt (cursor_small hu hk path)] at settled mem ⊢
+  rcases path.row with ⟨row,rfl⟩ | ⟨rest,row⟩
+  · rw [row] at settled mem ⊢
+    exact discard q _ _ F _ mem
+  simp only [row,List.getElem?_append_right (Nat.le_refl pre.length),Nat.sub_self] at settled mem ⊢
+  cases rest with
+  | nil =>
+    obtain ⟨w,ok,post⟩ := settled
+    have heap := (a.done s orig v x i link key F post) ▸ mem
+    exact sep_mono (fun _ h => h) (fun _ h => ⟨s,_,_,w,hs,ok,h⟩) heap
+  | cons y ys =>
+    obtain ⟨w,tail,len,ok,post⟩ := settled
+    have heap := (a.edge s orig v x i link key (u.payload y) tail F hs.not_full len post) ▸ mem
+    have child := (hu.valid.closed k hk _ row).1 (List.mem_append_right pre (.head _))
+    obtain ⟨nz,ne⟩ := hu.valid.codes y child
+    have valid := hs.commit hu child (hu.first path row) len link key st.queue
+    simp only [List.getElem?_cons_zero,Option.getD_some,postSeen,
+      ite_eq_right nz,ite_eq_right ne]
+    exact sep_mono (fun _ h => h) (fun _ h => ⟨_,_,_,w,valid,ok,h⟩) heap
+
+theorem Model.online (hu : Catalog.Valid u) (serves : model.serves src u a orig) (base : W) :
+    Online (driver src orig) u.keys u.rows u.roots base (model.storage u a orig base) := by
+  intro st k pre hk path v hv m t ask F mem
+  subst base
+  obtain ⟨left,right,join,separate,frame,hist⟩ := mem
+  obtain ⟨s,scratch,old,w,hs,valid,heap⟩ := hist
+  obtain ⟨x,hx,rfl⟩ := hs.parent path.parent
+  obtain ⟨link,key,input,output,extra,split,run,settled⟩ :=
+    serves st x.key pre hk path s w x hs valid hx rfl v
+  have before : (F ⋆ a.heap orig v.base scratch old s (model.heap w)) m :=
+    ⟨left,right,join,separate,frame,heap⟩
+  rw [a.enter s orig v x _ link key scratch old F split] at before
+  refine eventually_weaken _ _ _ _ ?_ (run scratch old (extra ⋆ F) m t ask before)
+  rintro z ⟨final,accept,after⟩
+  rw [assigned hu hk path hs] at accept
+  exact ⟨final,accept,restoreStore model hu hk path hs v x _ link key settled after⟩
+
+/-- All fuel words, all ordered initial lists supported by the catalog,
+all disjoint caller frames. The FIFO returns the exact count or failure
+and first-discovery log. The interner grows as calls are made. -/
+theorem Model.search (hu : Catalog.Valid u) (serves : model.serves src u a orig) (base : W) :
+    RunsOnline (driver src orig) u.keys u.rows u.roots base (model.storage u a orig base) :=
+  (blocks src orig).runsOnline hu.valid (model.online hu serves base)
+
+end GenericLace.Native.Snapshots.@ISA@.Dispatch
+
+open Lean in
+run_meta do
+  let used ← collectAxioms ``GenericLace.Native.Snapshots.@ISA@.Dispatch.Model.search
+  unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+    throwError "Unexpected axioms in Model.search: {used}"
+  IO.println s!"@ISA@ Model.search uses {used}"

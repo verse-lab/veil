@@ -1,0 +1,75 @@
+module
+
+public import OuterMap
+public import OuterSplit
+public import PruneBinary
+import all Lasso.InternNat.Check
+import Lean
+
+/-! Specialization of the generic search binary to an actual translated
+formula. The provider may maintain a subtype of valid interner states.
+Only individual row operations have to commute with the projection. -/
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Native
+open GenericLace.Native Lasso Lasso.InternNat GenericLasso.Interned.Outer
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 16384
+
+variable {τ : Type} (image : Executable) (sys : IdSys Nat τ)
+    (a : TGBA Nat) (ds : Fair) (roots : List Nat)
+
+structure SearchCall where
+  State : Type
+  decode : State → St τ
+  host : Driver.Host State
+  linked : host.image = image
+  arena : Loop.Arena Vertex (Std.HashSet Nat)
+  initial : Driver.Initial Vertex
+  property : arena.cs = Outer.compile a ds
+  starts : initial.roots = TGBAProduct.initialStates a roots
+  first : State → Vertex → Expansion Vertex × State
+  restricted : Prune.ExpansionFn Vertex (Std.HashSet Nat) State
+  row : ∀ m q, Prod.map id decode (first m q) =
+    InternNat.expand sys a (Outer.compile a ds) (decode m) q
+  filter : ∀ m keep q, Prod.map id decode (restricted m keep q) =
+    keptExpand sys a (Outer.compile a ds) (decode m) keep q
+  provider : Driver.Provider host arena first restricted
+  ready : initial.Ready arena
+
+variable {image sys a ds roots}
+
+namespace SearchCall
+variable (job : SearchCall image sys a ds roots)
+
+def called (st : St τ) (z : MachineState) :=
+  ∃ (m : job.State) (ra : Int64),
+    job.decode m = st ∧ z = Driver.enter z.data ∧ job.host.caller z.data ra ∧
+    Driver.call z.data ra job.arena.pass (job.initial.memory job.host job.arena m)
+
+def returned (r : Result Vertex (St τ)) (z : MachineState) :=
+  ∃ actual : Result Vertex job.State, actual.map job.decode = r ∧ Driver.observed job.host job.arena job.initial actual z
+
+theorem run {st : St τ} {z : MachineState} (input : job.called st z) :
+    ∃ r, Executes sys a ds roots st r ∧ Eventually (step1 image) (job.returned r) z := by
+  obtain ⟨m,ra,rfl,pc,caller,call⟩ := input
+  obtain ⟨actual,ok,steps⟩ := Driver.linked_search job.provider job.ready caller m call
+  rw [job.property,job.starts] at ok
+  refine ⟨actual.map job.decode,
+    ok.executes sys a ds roots job.decode job.row job.filter,?_⟩
+  rw [job.linked] at steps
+  rw [pc]
+  exact eventually_weaken _ _ _ _ (fun _ hz => ⟨actual,rfl,hz⟩) steps
+
+end SearchCall
+
+open Lean in
+run_meta do
+  let used ← collectAxioms ``SearchCall.run
+  unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+    throwError "Unexpected axioms in SearchCall.run: {used}"
+  IO.println s!"{(``SearchCall.run)} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Native

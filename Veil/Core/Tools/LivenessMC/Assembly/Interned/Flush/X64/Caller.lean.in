@@ -1,0 +1,249 @@
+module
+
+public import Proof
+public import Restore
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@
+open GenericLace.Native Lasso GenericLasso.Interned.Stack GenericLasso.Interned.Flush
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap PassImage
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
+    (l : Layout σ) (domain : List σ) (aux : StreettAuxF σ) (pos : Nat)
+    (nd : domain.Nodup) (covers : aux.live.toList ⊆ domain) (bound : pos ≤ aux.live.size)
+    (small : aux.live.size * 24 < 2 ^ 64)
+    (hs : aux.liveSuccs.size = aux.live.size) (ho : aux.liveOpts.size = aux.live.size)
+
+include nd covers bound small hs ho in
+/-- A successful close marks the SCC dead and reaches the FOUND return.
+The unchanged end pointer keeps every witness row accessible. -/
+theorem linked_found (pass frame : W) (R : Mem 64 → Prop) :
+    let next := endAt l.live aux.live.size 24
+    let stop := endAt l.live pos 24
+    encoding code = some bytes ∧
+    CallSpec code "pass_found" (code.toExecutable.addrOf @pc:pass_return@)
+      (fun t => t.regs.rsp.toBitVec.toNat % 16 = 0 ∧ t.df = false ∧
+        t.regs.rbx.toBitVec = pass ∧ t.regs.r12.toBitVec = frame ∧
+        (Owned 8 (t.regs.rsp.toBitVec - 8) ⋆ (liveBefore l domain aux ⋆ (limits pass frame next stop ⋆ R))) t.dmem)
+      (fun t s => SavedRegs t s ∧ s.regs.rsp.toBitVec = t.regs.rsp.toBitVec ∧ s.df = false ∧
+        s.regs.rax.toBitVec = 3 ∧
+        (Owned 8 (t.regs.rsp.toBitVec - 8) ⋆ (liveAfter l domain aux pos ⋆ (limits pass frame next stop ⋆ R))) s.dmem)
+      (by decide) := by
+  intro next stop
+  refine ⟨encoded, ?_⟩
+  have helper := (linked_flush l domain aux pos nd covers bound small hs ho
+    (limits pass frame next stop ⋆ R) (code.toExecutable.addrOf @pc:pass_found+4@)).2.2
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at helper ⊢
+  rintro t ⟨align, df, hp, hf, mem⟩
+  have access := mem
+  obtain ⟨bs, len, stack⟩ := Owned.elim mem
+  rw [sep_comm_l, sep_comm_l _ (limits _ _ _ _), sep_comm_l _ (limits _ _ _ _)] at access
+  obtain ⟨⟨_, ptr⟩, ⟨_, root⟩⟩ := limits.read access
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact ptr
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hf]; exact root
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}); exact stack
+  case h_len => exact len
+  kstep 0
+  tactic =>
+  refine eventually_trans _ _ _ _ (helper _ ?_) ?_
+  · refine ⟨⟨?_, df, ?_⟩, ?_, ?_⟩
+    · simp (config := {zetaDelta := true}) [BitVec.toNat_sub]; simp at align; omega
+    · simp (config := {zetaDelta := true}) [Owned.zero, emp_sep]
+      exact Mem.storeInt_sep _ 8 _ _ _ ⟨stack, len⟩ _
+    all_goals simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  rintro ⟨s, pc⟩ ⟨hpc, hsp, hdf, regs, post⟩
+  dsimp only at hpc hsp
+  subst pc
+  simp (config := {zetaDelta := true}) [Owned.zero, emp_sep] at hsp post
+  rw [BitVec.sub_add_cancel] at hsp
+  sym only => kstep 2; tactic =>
+  exact .done _ ⟨rfl, regs, hsp, hdf, rfl, post⟩
+
+/-- Finishing the outermost frame resumes root enumeration. A nested
+close resumes dispatch in the preceding 80-byte frame. -/
+def afterFlush (frame base : W) : Int64 :=
+  code.toExecutable.addrOf (if frame = base then @pc:pass_root@ else @pc:pass_dispatch@)
+
+def Rewound (frame base : W) (t s : MachineData) : Prop :=
+  s.regs.rsp.toBitVec = t.regs.rsp.toBitVec ∧ s.df = false ∧
+  s.regs.r12.toBitVec = (if frame = base then frame else frame - 80) ∧
+  SavedRegs t { s with regs := { s.regs with r12 := t.regs.r12 } }
+
+private theorem restoreBlock (pass frame base count pos : W) (current saved : Cursors)
+    (t s : MachineData) (regs : SavedRegs t s) (hsp : s.regs.rsp.toBitVec = t.regs.rsp.toBitVec)
+    (hdf : s.df = false) (hp : s.regs.rbx.toBitVec = pass) (hf : s.regs.r12.toBitVec = frame)
+    (R : Mem 64 → Prop) (mem : (cursorsAt pass frame base count pos current saved ⋆ R) s.dmem) :
+    Eventually (step1 code.toExecutable)
+      (fun z => z.pc = afterFlush frame base ∧ Rewound frame base t z.data ∧
+        (cursorsAt pass frame base pos pos saved saved ⋆ R) z.data.dmem)
+      ⟨s, code.toExecutable.addrOf @pc:pass_flush+5@⟩ := by
+  obtain ⟨⟨_, num⟩, ⟨_, dstNum⟩, ⟨_, edges⟩, ⟨_, dstEdges⟩, ⟨_, marks⟩, ⟨_, dstMarks⟩,
+    ⟨_, free⟩, ⟨_, dstFree⟩, ⟨_, root⟩, post⟩ := cursorsAt.restore mem
+  sym only =>
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hf]
+    exact num
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hp]
+    exact dstNum
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hp, hf, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact edges
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hp, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact dstEdges
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hp, hf, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact marks
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hp, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact dstMarks
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hp, hf, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact free
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hp, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact dstFree
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hp, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact root
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i test _
+  have outer : (test == BitVec.zero 64) = true ↔ frame = base := by
+    simp (config := {zetaDelta := true}) [BitVec.zero, hf, BitVec.ofInt_ofBytes_toBytes 64 8 rfl, BitVec.sub_eq_iff_eq_add]
+  simp only [outer]
+  split
+  · next yes =>
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨?_, ⟨hsp, hdf, ?_, ⟨regs.1, regs.2.1, rfl, regs.2.2.2⟩⟩, ?_⟩
+    · simp only [afterFlush, ite_eq_left yes]
+    · rw [ite_eq_left yes]; exact hf
+    · simp (config := {zetaDelta := true}) [hp, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]; exact post
+  next child =>
+    sym only => kstep 2; tactic =>
+    refine .done _ ⟨?_, ⟨hsp, hdf, ?_, ⟨regs.1, regs.2.1, rfl, regs.2.2.2⟩⟩, ?_⟩
+    · simp only [afterFlush, ite_eq_right child]
+    · simp (config := {zetaDelta := true}) [hf, child]
+    · simp (config := {zetaDelta := true}) [hp, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]; exact post
+
+include nd covers bound small hs ho in
+/-- The nonaccepting path rewinds the active end, flushes exactly the closed
+suffix, restores all expansion cursors and continues at the root or parent. -/
+theorem linked_flush_call (pass frame base : W) (current saved : Cursors) (R : Mem 64 → Prop) :
+    let next := endAt l.live aux.live.size 24
+    let stop := endAt l.live pos 24
+    let count := BitVec.ofNat 64 aux.live.size
+    let height := BitVec.ofNat 64 pos
+    encoding code = some bytes ∧
+    CallSpec code "pass_flush" (afterFlush frame base)
+      (fun t => t.regs.rsp.toBitVec.toNat % 16 = 0 ∧ t.df = false ∧
+        t.regs.rbx.toBitVec = pass ∧ t.regs.r12.toBitVec = frame ∧
+        (Owned 8 (t.regs.rsp.toBitVec - 8) ⋆ (liveBefore l domain aux ⋆
+          (limits pass frame next stop ⋆ (cursorsAt pass frame base count height current saved ⋆ R))))
+          t.dmem)
+      (fun t s => Rewound frame base t s ∧
+        (Owned 8 (t.regs.rsp.toBitVec - 8) ⋆ (liveAfter l domain aux pos ⋆
+          (limits pass frame stop stop ⋆ (cursorsAt pass frame base height height saved saved ⋆ R))))
+          s.dmem)
+      (by decide) := by
+  intro next stop count height
+  refine ⟨encoded, ?_⟩
+  have helper := (linked_flush l domain aux pos nd covers bound small hs ho
+    (limits pass frame stop stop ⋆ (cursorsAt pass frame base count height current saved ⋆ R))
+    (code.toExecutable.addrOf @pc:pass_flush+5@)).2.2
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at helper ⊢
+  rintro t ⟨align, df, hp, hf, mem⟩
+  rw [sep_comm_l _ (limits _ _ _ _), sep_comm_l _ (limits _ _ _ _)] at mem
+  have rewound := limits.rewind mem
+  rw [sep_comm_l, sep_comm_l _ (liveBefore _ _ _)] at rewound
+  obtain ⟨bs, len, stack⟩ := Owned.elim rewound
+  obtain ⟨⟨_, ptr⟩, ⟨_, root⟩⟩ := limits.read mem
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact ptr
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hf]; exact root
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact ptr
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hp, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact stack
+  case h_len => exact len
+  kstep 0
+  tactic =>
+  refine eventually_trans _ _ _ _ (helper _ ?_) ?_
+  · refine ⟨⟨?_, df, ?_⟩, ?_, ?_⟩
+    · simp (config := {zetaDelta := true}) [BitVec.toNat_sub]; simp at align; omega
+    · simp (config := {zetaDelta := true}) [Owned.zero, emp_sep, hp, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+      exact Mem.storeInt_sep _ 8 _ _ _ ⟨stack, len⟩ _
+    all_goals simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  rintro ⟨s, pc⟩ ⟨hpc, hsp, hdf, regs, post⟩
+  dsimp only at hpc hsp
+  subst pc
+  simp (config := {zetaDelta := true}) [Owned.zero, emp_sep] at hsp post
+  rw [BitVec.sub_add_cancel] at hsp
+  have p : s.regs.rbx.toBitVec = pass := by
+    have same : s.regs.rbx = t.regs.rbx := regs.1
+    rw [same, hp]
+  have f : s.regs.r12.toBitVec = frame := by
+    have same : s.regs.r12 = t.regs.r12 := regs.2.2.1
+    rw [same, hf]
+  rw [sep_comm_l _ (cursorsAt _ _ _ _ _ _ _), sep_comm_l _ (cursorsAt _ _ _ _ _ _ _), sep_comm_l _ (cursorsAt _ _ _ _ _ _ _)] at post
+  refine eventually_weaken _ _ _ _ ?_
+    (restoreBlock pass frame base count height current saved t s regs hsp hdf p f _ post)
+  rintro z ⟨pc, kept, done⟩
+  refine ⟨pc, kept, ?_⟩
+  rw [sep_comm_l _ (cursorsAt _ _ _ _ _ _ _), sep_comm_l _ (cursorsAt _ _ _ _ _ _ _), sep_comm_l _ (cursorsAt _ _ _ _ _ _ _)]
+  exact done
+
+#print axioms linked_found
+#print axioms linked_flush_call
+
+end GenericLasso.Interned.@ARCH@

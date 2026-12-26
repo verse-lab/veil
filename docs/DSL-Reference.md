@@ -586,6 +586,15 @@ InfoView widget; if a violation is found, Veil shows a concrete counterexample
 trace. See the [Model Checker Guide](ModelChecker-Guide.md) for execution modes,
 options, deadlocks, state constraints, and performance tuning.
 
+Use `#model_check assembly` after `#gen_spec` to run the assembly FIFO
+with the compiled model. It generates an agent workspace with a fixed
+theorem and files for x86-64 and ARM64 assembly. The optional `as` clause
+names the instance. See the [assembly workflow](ModelChecker-Guide.md#generating-an-assembly-proof-task).
+
+```lean
+#model_check assembly { node := Fin 4 } { nextNode := fun n => n + 1 } as fourNodes
+```
+
 ##### Random Simulation
 
 If you do not want exhaustive testing, you can use the `#simulate` command to
@@ -653,6 +662,20 @@ instance, with the same arguments as `#model_check`:
 It explores every infinite run of the instance, including runs that never take
 an enabled action, so liveness properties usually need fairness assumptions, as
 in `electsLeader`. See the [Temporal Checker Guide](TemporalChecker-Guide.md).
+
+Use `#temporal_check assembly` to run Lasso's interned DFS and fairness
+algorithms in x86-64 or ARM64 assembly. Veil compiles the model and
+evaluates the selected properties on demand. The command also generates
+a proof workspace for model-specific assembly. For either checker,
+`set_option veil.assembly.proofOnly true` skips the run and
+`set_option veil.assembly.workspaceDir ""` suppresses file generation.
+Default runs trust the compiled model and C bridge. The separate proof
+commands check the linked assembly plug-in. See the
+[worked example](TemporalChecker-Guide.md#generating-an-assembly-proof-task).
+
+```lean
+#temporal_check [electsLeader] assembly { node := Fin 3 } as threeNodes
+```
 
 #### Proving Temporal Properties
 

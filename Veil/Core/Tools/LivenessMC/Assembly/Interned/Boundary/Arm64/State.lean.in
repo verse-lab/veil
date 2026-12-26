@@ -1,0 +1,97 @@
+module
+
+public import BoundaryProof
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.Arm64
+open GenericLasso.Interned.Boundary GenericLace.Native PassImage
+open Kraken.AArch64 Kraken.AArch64.AAPCS64 Kraken.AArch64.Stack Std.ExtHashMap
+
+/-- State invariant internal to a pass. The current frame can change
+when traversing the DFS stack, but the ABI save area is fixed. -/
+structure Inside (t : MachineData) (ra : Int64) (p f : W) (s : MachineData) : Prop where
+  sp : s.regs.SP.toBitVec = t.regs.SP.toBitVec - 32
+  align : EntryAligned s
+  lr : t.regs.X30.toBitVec = ra.toBitVec
+  ctx : s.regs.X19.toBitVec = p
+  top : s.regs.X20.toBitVec = f
+  saved : s.regs.X21 = t.regs.X21 ∧ s.regs.X22 = t.regs.X22 ∧
+          s.regs.X23 = t.regs.X23 ∧ s.regs.X24 = t.regs.X24 ∧
+          s.regs.X25 = t.regs.X25 ∧ s.regs.X26 = t.regs.X26 ∧
+          s.regs.X27 = t.regs.X27 ∧ s.regs.X28 = t.regs.X28 ∧
+          s.regs.X29 = t.regs.X29
+
+def spill (_ : MachineData) : Mem 64 → Prop := emp
+
+def saveArea (t : MachineData) (_ra : Int64) (p phase top : W) :=
+  stack t.regs.SP.toBitVec (wordAt (t.regs.SP.toBitVec - 32) t.regs.X19.toBitVec)
+    t.regs.X20.toBitVec t.regs.X30.toBitVec ⋆ header p phase top
+
+variable {t s u : MachineData} {ra : Int64} {p phase top f : W} {R : Mem 64 → Prop}
+
+theorem inside_iff :
+    Active t ra p phase top f R s ↔ Inside t ra p f s ∧
+      (spill s ⋆ (saveArea t ra p phase top ⋆ R)) s.dmem := by
+  constructor
+  · rintro ⟨sp, align, lr, hp, hf, a,b,c,d,e,g,i,j,k, mem⟩
+    refine ⟨⟨sp, align, lr, hp, hf, a,b,c,d,e,g,i,j,k⟩, ?_⟩
+    simpa only [spill, saveArea, emp_sep, sep_assoc] using mem
+  · rintro ⟨⟨sp, align, lr, hp, hf, a,b,c,d,e,g,i,j,k⟩, mem⟩
+    refine ⟨sp, align, lr, hp, hf, a,b,c,d,e,g,i,j,k, ?_⟩
+    simpa only [spill, saveArea, emp_sep, sep_assoc] using mem
+
+theorem Inside.savedRegs (h : Inside t ra p f s) (regs : SavedRegs s u)
+    (sp : u.regs.SP.toBitVec = s.regs.SP.toBitVec) :
+    Inside t ra p f u := by
+  obtain ⟨x19,x20,a,b,c,d,e,g,i,j,k⟩ := regs
+  refine ⟨sp.trans h.sp, ?_, h.lr, by rw [x19]; exact h.ctx, by rw [x20]; exact h.top, ?_⟩
+  · unfold EntryAligned
+    rw [sp]
+    exact h.align
+  rw [a,b,c,d,e,g,i,j,k]
+  exact h.saved
+
+theorem Inside.frame (h : Inside t ra p f s) (fr : GenericLace.Native.Arm64.frame s u) :
+    Inside t ra p f u :=
+  h.savedRegs fr.2.2 (by rw [fr.1])
+
+theorem Inside.noCall (h : Inside t ra p f s) (regs : SavedRegs s u)
+    (sp : u.regs.SP = s.regs.SP) : Inside t ra p f u :=
+  h.savedRegs regs (by rw [sp])
+
+theorem Inside.reframe (h : Inside t ra p f s) (sp : u.regs.SP = s.regs.SP)
+    (regs : SavedRegs s {u with regs := {u.regs with X20 := s.regs.X20}})
+    {g : W} (top : u.regs.X20.toBitVec = g) : Inside t ra p g u := by
+  have kept := h.noCall regs sp
+  exact ⟨kept.sp, kept.align, kept.lr, kept.ctx, top, kept.saved⟩
+
+theorem Inside.rewind (h : Inside t ra p f s) {g : W}
+    (rewound : u.regs.SP.toBitVec = s.regs.SP.toBitVec ∧
+      u.regs.X20.toBitVec = g ∧ SavedRegs s {u with regs := {u.regs with X20 := s.regs.X20}}) :
+    Inside t ra p g u := by
+  obtain ⟨sp, top, regs⟩ := rewound
+  have kept := h.savedRegs regs sp
+  exact ⟨kept.sp, kept.align, kept.lr, kept.ctx, top, kept.saved⟩
+
+theorem Inside.spill_eq {g : W} (_h : Inside t ra p f s) (_h' : Inside t ra p g u) :
+    spill u = spill s := rfl
+
+theorem Inside.ready {Q : Prop} (h : Inside t ra p f s) (more : Q) :
+    EntryAligned s ∧ Q :=
+  ⟨h.align, more⟩
+
+theorem Inside.afterCall {Q : Prop} (h : Inside t ra p f s)
+    (out : SavedRegs s u ∧ u.regs.SP.toBitVec = s.regs.SP.toBitVec ∧ Q) :
+    Inside t ra p f u ∧ Q := by
+  obtain ⟨regs, sp, rest⟩ := out
+  exact ⟨h.savedRegs regs sp, rest⟩
+
+theorem Inside.afterNoCall {Q : Prop} (h : Inside t ra p f s)
+    (out : SavedRegs s u ∧ u.regs.SP = s.regs.SP ∧ Q) :
+    Inside t ra p f u ∧ Q := by
+  obtain ⟨regs, sp, rest⟩ := out
+  exact ⟨h.noCall regs sp, rest⟩
+
+end GenericLasso.Interned.Arm64

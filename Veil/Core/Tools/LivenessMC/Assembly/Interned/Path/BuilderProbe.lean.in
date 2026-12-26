@@ -1,0 +1,101 @@
+module
+
+public import PathBuilderBfs
+public import PathProbe
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path.Build
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Stitch
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+def ProbeReady (k : Caller) (phase p : W) (n : Nat) (need : MarkSet) (src dst : W)
+    (R : Region) (s : MachineState) :=
+  k.At @pc:reconstruct_match@ phase R s ∧ Probe.args s.data p n need src dst
+
+def Probed (k : Caller) (phase addr : W) (n : Nat) (R : Region) (s : MachineState) :=
+  k.At @pc:reconstruct_after_match@ phase R s ∧ RetU64 s.data (.ofNat 64 n) ∧
+  s.data.regs.@SND@.toBitVec = addr
+
+private theorem tested {σ : Type u} (k : Caller) (phase : W) (ptr : σ → W)
+    (mark : σ → MarkSet) (need : MarkSet) (xs : List σ) (short : xs.length < 2 ^ 64)
+    (p src dst : W) (R : Region) :
+    let r := probe mark need xs p src dst
+    ∀ s, ProbeReady k phase p xs.length need src dst (row ptr mark p xs ⋆ R) s →
+      Eventually (step1 code.toExecutable) (Probed k phase r.1 r.2 (row ptr mark p xs ⋆ R)) s := by
+  intro out
+  rintro ⟨t,pc⟩ ⟨⟨hpc,inside,mem⟩,args⟩
+  dsimp only at hpc inside mem args
+  subst pc
+  have helper := (linked_probe ptr mark need xs short p src dst R
+    (code.toExecutable.addrOf @pc:reconstruct_after_match@)).2
+  rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl] at helper
+  @{obtain ⟨bs,len,stack⟩ := Owned.elim mem|rw [spill,emp_sep] at mem}@
+  sym only =>
+  kstep 1
+  @{case h_mem => tactic => simp (config := {zetaDelta := true});exact stack|}@
+  @{case h_len => exact len|}@
+  kstep 0
+  tactic =>
+  refine eventually_trans _ _ _ _ (helper _ ?_) ?_
+  · refine ⟨⟨?_,@{inside.df|?_}@,?_⟩,args⟩
+    · @{simp (config := {zetaDelta := true}) [BitVec.toNat_sub];have := inside.align;simp at this;omega|exact inside.align}@
+    @{|· simp (config := {zetaDelta := true})}@
+    · simp (config := {zetaDelta := true}) [Owned.zero,emp_sep]
+      @{exact Mem.storeInt_sep _ 8 _ _ _ ⟨stack,len⟩ _|exact mem}@
+  rintro ⟨u,pc⟩ ⟨hpc,⟨sp,@DF@ saved,post⟩,r⟩
+  simp (config := {zetaDelta := true}) [Owned.zero,emp_sep] at sp post
+  @{rw [BitVec.sub_add_cancel] at sp|}@
+  have inside' : Inside k.orig k.ra k.base phase u := inside.savedRegs saved sp @FWD@
+  refine .done _ ⟨⟨hpc,inside',?_⟩,r⟩
+  rw [inside.spill_eq inside']
+  @{exact post|rw [spill,emp_sep];exact post}@
+
+theorem saveAddress (k : Caller) (phase old addr : W) (n : Nat) (yes : Bool) (R : Region)
+    (ok : BitVec.ofNat 64 n ≠ 0 ↔ yes) :
+    ∀ s, Probed k phase addr n (wordAt (k.base+176) old ⋆ R) s →
+      Eventually (step1 code.toExecutable)
+        (BfsReady k phase (.answer yes) (wordAt (k.base+176) addr ⋆ R)) s := by
+  rintro ⟨t,pc⟩ ⟨⟨hpc,inside,mem⟩,res,snd⟩
+  dsimp only [RetU64] at hpc inside mem res snd
+  subst pc
+  have hp := inside.ctx
+  rw [sep_comm_l] at mem
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact mem
+  case h_len => exact Int.toBytes_length _ _
+  kstep 4
+  tactic =>
+  refine .done _ ⟨⟨rfl,inside.frame ?_,?_⟩,?_,?_⟩
+  · simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+  · rw [sep_comm_l]
+    simp (config := {zetaDelta := true}) [hp,snd]
+    exact Mem.storeInt_sep _ 8 _ _ _ ⟨mem,Int.toBytes_length _ _⟩ _
+  · simp (config := {zetaDelta := true}) [res];exact ok
+  · simp (config := {zetaDelta := true})
+
+theorem linked_reconstruct_probe {σ : Type u} (k : Caller) (phase : W) (ptr : σ → W)
+    (mark : σ → MarkSet) (need : MarkSet) (xs : List σ) (short : xs.length < 2 ^ 64)
+    (p src dst old : W) (yes : Bool) (R : Region) :
+    let r := probe mark need xs p src dst
+    (BitVec.ofNat 64 r.2 ≠ 0 ↔ yes) →
+    ∀ s, ProbeReady k phase p xs.length need src dst
+          (wordAt (k.base+176) old ⋆ (row ptr mark p xs ⋆ R)) s →
+      Eventually (step1 code.toExecutable)
+        (BfsReady k phase (.answer yes) (wordAt (k.base+176) r.1 ⋆ (row ptr mark p xs ⋆ R))) s := by
+  intro r ok s ready
+  refine eventually_trans _ _ _ _ ?_ (saveAddress k phase old r.1 r.2 yes _ ok)
+  rw [sep_comm_l] at ready
+  rw [sep_comm_l]
+  exact tested k phase ptr mark need xs short p src dst _ s ready
+
+end GenericLasso.Interned.@ARCH@.Path.Build

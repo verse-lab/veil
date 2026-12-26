@@ -1,0 +1,131 @@
+module
+
+public import PendingCapture
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Driver
+open GenericLace.Native DriveImage GenericLasso.Interned.Loop GenericLasso.Interned.Prune
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Lasso Lasso.InternNat
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 16384
+attribute [local instance] DriveImage.layout PruneImage.layout
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [Inhabited σ] (j : PendingJob σ) (R : Region)
+    (states : W → Std.HashSet σ)
+
+theorem pending_offer (a : StreettAuxF σ) (step : DFSStep σ Nat) (status : W)
+    (failed : status ≠ 0) (old : schedule states j.xs = a.pending.toList)
+    (saved : states j.fresh = sccSetOf a.live step.pos) (live : (states j.fresh).isEmpty = false)
+    (orig : MachineData) (ctx : orig.regs.@CTX@.toBitVec = j.pass)
+    (align : @{orig.regs.rsp.toBitVec.toNat % 16 = 0|EntryAligned orig}@) :
+    schedule states j.front = (Close.resume j.committed.toNat a step j.mask status).1.pending.toList ∧
+    ∀ t, Stage orig @pc:drive_capture+5@ (j.captured R) t →
+      Eventually (step1 code.toExecutable) (Stage orig @pc:drive_resume@ (j.finish R)) t := by
+  obtain ⟨_,eq,offer⟩ := Scheduler.linked_offer states (j.pass+168) j.fresh j.committed j.mask
+    status j.b.oldNext j.b.oldC j.b.oldMask j.b.nonzero j.xs j.ys a step failed old saved live
+    (j.kept j.tail R) (code.toExecutable.addrOf @pc:drive_capture+15@)
+  refine ⟨eq,?_⟩
+  rintro ⟨u,pc⟩ ⟨here,fr,mem⟩
+  dsimp only at here fr mem
+  subst pc
+  have p := fr.ctx ctx
+  have al := fr.aligned align
+  have init : j.captured (scratch u ⋆ R) u.dmem := by
+    rw [PendingJob.captured,PendingJob.preserved]
+    repeat rw [sep_comm_l _ (scratch u)]
+    exact mem
+  obtain ⟨⟨_,fresh⟩,⟨_,stop⟩,⟨_,dst⟩,⟨_,cursor⟩,⟨_,tail⟩,⟨_,committed⟩,⟨_,mask⟩,ready⟩ :=
+    j.prepare init
+  have pre : (scratch u ⋆ j.prepared R)
+      (write (write u.dmem (j.pass+208) j.stop) (j.pass+192) (j.fresh+40)) := by
+    rw [PendingJob.prepared,PendingJob.kept] at ready
+    repeat rw [sep_comm_l _ (scratch u)] at ready
+    exact ready
+  rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl] at offer
+  @{obtain ⟨bs,bytes,stack⟩ := Owned.elim pre|rw [scratch,emp_sep] at pre}@
+@{  have norm : BitVec.ofNat 64 ((40 + j.fresh.toNat) % 2 ^ 64) = j.fresh + 40 := by|}@
+@{    apply BitVec.eq_of_toNat_eq|}@
+@{    simp [Nat.add_comm]|}@
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [p]; exact fresh
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]; exact stop
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [p]; exact dst
+  case h_len => exact Int.toBytes_length _ _
+  kstep 3
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [p,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,-BitVec.toInt_add]
+    exact cursor
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [p,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,-BitVec.toInt_add]
+    @{rw [norm]|}@
+    exact tail
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [p,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,-BitVec.toInt_add]
+    @{rw [norm]|}@
+    exact committed
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [p,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,-BitVec.toInt_add]
+    @{rw [norm]|}@
+    exact mask
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+@{  case h_mem => tactic =>|}@
+@{    simp (config := {zetaDelta := true}) [p,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,-BitVec.toInt_add]|}@
+@{    rw [norm]|}@
+@{    exact stack|}@
+@{  case h_len => exact bytes|}@
+  kstep 0
+  tactic =>
+  refine eventually_trans _ _ _ _ (embed_queue _ _ (offer _ ?_)) ?_
+  · refine ⟨⟨?_,@{fr.2.1|?_}@,?_⟩,?_,?_,?_,?_⟩
+    · @{simp (config := {zetaDelta := true}) [BitVec.toNat_sub]; simp at al; omega|exact al}@
+    @{|· simp (config := {zetaDelta := true})}@
+    · simp (config := {zetaDelta := true}) [p,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,-BitVec.toInt_add,Owned.zero,emp_sep]
+      @{rw [norm]|}@
+      @{exact Mem.storeInt_sep _ 8 _ _ _ ⟨stack,bytes⟩ _|exact pre}@
+    all_goals simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,PendingJob.tail]
+  rintro ⟨s,pc⟩ ⟨atPC,⟨sp,@{direction,|}@ saved,out⟩,result⟩
+  dsimp only at atPC result
+  subst pc
+  simp (config := {zetaDelta := true}) [Owned.zero,emp_sep,-List.append_assoc] at sp out
+  @{rw [BitVec.sub_add_cancel] at sp|}@
+  have frame := fr.keep (w:=s) sp @{direction |}@saved
+  have ps := frame.ctx ctx
+  change s.regs.@FST@.toBitVec = j.last at result
+  have after : (scratch s ⋆ j.offered j.tail R) s.dmem := by
+    @{rw [scratch,sp]|rw [scratch,emp_sep]}@
+    exact out
+  have present : j.offered j.tail (scratch s ⋆ R) s.dmem := by
+    rw [PendingJob.offered,PendingJob.kept]
+    repeat rw [sep_comm_l _ (scratch s)]
+    exact after
+  obtain ⟨⟨_,tail⟩,written⟩ := j.publish present
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ps]; exact tail
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  tactic =>
+  refine .done _ ⟨rfl,frame,?_⟩
+  rw [PendingJob.finish,PendingJob.offered,PendingJob.kept] at written
+  repeat rw [sep_comm_l _ (scratch s)] at written
+  simpa (config := {zetaDelta := true}) [ps,result,write,scratch,PendingJob.finish,
+    PendingJob.offered,PendingJob.kept] using written
+
+end GenericLasso.Interned.@ARCH@.Driver

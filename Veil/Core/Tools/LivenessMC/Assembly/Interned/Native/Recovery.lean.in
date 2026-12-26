@@ -1,0 +1,73 @@
+module
+
+public import NativeSplit
+public import PathBuilderComplete
+public import OuterStemReady
+import all Lasso.InternNat.Check
+import all Lasso.SCC.WitnessExtraction
+import Lean
+
+/-! No caller-provided recovery operation. The domain for recheck
+stems can be any closed arena covering the roots. In particular there
+is no requirement to reconstruct the dead set of the first pass. -/
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Native
+open GenericLace.Native Lasso Lasso.InternNat GenericLasso.Interned.Outer
+open GenericLasso.Interned.@ARCH@.Path.Build
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 16384
+attribute [local instance] PathImage.layout
+
+variable {image : Executable}
+
+theorem cycles (embed : Embedded PathImage.code.toExecutable image) : Cycles image := by
+  intro q j
+  have work := (linked_reconstruct_with_handler j.d q.snapshot.count j.fit
+    j.scratch j.capacity j.fresh j.slots j.room j.short j.a j.initial j.arg image
+    embed j.admit j.handler j.caller).2
+  rw [j.graph] at work
+  exact work
+
+variable {σ : Type} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
+
+/-- At the recheck entry the table is indexed, root IDs are in range
+and BFS has empty scratch space. After the emitter has written a stem
+the caller sets up the cycle descriptor starting from the returned PC. -/
+inductive Recovery (image : Executable) : Recover (IdTable σ) where
+  | start {a ds roots st aux mid anchor wit ws opts c n last q k}
+      (indexed : st.table.Indexed)
+      (init : ∀ i ∈ roots, i < st.table.states.size)
+      (p : Outer.Prepared image q)
+      (all : ∀ v ∈ p.q.keys, v ∈ p.q.domain)
+      (move : ∀ u, p.Emitted u → Eventually (step1 image) (Building image q k) u) :
+      Recovery image a ds roots st (.candidate aux mid anchor wit ws opts c n last) q k p.entry
+
+theorem stems (step : LSys.StepFn Nat σ)
+    (embed : Embedded PathImage.code.toExecutable image) :
+    Stems image (internSys step) (Recovery image) := by
+  intro a ds roots st r req k s run request prepared
+  cases prepared with
+  | start indexed init p all move =>
+    exact eventually_trans _ _ _ _ (p.execute_candidate embed run request indexed init all) move
+
+theorem run_split {step : LSys.StepFn Nat σ} {ds : Fair} {roots : List Nat}
+    {st : St (IdTable σ)} {k : Continue (IdTable σ)} {kept : Formula Nat} {s : MachineState}
+    (embed : Embedded PathImage.code.toExecutable image)
+    (input : Issued image (internSys step) (Recovery image) ds roots st k kept s) :
+    Eventually (step1 image) (fun z =>
+      ∃ o last, checkSplit (internSys step) kept ds roots st = (o,last) ∧
+        Finished image (internSys step) ds roots st kept o last z ∧
+        (trace (internSys step)).Split kept ds roots st () o last () ∧ k last o z) s :=
+  split embed (cycles embed) (stems step embed) input
+
+open Lean in
+run_meta do
+  let used ← collectAxioms ``run_split
+  unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+    throwError "Unexpected axioms in run_split: {used}"
+  IO.println s!"{(``run_split)} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Native

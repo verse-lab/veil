@@ -1,0 +1,49 @@
+module
+
+public import InitializeLink
+public import StateStorage
+import Lean
+
+@[expose] public section
+
+namespace RaftWords.@ARCH@
+open Veil Raft RaftTimeout GenericLace.Native Std.ExtHashMap InitializeImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@
+open RaftCommit (word)
+
+set_option synthInstance.maxSize 8192
+set_option maxHeartbeats 4000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+/-- Starting with the length word and space for the payload, the linked
+initializer constructs the precise candidate consumed by the interner.
+The payload identifies the full logical state, including history. -/
+theorem linked_initial_key {n : Nat} [NeZero n] (th : Config n) (size : (n+1)*64 < 2 ^ 64) :
+    letI : LogSwitch := ⟨false⟩
+    GenericLace.Native.@ARCH@.encoding code = some bytes ∧
+    (∀ s t : Snapshot n, key s = key t ↔ s = t) ∧
+    ∃ root : Snapshot n,
+      (Raft.enumerableTransitionSystem (Server n) (Members n) serverStates_IndT
+        (Messages n) (Voters n) (Elections n) Logs th).initStates = [root] ∧
+      ∀ (p : W) (old : List RaftRows.Row), old.length = n + 1 →
+        ∀ (R : Mem 64 → Prop) (ra : Int64),
+          CallSpec code "raft_init" ra
+            (fun a => @ABI@.Call 0
+                (RaftInitialize.blocks (p + 24) old ⋆ (wordAt p (word ((n+1)*64)) ⋆ R)) ra a ∧
+              ArgU64 a (p + 24) ∧ a.regs.@REG1@.toBitVec = word n)
+            (fun a b => @ABI@.Ret 0 (Snapshots.dataAt p (key root) ⋆ R) ra a b)
+            (by decide) := by
+  refine ⟨encoded, key_eq, RaftInitialize.initial n, RaftInitialize.initStates th, ?_⟩
+  intro p old len R ra
+  rw [← initial_layout]
+  exact RaftInitialize.@ARCH@.init _ n old len (by omega) _ ra
+
+open Lean in
+run_meta do
+  let used ← collectAxioms ``linked_initial_key
+  unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+    throwError "Unexpected axioms in linked_initial_key: {used}"
+  IO.println s!"RaftWords.@ARCH@.linked_initial_key uses {used}"
+
+end RaftWords.@ARCH@

@@ -1,0 +1,92 @@
+module
+
+public import Carry
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Fused
+open GenericLace.Native Input ExpandImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 1500000
+attribute [local instance] layout
+
+variable {d : View} {t s : MachineData} {dst : W}
+  {spare : List Row} {F : Heap} {pos : Position} {i j k : Nat} {xs ys : List Row}
+
+theorem concat {z : MachineState}
+    (h : Done d t pos (endAt dst xs) (spare.drop xs.length) (rowsAt dst xs ⋆ F) i ys z) :
+    Done d t pos dst spare F i (xs ++ ys) z := by
+  simp only [Done, endAt_append, List.drop_drop, List.length_append, rows_append,
+    sep_assoc, sep_comm, sep_comm_l] at h ⊢
+  exact h
+
+theorem done_nil (h : Ready d t pos dst spare F s) :
+    Done d t pos dst spare F i [] ⟨s, code.toExecutable.addrOf i⟩ := by
+  simpa [Done, endAt, rowsAt, emp_sep] using h
+
+/-- Compose two direct branches while passing the untouched suffix of the
+output and framing off the exact prefix emitted by the first branch. -/
+theorem follow {next : Position}
+    (h : Runs s i (Done d t pos dst spare F j xs))
+    (go : ∀ a, Ready d t pos (endAt dst xs) (spare.drop xs.length)
+      (rowsAt dst xs ⋆ F) a →
+      Runs a j (Done d t next (endAt dst xs) (spare.drop xs.length) (rowsAt dst xs ⋆ F) k ys)) :
+    Runs s i (Done d t next dst spare F k (xs ++ ys)) := by
+  refine eventually_trans _ _ _ _ h ?_
+  rintro ⟨a,pc⟩ ⟨here,ready⟩
+  dsimp only at here
+  subst pc
+  exact eventually_weaken _ _ _ _ (fun _ done => concat done) (go a ready)
+
+theorem advance {next : Position}
+    (h : Runs s i (Done d t pos dst spare F j xs))
+    (go : ∀ {dst spare F a}, Ready d t pos dst spare F a →
+      Runs a j (fun z => z.pc = code.toExecutable.addrOf k ∧ Ready d t next dst spare F z.data)) :
+    Runs s i (Done d t next dst spare F k xs) := by
+  refine eventually_trans _ _ _ _ h ?_
+  rintro ⟨a,pc⟩ ⟨here,ready⟩
+  dsimp only at here
+  subst pc
+  exact go ready
+
+/-- Induction over a real parameter chain. A step may itself be a complete
+inner loop. Capacity is derived once from the domain sizes. -/
+theorem domain {α : Type} (P : W → α → Prop) (cursor : W → Position) (outer : Position)
+    (work : α → List Row) (limit : α → Nat) (p : W) (items : List α)
+    (chain : Chain d.fields P p items)
+    (capacity : (items.map limit).sum ≤ spare.length)
+    (size : ∀ a ∈ items, (work a).length ≤ limit a)
+    (empty : ∀ {dst spare F a}, Ready d t (cursor 0) dst spare F a →
+      Runs a i (fun z => z.pc = code.toExecutable.addrOf j ∧ Ready d t outer dst spare F z.data))
+    (step : ∀ x ∈ items, ∀ {p r dst spare F a},
+      p ≠ 0 → P p x → Word d.fields p r → limit x ≤ List.length spare →
+      Ready d t (cursor p) dst spare F a →
+      Runs a i (Done d t (cursor r) dst spare F i (work x)))
+    (ready : Ready d t (cursor p) dst spare F s) :
+    Runs s i (Done d t outer dst spare F j (items.flatMap work)) := by
+  induction items generalizing p dst spare F s with
+  | nil =>
+    change p = 0 at chain
+    subst p
+    refine eventually_weaken _ _ _ _ ?_ (empty ready)
+    rintro z ⟨here, post⟩
+    exact ⟨here, by simpa [endAt, rowsAt, emp_sep] using post⟩
+  | cons x xs ih =>
+    obtain ⟨nz, item, r, link, tail⟩ := chain
+    obtain ⟨head, rest⟩ := List.forall_mem_cons.mp size
+    obtain ⟨one, many⟩ := List.forall_mem_cons.mp step
+    rw [List.map_cons, List.sum_cons] at capacity
+    rw [List.flatMap_cons]
+    refine follow (one nz item link (by omega) ready) ?_
+    intro a cur
+    exact ih _ tail (by rw [List.length_drop]; omega) rest many cur
+
+theorem uniform {α : Type} (xs : List α) (n : Nat) :
+    (xs.map (fun _ => n)).sum = xs.length * n := by
+  induction xs with
+  | nil => simp
+  | cons x xs ih => rw [List.map_cons, List.sum_cons, ih, List.length_cons, Nat.succ_mul, Nat.add_comm]
+
+end PaxosNative.@ISA@.Fused

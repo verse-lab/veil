@@ -1,0 +1,154 @@
+module
+
+public import PendingWrites
+public import PruneWidth
+public import PruneResume
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Driver
+open GenericLace.Native DriveImage GenericLasso.Interned.Loop GenericLasso.Interned.Prune
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 16384
+attribute [local instance] DriveImage.layout
+
+def PendingFrame (u v : MachineData) : Prop :=
+  v.regs.@{rsp|SP}@.toBitVec = u.regs.@{rsp|SP}@.toBitVec ∧
+  @{v.df = false ∧|}@
+  SavedRegs u {v with regs := {v.regs with @{r12 := u.regs.r12|X20 := u.regs.X20}@}}
+
+theorem PendingFrame.keep {u v w : MachineData} (h : PendingFrame u v)
+    (sp : w.regs.@{rsp|SP}@.toBitVec = v.regs.@{rsp|SP}@.toBitVec)
+    @{(df : w.df = false)|}@ (saved : SavedRegs v w) : PendingFrame u w := by
+  obtain ⟨eq,@{_,|}@ earlier⟩ := h
+  exact ⟨sp.trans eq,@{df,|}@by
+    simp only [SavedRegs] at earlier saved ⊢
+    grind⟩
+
+variable {σ : Type u} [BEq σ] [Hashable σ] (j : PendingJob σ)
+
+def Sized (orig : MachineData) (s : MachineState) : Prop :=
+  s.pc = code.toExecutable.addrOf @pc:drive_capture@ ∧ s.data.dmem = orig.dmem ∧
+  PendingFrame orig s.data ∧ s.data.regs.@{r12|X20}@.toBitVec = j.frame ∧
+  s.data.regs.@LEN@.toBitVec = .ofNat 64 j.n ∧
+  s.data.regs.@{r8|X4}@.toBitVec = j.b.dst ∧ s.data.regs.@{r9|X5}@.toBitVec = j.fresh ∧
+  s.data.regs.@ALIVE@.toBitVec = .ofNat 64 j.width
+
+private theorem length_eq (h : j.Valid) :
+    BitVec.ofNat 64 j.live.size - BitVec.ofNat 64 j.lo = .ofNat 64 j.n := by
+  apply BitVec.sub_eq_iff_eq_add.mpr
+  rw [← BitVec.ofNat_add,PendingJob.n,Nat.sub_add_cancel (Nat.le_of_lt h.bound)]
+
+private theorem space_eq (h : j.Valid) :
+    j.b.dstEnd - j.b.dst = BitVec.ofNat 64 (j.b.slots.length * 8) := by
+  rw [h.room.limit,PendingSpace.stop,GenericLasso.Interned.Stack.endAt,
+    BitVec.add_comm,BitVec.add_sub_cancel,BitVec.ofNat_mul]
+  rfl
+
+theorem pending_size (h : j.Valid) (u : MachineData) (ctx : u.regs.@CTX@.toBitVec = j.pass)
+    @{(df : u.df = false)|}@ (read : j.Reads u.dmem) :
+    Eventually (step1 code.toExecutable) (Sized j u)
+      ⟨u,code.toExecutable.addrOf @pc:drive_pending@⟩ := by
+  obtain ⟨⟨_,top⟩,⟨_,len⟩,⟨_,index⟩,⟨_,limit⟩,⟨_,batch⟩,⟨_,batchEnd⟩,
+    ⟨_,dst⟩,⟨_,dstEnd⟩,_,_⟩ := read
+  have pos : 0 < j.n := Nat.sub_pos_of_lt h.bound
+  have room := h.room.size
+  have max := h.room.small
+  have cap := h.room.count
+  have short := h.room.short
+  have small : j.n < 2 ^ 58 := by omega
+  have large := h.bound
+  have diff : j.n = j.live.size - j.lo := rfl
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx]; exact top
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx]; exact len
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]; exact index
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx]; exact limit
+  case h_len => exact Int.toBytes_length _ _
+  kstep @{2|3}@
+  tactic =>
+  rename_i a @FLAGS@
+  have ok : ¬ @{a.msb|(a != 0)}@ = true := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      @{BitVec.msb_eq_decide|length_eq j h,← BitVec.toNat_inj}@,BitVec.toNat_sub,Nat.shiftRight_eq_div_pow]
+    omega
+  simp only [Bool.eq_false_iff.mpr ok,Bool.false_eq_true,ite_false]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx]; exact batch
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx]; exact batchEnd
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i v @FLAGS@
+  have free : ¬ (v == @ZERO@) = true := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      BitVec.sub_eq_iff_eq_add,PendingJob.fresh,h.room.batch@BV@]
+  simp only [Bool.eq_false_iff.mpr free,Bool.false_eq_true,ite_false]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx]; exact dst
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx]; exact dstEnd
+  case h_len => exact Int.toBytes_length _ _
+  kstep 3
+  tactic =>
+@{  rename_i count|}@
+@{  have shift : count = 3 := rfl|}@
+@{  simp only [shift,show 3 < 64 by decide,show (3 == (0 : Nat)) = false by decide,|}@
+@{    show (3 == (1 : Nat)) = false by decide,Bool.false_eq_true,ite_true,ite_false]|}@
+@{  intro af oflag|}@
+  sym only => kstep @{2|3}@; tactic =>
+  rename_i d @FLAGS@
+  have enough : ¬ @{d.msb|(d != 0)}@ = true := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      @{|length_eq j h,}@space_eq j h,@{BitVec.msb_eq_decide|← BitVec.toNat_inj}@,BitVec.toNat_sub,
+      Nat.shiftRight_eq_div_pow,Nat.shiftLeft_eq]
+    omega
+  simp only [Bool.eq_false_iff.mpr enough,Bool.false_eq_true,ite_false]
+  sym only => kstep 2; tactic =>
+@{  rename_i count'|}@
+@{  have shift' : count' = 2 := rfl|}@
+@{  simp only [shift',show 2 < 64 by decide,show (2 == (0 : Nat)) = false by decide,|}@
+@{    show (2 == (1 : Nat)) = false by decide,Bool.false_eq_true,ite_true,ite_false]|}@
+@{  intro af' oflag'|}@
+  sym only => kstep 1; tactic =>
+  refine eventually_weaken _ _ _ _ ?_ (linked_width _ j.n small ?_ ?_)
+  · rintro ⟨w,pc⟩ ⟨atPC,mem,⟨sp,@{direction|_}@,saved⟩,hn,hs,hb,_,width⟩
+    refine ⟨atPC,mem,?_,?_,?_,?_,?_,width⟩
+    · exact ⟨congrArg UInt64.toBitVec sp,@{direction.trans df,⟨saved.1,saved.2.1,rfl,saved.2.2.2⟩|⟨saved.1,rfl,saved.2.2⟩}@⟩
+    · simpa (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+        using congrArg UInt64.toBitVec saved.@{2.2.1|2.1}@
+    · have nn := congrArg UInt64.toBitVec hn
+      simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+        @{|length_eq j h}@] at nn
+      rw [nn]
+      @{apply BitVec.eq_of_toNat_eq|}@
+@{      simp [BitVec.toNat_sub]|}@
+@{      omega|}@
+    · simpa (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+        using congrArg UInt64.toBitVec hs
+    · simpa (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+        using congrArg UInt64.toBitVec hb
+  · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl@{|,length_eq j h}@]
+    apply BitVec.eq_of_toNat_eq
+    simp [Nat.shiftLeft_eq]
+    @{omega|}@
+  · rfl
+
+end GenericLasso.Interned.@ARCH@.Driver

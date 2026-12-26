@@ -1,0 +1,103 @@
+module
+
+public import WitnessDriver
+public import PathState
+public import PathShape
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Validate
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+namespace Driver
+
+structure Caller where
+  orig : MachineData
+  ra : Int64
+  base : W
+
+def Caller.Live (k : Caller) (phase : W) (body : Region) (t : MachineData) :=
+  Inside k.orig k.ra k.base phase t ∧ (spill t ⋆ body) t.dmem
+
+def Caller.At (k : Caller) (pc : Nat) (phase : W) (body : Region) (s : MachineState) :=
+  s.pc = code.toExecutable.addrOf pc ∧ k.Live phase body s.data
+
+variable {σ : Type u} {L : Type w} [BEq σ] [LawfulBEq σ] [Inhabited σ]
+
+def Shaped (k : Caller) (j : Job σ L) (phase : W) (R : Region) (s : MachineState) :=
+  k.At @pc:report_after_shape@ phase (j.inputs k.base ⋆ R) s ∧
+  RetU64 s.data (.ofNat 64 j.eligible.toNat)
+
+end Driver
+open Driver
+
+variable {σ : Type u} {L : Type w} [BEq σ] [LawfulBEq σ] [Inhabited σ]
+
+theorem linked_report_shape (k : Caller) (j : Job σ L) (valid : j.Valid) (phase : W) (R : Region)
+    (t : MachineData) (ready : k.Live phase (j.inputs k.base ⋆ R) t) :
+    Eventually (step1 code.toExecutable) (Shaped k j phase R)
+      ⟨t,code.toExecutable.addrOf @pc:report_shape@⟩ := by
+  obtain ⟨inside,mem⟩ := ready
+  have hp := inside.ctx
+  have access := mem
+  rw [sep_comm_l,Job.inputs,sep_assoc] at access
+  obtain ⟨⟨_,roots⟩,⟨_,count⟩,⟨_,stem⟩,⟨_,stemEnd⟩,⟨_,loop⟩,⟨_,loopEnd⟩⟩ := Job.read_paths access
+  let extra := j.paths k.base ⋆ (j.masks k.base ⋆ (j.specAt ⋆ R))
+  have split : j.inputs k.base ⋆ R = j.arrays ⋆ extra := by
+    unfold extra Job.inputs
+    ac_rfl
+  rw [split] at mem
+  have helper := (linked_shape j.ptr j.s.starts j.stem j.loop valid.initial valid.overlap
+    valid.roots valid.stem valid.loop j.roots j.src j.dst extra
+    (code.toExecutable.addrOf @pc:report_after_shape@)).2
+  rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl] at helper
+  @{obtain ⟨bs,len,stack⟩ := Owned.elim mem|rw [spill,emp_sep] at mem}@
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact roots
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact count
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact stem
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact stemEnd
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact loop
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact loopEnd
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  @{case h_mem => tactic => simp (config := {zetaDelta := true});exact stack|}@
+  @{case h_len => exact len|}@
+  kstep 0
+  tactic =>
+  refine eventually_trans _ _ _ _ (helper _ ?_) ?_
+  · refine ⟨⟨?_,@{inside.df|?_}@,?_⟩,?_,?_,?_,?_,?_,?_⟩
+    · @{simp (config := {zetaDelta := true}) [BitVec.toNat_sub];have := inside.align;simp at this;omega|exact inside.align}@
+    @{|· simp (config := {zetaDelta := true})}@
+    · simp (config := {zetaDelta := true}) [Owned.zero,emp_sep]
+      @{exact Mem.storeInt_sep _ 8 _ _ _ ⟨stack,len⟩ _|exact mem}@
+    all_goals simp (config := {zetaDelta := true}) [ArgU64,Job.stemEnd,Job.loopEnd,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  rintro ⟨u,pc⟩ ⟨hpc,⟨sp,@DF@ saved,post⟩,r⟩
+  simp (config := {zetaDelta := true}) [Owned.zero,emp_sep] at sp post
+  @{rw [BitVec.sub_add_cancel] at sp|}@
+  have inside' : Inside k.orig k.ra k.base phase u := inside.savedRegs saved sp @FWD@
+  refine .done _ ⟨⟨hpc,inside',?_⟩,r⟩
+  rw [inside.spill_eq inside',split]
+  @{exact post|rw [spill,emp_sep];exact post}@
+
+end GenericLasso.Interned.@ARCH@.Path

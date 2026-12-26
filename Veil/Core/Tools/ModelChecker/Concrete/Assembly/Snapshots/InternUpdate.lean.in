@@ -1,0 +1,118 @@
+module
+
+public import InternProbe
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLace.Native.Snapshots.@ISA@
+open InternImage Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {s : MachineData} {d : Table} {p : W} {t : MachineState}
+  {xs : List Node} {ys : Payload}
+
+/-- Three return instructions follow the existing-key, successful-insertion
+and no-capacity paths respectively. -/
+def Finish (s : MachineData) (m : Mem 64) (key : W) (u : MachineState) :=
+  (u.pc = code.toExecutable.addrOf (@pc:intern_known@ + 2) ∨
+   u.pc = code.toExecutable.addrOf (@pc:intern_full@ - 1) ∨
+   u.pc = code.toExecutable.addrOf (@pc:intern_full@ + 2)) ∧ u.data.dmem = m ∧
+  GenericLace.Native.@ISA@.frame s u.data ∧ RetU64 u.data key
+
+theorem existing {ptr key : W} (word : Cell (ptr+16) key s.dmem)
+    (h : Cursor s d.addr p (bytes ys) (bucket d ys) ptr @pc:intern_known@ t) :
+    Run t (Finish s s.dmem key) := by
+  rcases t with ⟨a,pc⟩
+  rcases h with ⟨⟨here,hm,fr,_,_,_,_⟩,hc⟩
+  dsimp only at here hm hc
+  subst pc
+  rw [← hm] at word
+  obtain ⟨_,mem⟩ := word
+  unfold Run
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hc]; exact mem
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨.inl rfl,hm,fr,?_⟩
+  simp (config := {zetaDelta := true}) [RetU64,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+theorem absent (r : Readable d p xs ys s.dmem)
+    (h : Cursor s d.addr p (bytes ys) (bucket d ys) 0 @pc:intern_absent@ t)
+    (space : d.next ≠ d.stop → Writable d p xs ys s.dmem) :
+    Run t (Finish s (if d.next = d.stop then s.dmem else install d p xs ys s.dmem)
+      (if d.next = d.stop then 0 else d.next)) := by
+  rcases t with ⟨a,pc⟩
+  rcases h with ⟨⟨here,hm,fr,hd,hp,_,hh⟩,_⟩
+  dsimp only at here hm hd hp hh
+  subst pc
+  rw [← hm] at r space
+  obtain ⟨_,_,_,_,⟨_,idx⟩,⟨_,key⟩,⟨_,cap⟩,⟨_,l⟩,_⟩ := r
+  unfold Run
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hd]; exact key
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hd]; exact cap
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i chk@{ _|}@
+  have full : (chk == @{BitVec.zero 64|0}@) = true ↔ d.next = d.stop := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      @{BitVec.zero,BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@]
+  simp only [full]
+  split
+  · sym only => kstep 1; tactic =>
+    exact .done _ ⟨.inr (.inr rfl),hm,fr,rfl⟩
+  rename_i room
+  obtain ⟨_,_,_,⟨_,w0⟩,⟨_,w1⟩,⟨_,w2⟩,⟨_,w3⟩,⟨_,w4⟩⟩ := space room
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hh]; exact l
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hd]; exact idx
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact w0
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hp,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact w1
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hp,hh,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact w2
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hp,hh,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact w3
+  case h_len => exact Int.toBytes_length _ _
+  kstep @{3|2}@
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hp,hd,hh,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact w4
+  case h_len => exact Int.toBytes_length _ _
+  kstep @{0|1}@
+  tactic =>
+  refine .done _ ⟨.inr (.inl rfl),?_,fr,?_⟩
+  all_goals simp (config := {zetaDelta := true}) [RetU64,hp,hd,hh,hm,install,write,
+    BitVec.ofInt_ofBytes_toBytes 64 8 rfl@{, BitVec.add_comm|}@]
+
+  @{rw [show BitVec.ofNat 64 ((d.next.toNat + 8) % 18446744073709551616) = d.next + 8#64 by
+    apply BitVec.eq_of_toNat_eq; simp]
+  simp|}@
+
+end GenericLace.Native.Snapshots.@ISA@

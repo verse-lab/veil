@@ -1,0 +1,67 @@
+module
+
+public import CrossApi
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Cross
+open GenericLasso.Interned.Boundary GenericLace.Native DijkstraImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+
+/-- Dijkstra has one nonterminal return. Once a row is supplied, the
+packed labels and successor cursors must be advanced before dispatch. -/
+def nextPC (phase : W) : Int64 :=
+  letI := layout
+  if phase = 1 then code.toExecutable.addrOf @pc:cross_retain@
+  else code.toExecutable.addrOf @pc:cross_root@
+
+@ABI_PROOFS@
+
+attribute [local instance] DijkstraImage.layout
+
+variable {p phase top frame v : W} {t : MachineData} {ra : Int64} {R : Loop.Region}
+
+theorem linked_entry (call : Entry t ra p 0 top R) :
+    Eventually (step1 code.toExecutable) (AtRoot t ra p 0 top top R) (entry t) := by
+  have enter := (abi_entry ra p 0 top R).2
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at enter
+  exact enter t call
+
+theorem linked_reply (call : Entry t ra p 1 top R) :
+    Eventually (step1 code.toExecutable) (AtRetain t ra p 1 top top R) (entry t) := by
+  have enter := (abi_entry ra p 1 top R).2
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at enter
+  exact enter t call
+
+theorem linked_return {u : MachineState} (h : AtReturn t ra p phase top frame R v u) :
+    Eventually (step1 code.toExecutable) (Returned t ra p v frame R) u := by
+  rcases u with ⟨u,pc⟩
+  rcases h with ⟨hpc,active,value⟩
+  have leave := (abi_return t ra p phase top frame v R).2
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at leave
+  dsimp only at hpc
+  subst pc
+  exact leave u ⟨active,value⟩
+
+theorem linked_empty {u : MachineState}
+    (h : u.pc = code.toExecutable.addrOf @pc:cross_empty@ ∧
+      Active t ra p phase top frame R u.data) :
+    Eventually (step1 code.toExecutable) (Returned t ra p 0 frame R) u := by
+  rcases u with ⟨u,pc⟩
+  rcases h with ⟨hpc,active⟩
+  have leave := (abi_empty t ra p phase top frame R).2
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at leave
+  dsimp only at hpc
+  subst pc
+  exact leave u active
+
+#print axioms linked_entry
+#print axioms linked_return
+#print axioms linked_empty
+end GenericLasso.Interned.@ARCH@.Cross

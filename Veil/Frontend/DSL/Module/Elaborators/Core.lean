@@ -7,6 +7,7 @@ public meta import Veil.Frontend.DSL.Module.Syntax
 public meta import Veil.Frontend.DSL.Infra.EnvExtensions
 public meta import Veil.Frontend.DSL.Module.Util
 public meta import Veil.Frontend.DSL.Module.Util.ExecutionWorkflow
+public meta import Veil.Frontend.DSL.Module.Util.Assembly
 public meta import Veil.Util.StreamingInfo
 public meta import Veil.Frontend.DSL.Action.Elaborators
 public meta import Veil.Frontend.DSL.State.SubState
@@ -14,6 +15,7 @@ public meta import Veil.Frontend.DSL.State.ConcreteRegistry
 public meta import Veil.Frontend.DSL.State.Instances
 public meta import Veil.Core.UI.Trace.TraceDisplay
 public meta import Veil.Core.Tools.ModelChecker.Concrete.Checker
+public meta import Veil.Core.Tools.ModelChecker.Concrete.LaceInput
 public meta import Veil.Core.Tools.ModelChecker.Simulation
 public meta import Veil.Frontend.DSL.Action.Extract
 public meta import Veil.Frontend.DSL.Module.Util.Enumeration
@@ -22,6 +24,7 @@ public meta import Veil.Util.Multiprocessing
 public meta import Veil.Frontend.DSL.Module.AssertionInfo
 public import Veil.Core.Tools.LivenessMC.Interface
 public meta import Veil.Core.Tools.LivenessMC.Runtime
+public meta import Veil.Core.Tools.LivenessMC.LassoInput
 
 public meta section
 
@@ -751,6 +754,58 @@ private def mkExecutionCall (em : ExecutableModule) (config : ModelCheckerConfig
       let $th : $(mkIdentWithModName em theoryName) $instSortArgs* := $theoryTerm
       $call))
 
+/-- A shell argument in the suggested command. Model paths can contain spaces. -/
+private def assemblyArg (s : String) : String :=
+  "'" ++ s.replace "'" "'\\''" ++ "'"
+
+private def assemblyScript : CommandElabM String := do
+  let script := "Veil/Core/Tools/Assembly/lace.py"
+  return if ← System.FilePath.pathExists script then script else ".lake/packages/veil/" ++ script
+
+/-- Keep the model and its choice of fingerprint independent of the submission.
+The ISA-specific theorem is elaborated separately, with the linked bytes in scope. -/
+@[command_elab Veil.modelCheckAssembly]
+def elabModelCheckAssembly : CommandElab := fun stx => withStreamingInfo stx do
+  let `(#model_check assembly $inst:term $[$th?]? $[as $name?]? $cfg:optConfig) := stx
+    | throwUnsupportedSyntax
+  unless (Lean.Parser.Tactic.getConfigItems cfg).isEmpty do
+    throwErrorAt cfg "Assembly targets use sequential Lace with Nat fingerprints and no depth limit. \
+      Omit the checker options and use `as name` to name this instance."
+  let mod ← getCurrentModule (errMsg := "Use #model_check assembly inside a Veil module.")
+  mod.throwIfSpecNotFinalized
+  let th ← getTheoryTerm "#model_check assembly" th? mod inst
+  let name := name?.getD (mkIdent `assemblyModel)
+  let decl := (← getCurrNamespace) ++ name.getId
+  if (← getEnv).contains decl then
+    throwErrorAt name "The declaration '{decl}' already exists. Use `as name` to choose another name."
+  mod.ensureExecutableModelCheckerDefinitions
+  let em ← mod.toExecutableModule
+  let model ← mkExecutionCall em {} (← `(__veil_instantiation% $inst)) th fun ctx => do
+    let picks ← mkPickSourceTerm em ctx.instSortArgs ctx.theoryArg
+    `($(mkIdent ``LaceSpec.capture) $(ctx.sysWithoutLog) $(ctx.searchParams) (fun _ => $picks))
+  elabVeilCommand (← `(command| def $name := $model))
+  if (← get).messages.hasErrors then return
+  let script ← assemblyScript
+  let source := assemblyArg (← getFileName)
+  let labels := String.intercalate ", " em.actionLabels.toList
+  let mode := if veil.assembly.proofOnly.get (← getOptions) then "Proof target only."
+    else "Running the assembly FIFO with trusted compiled Veil actions and safety checks."
+  let folder := (System.FilePath.mk script).parent.get!
+  let setup ← Assembly.workspace folder decl false
+    s!"python3 {script} init {source} {assemblyArg decl.toString}"
+  logInfo m!"Assembly proof task for {decl} (sequential Lace). {mode}\n\n\
+    theorem linked_correct :\n  letI := LaceImage.layout\n  let initial := LaceTarget.roots.map Submission.pack\n  \
+    encoding (prog LaceImage.code) = some LaceImage.bytes ∧\n  \
+    MatchesLace {decl} initial.length (Returns (prog LaceImage.code) Submission.keys initial)\n\n\
+    For every 64-bit fuel value the decoded result must equal sequential Lace, including the trace and picks.\n\
+    Actions in declaration order: {labels}\n\n\
+    {setup}\n\
+    Implement the ordered actions and safety checks in optimized x86-64 or ARM64 assembly and prove their equivalence in Lean. \
+    Keep the generated target fixed. Compute successors at runtime and preserve all initial states and duplicates."
+  Assembly.run mod stx em.actionLabels.toList folder none fun bridge =>
+    `(($(mkIdent `Veil.ModelChecker.Concrete.Assembly.findReachableThen)
+      $bridge $(mkIdent decl) : _ → _ → _ → _ → IO _))
+
 /-- Build the core model checker call syntax (without parallel config). -/
 private def mkModelCheckerCall (em : ExecutableModule) (config : ModelCheckerConfig) (fingerprintType seenSet : Term)
     (instantiation theoryTerm : Term) : CommandElabM Term :=
@@ -924,6 +979,13 @@ private def routeTerm (route : LivenessMC.Route) : Term :=
     | .fair => ``LivenessMC.Route.fair
     | .interned => ``LivenessMC.Route.interned
 
+private def mkLivenessProperties (em : ExecutableModule) (instSortArgs : Array Term)
+    (properties : Array TemporalProperty) : CommandElabM (Array Term) := do
+  properties.mapM fun lp =>
+    `($(mkIdentWithModName em (toTemporalAstName lp.name))
+      ($theoryIdent $instSortArgs*) ($stateIdent ($fieldConcreteDispatcher $instSortArgs*))
+      $instSortArgs* ($fieldConcreteDispatcher $instSortArgs*))
+
 /-- Build a liveness call with the same continuation interface as the other runners. -/
 private def mkLivenessCheckerCall (em : ExecutableModule) (instTerm theoryTerm : Term)
     (properties : Array TemporalProperty) (route : LivenessMC.Route)
@@ -932,10 +994,7 @@ private def mkLivenessCheckerCall (em : ExecutableModule) (instTerm theoryTerm :
   let instSortArgs := ectx.instSortArgs
   let sys := ectx.sysWithoutLog
   let sp := ectx.searchParams
-  let props ← properties.mapM fun lp =>
-    `($(mkIdentWithModName em (toTemporalAstName lp.name))
-      ($theoryIdent $instSortArgs*) ($stateIdent ($fieldConcreteDispatcher $instSortArgs*))
-      $instSortArgs* ($fieldConcreteDispatcher $instSortArgs*))
+  let props ← mkLivenessProperties em instSortArgs properties
   let checkAll := mkIdent ``Veil.LivenessMC.checkAllWithProgress
   -- `ndfs` takes its certificate from the `finite_reach_by` tactic, the other routes by instance.
   let runCall ← match finiteReachBy with
@@ -968,6 +1027,57 @@ private def selectLivenessProperties (mod : Module) (selection : Array (TSyntax 
       throwErrorAt nameStx "`{name}` is named twice."
     wanted := wanted.push name
   return properties.filter (fun lp => wanted.contains lp.name)
+
+@[command_elab Veil.temporalCheckAssembly]
+def elabTemporalCheckAssembly : CommandElab := fun stx => withStreamingInfo stx do
+  let selection : Array (TSyntax `propertyName) := stx[1].getArgs.map (⟨·⟩)
+  let inst : Term := ⟨stx[3]⟩
+  let theoryTermOpt : Option Term := if stx[4].isNone then none else some ⟨stx[4][0]⟩
+  let name := if stx[5].isNone then mkIdent `temporalAssemblyModel else ⟨stx[5][1]⟩
+  unless (Lean.Parser.Tactic.getConfigItems stx[6]).isEmpty do
+    throwErrorAt stx[6] "Temporal assembly uses Lasso's fairness router. Omit the checker options."
+  let mod ← getCurrentModule (errMsg := "Use #temporal_check assembly inside a Veil module.")
+  mod.throwIfSpecNotFinalized
+  let properties ← selectLivenessProperties mod selection
+  let th ← getTheoryTerm "#temporal_check assembly" theoryTermOpt mod inst
+  let decl := (← getCurrNamespace) ++ name.getId
+  if (← getEnv).contains decl then
+    throwErrorAt name "The declaration '{decl}' already exists. Use `as name` to choose another name."
+  warnAboutTransitions mod
+  mod.ensureExecutableModelCheckerDefinitions
+  let em ← mod.toExecutableModule
+  let model ← mkExecutionCall em {} (← `(__veil_instantiation% $inst)) th
+      (includeSafetyAndDeadlock := false) fun ctx => do
+    let props ← mkLivenessProperties em ctx.instSortArgs properties
+    `($(mkIdent ``LassoSpec.capture) $(ctx.sysWithoutLog) $(ctx.searchParams) [$props,*])
+  elabVeilCommand (← `(command| def $name := $model))
+  if (← get).messages.hasErrors then return
+  let script ← assemblyScript
+  let source := assemblyArg (← getFileName)
+  let props := String.intercalate ", " (properties.map fun p => p.name.toString).toList
+  let workspace := script.replace "Assembly/lace.py" "Assembly/workspace.py"
+  let mode := if veil.assembly.proofOnly.get (← getOptions) then "Proof target only."
+    else "Running the verified Lasso routines with a trusted compiled model and adapter."
+  let folder := (System.FilePath.mk script).parent.get!
+  let setup ← Assembly.workspace folder decl true
+    s!"python3 {workspace} {source} {assemblyArg decl.toString} --temporal"
+  logInfo m!"Temporal assembly proof task for {decl}. {mode}\n\
+    Properties in declaration order: {props}\nActions: {String.intercalate ", " em.actionLabels.toList}\n\n\
+    {setup}\n\
+    For a verified model plug-in, implement the actions and property callbacks on demand. \
+    Supply LassoTarget.Implementation and prove the linked bytes match the Kraken program. \
+    See AGENT.md for the proof build and both architectures."
+  Assembly.run mod stx em.actionLabels.toList folder
+      (some properties.size) fun bridge => do
+    mkExecutionCall em {} (← `(__veil_instantiation% $inst)) th
+        (includeSafetyAndDeadlock := false) fun ctx => do
+      let terms ← mkLivenessProperties em ctx.instSortArgs properties
+      let runCall ← `($(mkIdent `Veil.LivenessMC.Assembly.checkAllWithProgress)
+        $bridge $(ctx.sysWithoutLog) $(ctx.searchParams) [$terms,*] progressInstanceId cancelToken)
+      `(fun (_ : Option Veil.ModelChecker.ParallelConfig) (progressInstanceId : Nat)
+            (cancelToken : IO.CancelToken) (finish : Lean.Json → IO _) => do
+          let result ← $runCall:term
+          finish result)
 
 @[command_elab Veil.livenessCheck, incremental]
 def elabLivenessCheck : CommandElab := fun stx => withStreamingInfo stx do

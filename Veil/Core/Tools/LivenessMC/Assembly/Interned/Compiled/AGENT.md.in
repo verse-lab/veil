@@ -1,0 +1,44 @@
+# Implement @MODEL@ for the linked interned Lasso checker
+
+Read `@SOURCE@` and `LassoTarget.lean`. Keep that file and each
+`Check.lean` unchanged. The theorem `LassoTarget.linked_correct` fixes
+the model, property selection, state constraints, exact counts and ordered
+witnesses. It also gives Veil's semantic guarantee for each property.
+
+1. Read `@BASE@/Outer/README.md` and the target architecture's `Check.lean`.
+   Inspect `OuterInstalled.lean` and `OuterComplete.lean` in the proof build.
+   Follow `Start` for each selected property to the pruning or crossing ABI.
+2. Write model-specific code in `Actions.s` for the target architecture.
+   The linker supplies the `lasso_model` label after the fixed checker.
+   Use the same code for every selected property. Compute initial states,
+   labelled successors, property atoms and marks on demand. Preserve repeated
+   outcomes and their order. Never precompute the graph, answer or witness.
+3. Put shared lemmas in `Common.lean`. In each `Proof.lean`, supply a closed
+   `implementation : LassoTarget.Implementation`. Supply a Kraken program
+   for the model, the combined layout, initial machine states, output
+   locations, storage bounds, proofs of the model callbacks and transfers,
+   and finiteness. Do not assume that the model code works.
+4. Prove `bound : LassoTarget.Matches implementation ProviderBytes.address
+   ProviderBytes.bytes` against the extracted instructions. The verifier
+   instantiates the fixed theorem and checks its axioms. No `sorry`, new
+   axioms or `native_decide`. This is a separate model proof. The default
+   compiled-model command does not install your submission.
+
+## Check from the project root on Linux
+
+Run the following once for the native target. On x86-64 add
+`--arm-sysroot "$SYSROOT"` with an AArch64 Linux sysroot and put
+`qemu-aarch64` on PATH to build both proofs. Set `LASSO_BUILD` to the
+printed build directory containing `X64` or `Arm64`.
+
+```sh
+python3 -B @BASE@/Linked/check.py
+export LASSO_BUILD=/path/to/printed/build/directory
+@CHECK@ --arch x86_64
+@CHECK@ --arch arm64
+```
+
+Append `--until target` to check the generic theorem specialized to your
+model before writing any assembly. Append `--until image` to link your
+assembly and inspect `ProviderBytes.lean`. Only the full check verifies the
+model proof. Use a fresh trusted proof build when the checker changes.

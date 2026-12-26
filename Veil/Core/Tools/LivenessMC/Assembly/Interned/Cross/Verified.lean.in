@@ -1,0 +1,219 @@
+module
+
+public import CrossDispatchRun
+public import CrossPop
+public import CrossRoots
+public import CrossMerge
+public import CrossRequest
+public import CrossRetain
+import all Lasso.SCC.DijkstraSCC
+import all Kraken.Separation
+import Lean
+
+/-! Lift each path of Dijkstra's DFS to machine steps. The only external
+transition is expansion of a newly discovered vertex. A recursive call
+may resume with a different provider stack and private memory. -/
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Cross
+open GenericLasso.Interned.Cross GenericLace.Native Lasso DijkstraImage Loop
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Std.ExtHashMap
+
+set_option maxHeartbeats 8000000
+set_option maxRecDepth 8192
+attribute [local instance] DijkstraImage.layout
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [Inhabited σ]
+    [LawfulBEq σ] [LawfulHashable σ] {port : Port σ} {image : Executable} {g : Graph σ}
+
+private def Add (port : Port σ) (image : Executable) (g : Graph σ) :=
+  let c := port.arena
+  ∀ {a : DijkstraAux σ} {fs : List (Step σ)} {q : σ} {ms : Std.HashSet Nat}
+    {t ra phase top R ext s},
+    Invariant c a fs → q ∈ c.d.keys → dijkstraGetStatus a q = .unknown →
+    port.admit ext t ra →
+    AtPush t ra c.pass phase top (c.frame fs.length) (c.loop g.count a fs (R ⋆ ext))
+      (c.ptr q) (.ofNat 64 (marksToBitmask ms)) s →
+    Eventually (step1 image) (fun u => ∃ t' ra' ext', port.admit ext' t' ra' ∧
+      AtDispatch t' ra' c.pass 1 (c.frame fs.length) (c.frame fs.length)
+        (c.loop g.count (dijkstraPush a q ms).1 (g.frame q a.live.size (marksToBitmask ms)::fs)
+          (R ⋆ ext')) u) s
+
+omit [LawfulBEq σ] [LawfulHashable σ] in
+private theorem mark_fit {c : Search σ} {a : DijkstraAux σ} {f : Step σ} {fs : List (Step σ)}
+    (inv : Invariant c a (f::fs)) (more : f.idx < f.succ.size) :
+    marksToBitmask f.succMarks[f.idx]! < 2 ^ 64 := by
+  have row := inv.rows f List.mem_cons_self
+  have ix : f.idx < f.succMarks.size := by rw [row.labels]; exact more
+  rw [getElem!_pos f.succMarks f.idx ix]
+  exact row.bits _ (Array.getElem_mem ix)
+
+private theorem follows
+    (embed : ∀ post s, Eventually (step1 code.toExecutable) post s → Eventually (step1 image) post s)
+    (legal : Legal port.arena g) (push : Add port image g)
+    {answer : Answer σ} {roots : List σ} {a : DijkstraAux σ} {fs : List (Step σ)}
+    (trace : Trace g answer roots a fs) :
+    let c := port.arena
+    ∀ {base tail ext t ra phase top s},
+      roots ⊆ c.d.keys → roots.length < 2 ^ 61 →
+      Invariant c a fs → port.admit ext t ra →
+      LoopHead t ra c.pass phase top (c.cursor fs)
+        (c.loop g.count a fs ((c.unread base roots ⋆ tail) ⋆ ext)) fs s →
+      Eventually (step1 image) (returned port answer) s := by
+  let c := port.arena
+  have zero : c.cursor [] = c.dfs := by simp [Search.cursor,Search.frame,Stack.endAt]
+  have first : c.frame 0 = c.dfs := zero
+  have empty : marksToBitmask (Std.HashSet.emptyWithCapacity 0) = 0 := by simp [marksToBitmask]
+  unfold Add at push
+  induction trace with
+  | @empty a eq =>
+    intro _ base tail ext t ra phase top s _ _ inv admit start
+    rw [zero,sep_assoc (c.unread _ _)] at start
+    subst answer
+    refine eventually_weaken _ _ _ _ ?_ (embed _ _ (linked_exhausted start))
+    intro z ret
+    rw [←sep_assoc (c.unread _ _)] at ret
+    exact ⟨ext,t,ra,g.count,_,admit,legal.marks,inv,ret⟩
+  | @skip q roots a old _ ih =>
+    intro _ base tail ext t ra phase top s keys len inv admit start
+    rw [zero,sep_assoc (c.unread _ _)] at start
+    have go := linked_root inv (keys List.mem_cons_self) len start
+    dsimp only at go
+    rw [ite_eq_right old,←sep_assoc (wordAt base _),←sep_assoc (c.unread _ _)] at go
+    refine eventually_trans _ _ _ _ (embed _ _ go) ?_
+    intro z ret
+    refine ih (phase := phase) (top := top) (base := base+8) (tail := wordAt base (c.ptr q) ⋆ tail) (fun _ m => keys (List.mem_cons_of_mem _ m)) (by simp at len;omega) inv admit ?_
+    rw [zero]
+    exact ret
+  | @root q roots a fresh _ ih =>
+    intro _ base tail ext t ra phase top s keys len inv admit start
+    have hq := keys List.mem_cons_self
+    rw [zero,sep_assoc (c.unread _ _)] at start
+    have go := linked_root inv hq len start
+    dsimp only at go
+    rw [ite_eq_left fresh,←sep_assoc (wordAt base _),←sep_assoc (c.unread _ _)] at go
+    refine eventually_trans _ _ _ _ (embed _ _ go) ?_
+    intro z atPush
+    have add := push (ms := Std.HashSet.emptyWithCapacity 0) inv hq fresh admit
+      (R := c.unread (base+8) roots ⋆ (wordAt base (c.ptr q) ⋆ tail)) (s := z)
+      (phase := phase) (top := top)
+    rw [empty,List.length_nil,first] at add
+    refine eventually_trans _ _ _ _ (add atPush) ?_
+    rintro u ⟨t',ra',ext',admit',got⟩
+    have h := inv.push hq fresh (Std.HashSet.emptyWithCapacity 0)
+      (by rw [empty];decide) (legal.row hq a.live.size 0) rfl rfl
+    refine ih (fun _ m => keys (List.mem_cons_of_mem _ m)) (by simp at len;omega)
+      h admit' (base := base+8) (tail := wordAt base (c.ptr q) ⋆ tail)
+      (phase := 1) (top := c.dfs) ?_
+    rw [show c.cursor [g.frame q a.live.size 0] = c.dfs from first]
+    exact got
+  | @dead roots a fs f more known _ ih =>
+    intro _ base tail ext t ra phase top s keys len inv admit start
+    have go := linked_edge inv more start
+    dsimp only at go
+    rw [known] at go
+    exact eventually_trans _ _ _ _ (embed _ _ go)
+      (fun z ret => ih (base := base) (tail := tail) (phase := phase) (top := top)
+        keys len (inv.bump more) admit ret)
+  | @child roots a fs f more fresh _ ih =>
+    intro _ base tail ext t ra phase top s keys len inv admit start
+    have hq := (inv.rows f List.mem_cons_self).closed _ (Array.getElem_mem more)
+    have go := linked_edge inv more start
+    dsimp only at go
+    rw [fresh] at go
+    refine eventually_trans _ _ _ _ (embed _ _ go) ?_
+    intro z atPush
+    have add := push (ms := f.succMarks[f.idx]!) (inv.bump more) hq fresh admit
+      (R := c.unread base roots ⋆ tail) (phase := phase) (top := top) (s := z) atPush
+    refine eventually_trans _ _ _ _ add ?_
+    rintro u ⟨t',ra',ext',admit',got⟩
+    have h := (inv.bump more).push hq fresh _ (mark_fit inv more)
+      (legal.row hq a.live.size (marksToBitmask f.succMarks[f.idx]!)) rfl rfl
+    exact ih (base := base) (tail := tail) (phase := 1) (top := c.frame (advance f::fs).length)
+      keys len h admit' got
+  | @merge roots a fs b f more live update _ ih =>
+    intro _ base tail ext t ra phase top s keys len inv admit start
+    have go := linked_edge inv more start
+    dsimp only at go
+    rw [live] at go
+    refine eventually_trans _ _ _ _ (embed _ _ go) ?_
+    intro z atUpdate
+    have run := linked_merge (inv.bump more) live (mark_fit inv more) legal.marks update atUpdate
+    have h := (inv.bump more).merge live g.count _ (mark_fit inv more)
+    rw [update] at h
+    exact eventually_trans _ _ _ _ (embed _ _ run)
+      (fun _ ret => ih (base := base) (tail := tail) (phase := phase) (top := top)
+        keys len h admit ret)
+  | @hit roots a fs b f more live update eq =>
+    intro _ base tail ext t ra phase top s _ _ inv admit start
+    subst answer
+    have go := linked_edge inv more start
+    dsimp only at go
+    rw [live] at go
+    refine eventually_trans _ _ _ _ (embed _ _ go) ?_
+    intro z atUpdate
+    have run := linked_merge (inv.bump more) live (mark_fit inv more) legal.marks update atUpdate
+    have h := (inv.bump more).merge live g.count _ (mark_fit inv more)
+    rw [update] at h
+    refine eventually_trans _ _ _ _ (embed _ _ run) ?_
+    intro v leave
+    refine eventually_weaken _ _ _ _ ?_ (embed _ _ (linked_return leave))
+    intro w ret
+    exact ⟨ext,t,ra,g.count,_,admit,legal.marks,advance f,fs,rfl,rfl,h,ret⟩
+  | @pop roots a fs f endRow _ ih =>
+    intro _ base tail ext t ra phase top s keys len inv admit start
+    refine eventually_trans _ _ _ _ (embed _ _ (linked_end inv endRow start)) ?_
+    intro z atPop
+    exact eventually_trans _ _ _ _ (embed _ _ (linked_pop inv endRow atPop))
+      (fun _ ret => ih keys len inv.retire.1 admit ret)
+
+/-- For a previously unvisited vertex, the machine itself inserts the
+live slot and the new Dijkstra root before asking for the row. The
+provider receives no ownership of older frames or open roots. -/
+private theorem add_vertex
+    (embed : ∀ post s, Eventually (step1 code.toExecutable) post s → Eventually (step1 image) post s)
+    (degree : ∀ q ∈ port.arena.d.keys, (g.expand q).1.size ≤ port.arena.d.degree)
+    (supply : Supplies port image g) :
+    Add port image g := by
+  intro a fs q ms t ra phase top R ext s inv hq fresh admit head
+  have work := linked_push_request (ms := ms) inv hq fresh head
+  refine eventually_trans _ _ _ _ (embed _ _ work) ?_
+  intro u ret
+  refine eventually_trans _ _ _ _ (supply q hq admit inv.room ret) ?_
+  rintro z ⟨pc,ext',link,allowed,reply⟩
+  rw [pc]
+  refine eventually_weaken _ _ _ _ ?_
+    (embed _ _ (linked_retain (g := g) (ms := ms) inv (degree q hq) reply))
+  exact fun _ arrived => ⟨z.data,link,ext',allowed,arrived⟩
+
+/-- All roots, exploration order and terminal state come from the
+reference Dijkstra DFS. The machine is free to call out to another
+part of the same executable for the expansion of a single vertex. -/
+theorem run_search {roots : List σ} {z : MachineState} (port : Port σ)
+    (embed : ∀ post s, Eventually (step1 code.toExecutable) post s → Eventually (step1 image) post s)
+    (finite : FiniteReach roots g.succs)
+    (coherent : ExpandCoherent g.succs g.marks g.expand)
+    (bound : ∀ q v, ∀ i ∈ g.marks q v, i < g.count)
+    (input : called port image g roots z) :
+    Eventually (step1 image) (returned port (g.result roots)) z := by
+  let c := port.arena
+  obtain ⟨keys,len,marks,closed,degree,supply,pc,base,ext,link,admit,call⟩ := input
+  have legal : Legal c g := ⟨marks,coherent,bound,closed,degree⟩
+  have push : Add port image g := add_vertex embed degree supply
+  rw [pc]
+  refine eventually_trans _ _ _ _ (embed _ _ (linked_entry call)) ?_
+  intro u ret
+  refine follows embed legal push (g.trace roots coherent finite) (tail := emp)
+    (phase := 0) (top := c.dfs) (base := base) keys len (.initial _) admit ?_
+  have zero : c.cursor [] = c.dfs := by simp [Search.cursor,Search.frame,Stack.endAt]
+  rw [zero,sep_emp]
+  exact ret
+
+open Lean in
+run_meta do
+  let used ← collectAxioms ``run_search
+  unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+    throwError "Unexpected axioms in run_search: {used}"
+  IO.println s!"{(``run_search)} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Cross

@@ -1,0 +1,111 @@
+module
+
+public import NativeBranches
+import all Lasso.InternNat.Check
+import all Kraken.Separation
+import Kraken.SeparationMem
+
+/-! Functional readback from register and memory values. Neither the
+search state nor the abstract table is an input to these functions. -/
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Native
+open GenericLace.Native Lasso Lasso.InternNat GenericLasso.Interned.Outer
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Std.ExtHashMap
+open GenericLasso.Interned.Stack (endAt endAt_succ)
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 16384
+
+def load (m : Mem 64) (p : W) : Option W := (m.loadInt p 8).map (BitVec.ofInt 64)
+
+theorem load_cell {m : Mem 64} {p v : W} (h : Cell p v m) : load m p = some v := by
+  obtain ⟨R,mem⟩ := h
+  rw [load, Mem.loadInt_sep _ _ 8 R m mem (Int.toBytes_length _ _) (by decide),
+    Option.map_some,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+variable {σ : Type} [BEq σ] [Hashable σ] (out : Output σ) (m : Mem 64)
+
+def vertex (p : W) : Option Vertex := (load m p).bind out.read
+
+def vector : W → Nat → Option (List Vertex)
+  | _, 0 => some []
+  | p, n+1 => do
+    let x ← vertex out m p
+    let xs ← vector (p+8) n
+    return x::xs
+
+def span (base top : W) : Option (List Vertex) := do
+  let p ← load m base
+  let q ← load m top
+  vector out m p ((q-p).toNat / 8)
+
+def resolve (v : Vertex) : Option (σ × Nat) := do
+  let key ← load m (endAt out.pool.states v.1 8)
+  let s ← out.unkey key
+  return (s,v.2)
+
+variable {out m}
+
+theorem vector_read {vs : List Vertex} {ptr : Vertex → W} {p : W} {R : Mem 64 → Prop}
+    (ok : ∀ v ∈ vs, out.read (ptr v) = some v)
+    (mem : (wordsAt p (vs.map ptr) ⋆ R) m) :
+    vector out m p vs.length = some vs := by
+  induction vs generalizing p R with
+  | nil => rfl
+  | cons v vs ih =>
+    rw [List.map_cons,wordsAt,sep_assoc] at mem
+    have head : vertex out m p = some v := by
+      rw [vertex,load_cell (v := ptr v) ⟨_,mem⟩]
+      exact ok v List.mem_cons_self
+    rw [sep_comm_l] at mem
+    have rest := ih (fun x hx => ok x (List.mem_cons_of_mem _ hx)) mem
+    simp only [vector, List.length_cons, head, Option.bind_eq_bind, Option.bind, rest]; rfl
+
+theorem span_read {vs : List Vertex} {ptr : Vertex → W} {p a b : W} {R : Mem 64 → Prop}
+    (base : Cell a p m) (top : Cell b (endAt p vs.length 8) m)
+    (fit : vs.length < 2^60)
+    (ok : ∀ v ∈ vs, out.read (ptr v) = some v)
+    (mem : (wordsAt p (vs.map ptr) ⋆ R) m) :
+    span out m a b = some vs := by
+  have width : (endAt p vs.length 8-p).toNat / 8 = vs.length := by
+    have bound : vs.length * (8 : W).toNat < 2^64 := by change vs.length*8 < 2^64; omega
+    rw [endAt,BitVec.add_comm,BitVec.add_sub_cancel,BitVec.toNat_mul,BitVec.toNat_ofNat,
+      Nat.mod_eq_of_lt (by omega : vs.length < 2^64), Nat.mod_eq_of_lt bound]
+    exact Nat.mul_div_cancel _ (by decide : 0 < 8)
+  simp only [span,load_cell base,load_cell top,Option.bind_eq_bind, Option.bind, width]
+  exact vector_read ok mem
+
+theorem word_read {xs : List W} {i : Nat} {p : W} {R : Mem 64 → Prop}
+    (hi : i < xs.length) (mem : (wordsAt p xs ⋆ R) m) :
+    load m (endAt p i 8) = some xs[i] := by
+  induction xs generalizing i p R with
+  | nil => simp at hi
+  | cons x xs ih =>
+    rw [wordsAt,sep_assoc] at mem
+    cases i with
+    | zero =>
+      rw [endAt,show BitVec.ofNat 64 0 * (8 : W) = 0#64 from rfl,BitVec.add_zero]
+      exact load_cell ⟨_,mem⟩
+    | succ i =>
+      rw [endAt_succ]
+      rw [sep_comm_l] at mem
+      exact ih (by simpa using hi) mem
+
+theorem resolve_read {t : IdTable σ} {v : Vertex} {y : σ × Nat} {R : Mem 64 → Prop}
+    (domain : t.states.toList ⊆ out.pool.domain)
+    (mem : (out.pool.memory t ⋆ R) m)
+    (dec : t.decode? v = some y) :
+    resolve out m v = some y := by
+  unfold IdTable.decode? at dec
+  split at dec
+  · rename_i h
+    cases dec
+    rw [Pool.memory,tableAt,sep_assoc,sep_comm_l] at mem
+    have read := word_read (i := v.1) (by simp; omega) mem
+    rw [List.getElem_append_left (by simpa using h),List.getElem_map,Array.getElem_toList] at read
+    have key := out.inverse t.states[v.1] (domain (by simp))
+    simp only [resolve,read,key,Option.bind_eq_bind,Option.bind]; rfl
+  · contradiction
+
+end GenericLasso.Interned.@ARCH@.Native

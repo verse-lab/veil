@@ -1,0 +1,134 @@
+module
+
+public import ControlResponse
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Controller
+open Veil Paxos GenericLace.Native GenericLace.Native.@ISA@
+open GenericLace.Native.Snapshots.@ISA@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Input Protocol
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] LaceImage.layout
+
+private theorem insert_size (x : Row) (xs : List Row) :
+    (Insertion.insert x xs).length = xs.length ∨
+    (Insertion.insert x xs).length = xs.length + 1 := by
+  induction xs with
+  | nil => exact .inr rfl
+  | cons y ys ih =>
+    cases h : Insertion.order x y <;> simp [Insertion.insert,h]
+    omega
+
+variable {A V Q : Type} {n : Nat} {C : Type} [Ord A] [Ord V]
+  [DecidableEq A] [Inhabited A] [DecidableEq V] [Inhabited V]
+  [DecidableEq Q] [Inhabited Q] [Membership A Q]
+  [DecidableEq C] [Inhabited C] [TSet A C] [Enumeration A]
+  [Std.TransOrd A] [Std.LawfulEqOrd A] [Std.TransOrd V] [Std.LawfulEqOrd V]
+  [Enumeration V] [Enumeration Q] [Enumeration C]
+  [∀ (a : A) (q : Q), Decidable (a ∈ q)]
+  [Repr A] [Repr V] [Display V] [Display Q] [Display C]
+
+local notation "M" => PaxosMsg A V n
+local notation "L" => OrdList M
+local notation "S" => Paxos.State (FieldConcreteType A V Q n L C)
+local notation "R" => Theory A V Q n L C
+local notation "K" => Paxos.Label A V Q n L C
+
+def labels (k : Codec A V) (s : S) :=
+  (Enumeration.allValues : List K).map (encodeAction k s)
+
+def changes (k : Codec A V) (s : S) :=
+  (parameters Q C k).expand (messages k s) (labels k s)
+
+def holds (s : S) :=
+  Invariants R S A V Q n L C (FieldConcreteType A V Q n L C) {} s
+
+def Semantics (src : Program) [Kraken.WellFormedLayout (prog src)] (k : Codec A V) (s : S) :=
+  letI : LogSwitch := ⟨false⟩
+  let model := Paxos.enumerableTransitionSystem A V Q n L C {}
+  model.tr {} s = ⟨decoded k s (changes k s), []⟩ ∧
+  ∃ ok safe : W, (good ok safe ↔ holds s) ∧
+    Effects src (slots k s) (messages k s) (labels k s) (parameters Q C k)
+      (PaxosNative.members Q k) ok safe (changes k s) (fun x => slots k (successor k s x))
+      (fun x => messages k (successor k s x))
+
+theorem effects (k : Codec A V) (ord : Ordered k) (zero : k.val none = 0)
+    (bound : n + 2 ≤ 2 ^ 63) (inter : quorum_intersection ({} : R)) (s : S) :
+    Semantics LaceImage.code k s := by
+  obtain ⟨ok,safe,checks,copy,consistent,transitions,expand,step⟩ :=
+    (linked_model k ord zero bound inter).2.2 s
+  refine ⟨transitions,ok,safe,checks,mapsABI copy,consistencyABI consistent,expandABI expand,
+    Parameters.expand_le ..,?_⟩
+  intro op hop
+  obtain ⟨maps,insert⟩ := step op hop
+  refine ⟨by simp [slots],?_,⟨_,mapsABI maps⟩,insertABI insert⟩
+  obtain ⟨m,rfl⟩ := typed k s _ op hop
+  rw [← step_messages k s m ord bound]
+  exact insert_size ..
+
+private theorem transport {src : Program} [wf : Kraken.WellFormedLayout (prog src)]
+    (tail : Program)
+    (eq : src = provider tail) (k : Codec A V) (s : S)
+    (sem : Semantics src k s) :
+    letI : Kraken.WellFormedLayout (prog (provider tail)) := eq ▸ wf
+    Semantics (provider tail) k s := by
+  subst src
+  exact sem
+
+def Fresh (a : InputState) (k : Codec A V) (s : S) :=
+  a.cache.parent = a.parent → holds s ∧
+    a.cache = Cache.updated a.d a.parent (slots k s) (messages k s) (changes k s) a.cache.spare
+
+def Answers (tail : Program) [Kraken.WellFormedLayout (prog (provider tail))] (k : Codec A V) (s : S) : Prop :=
+  letI : LogSwitch := ⟨false⟩
+  let model := Paxos.enumerableTransitionSystem A V Q n L C {}
+  model.tr {} s = ⟨decoded k s (changes k s), []⟩ ∧
+  ∀ (a : InputState) (before rest : List Row) (m : Mem 64) (t : MachineState),
+    changes k s = before ++ rest →
+    Valid a (slots k s) (messages k s) (.ofNat 64 before.length) (labels k s)
+      (parameters Q C k) (PaxosNative.members Q k) →
+    Fresh a k s → beforeHeap a (slots k s) (messages k s) m →
+    Current tail a.orig a.r a.parent m @pc:model_next@ t →
+    Run tail t (fun u =>
+      (holds s ∧ Accepted a tail (slots k s) (messages k s) before rest
+        (fun x => slots k (successor k s x)) (fun x => messages k (successor k s x)) u) ∨
+      (¬holds s ∧ ∃ v, At tail a.orig a.r v @pc:model_bad@ u ∧
+        excluded a (slots k s) (messages k s) v))
+
+/-- The actual model controller in the linked executable. On a given
+index, the only possible replies are a failed Veil invariant, end of the
+original Veil transition list, or the packed successor at that index. -/
+theorem linked_response (k : Codec A V) (ord : Ordered k) (zero : k.val none = 0)
+    (bound : n + 2 ≤ 2 ^ 63) (inter : quorum_intersection ({} : R)) :
+    Images ∧ ∃ tail, ∃ eq : LaceImage.code = provider tail,
+      letI : Kraken.WellFormedLayout (prog (provider tail)) := eq ▸ LaceImage.layout
+      ∀ s : S, Answers tail k s := by
+  obtain ⟨tail,eq⟩ := linked_controller
+  letI : Kraken.WellFormedLayout (prog (provider tail)) := eq ▸ LaceImage.layout
+  refine ⟨(linked_model k ord zero bound inter).1,tail,eq,?_⟩
+  intro s
+  obtain ⟨tr,ok,safe,checks,effect⟩ :=
+    transport tail eq k s (effects k ord zero bound inter s)
+  refine ⟨tr,?_⟩
+  intro a before rest m t split valid fresh mem start
+  rw [split] at effect
+  have cached : a.cache.Agrees a.d a.parent (slots k s) (messages k s)
+      (before ++ rest) ok safe := by
+    unfold Cache.Agrees
+    rw [← split,checks]
+    exact fresh
+  rw [← checks]
+  exact respond a tail valid effect cached mem start
+
+end PaxosNative.@ISA@.Controller
+
+open Lean PaxosNative.@ISA@.Controller in
+run_meta do
+  let used ← collectAxioms ``linked_response
+  unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+    throwError "Unexpected axioms in linked_response: {used}"
+  IO.println s!"@ISA@ linked_response uses {used}"

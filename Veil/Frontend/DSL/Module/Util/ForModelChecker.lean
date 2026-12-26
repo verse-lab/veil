@@ -88,6 +88,8 @@ structure CompiledCommandSpec where
   /-- The labels of the actions of the module, which the executable reports when it starts, so
   that the actions that were never enabled can be told (see `StartReport`). -/
   actionLabels : List String := []
+  /-- Native code specific to this command. Included in the generated C and its build hash. -/
+  nativeSupport : String := ""
 
 /-- Registry key for one compiled command invocation. -/
 structure CompilationKey where

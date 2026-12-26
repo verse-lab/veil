@@ -1,0 +1,81 @@
+lasso_scc:
+mov n t
+mov t 0
+load j v 0
+jne j 0 done
+mov y v
+mov v 0
+mov x 0
+push:
+add n 1
+store y 0 n
+store y 8 n
+store y 16 t
+store y 24 v
+store y 40 x
+mov t y
+mov v y
+mov a 2013265921
+mov i 0
+scan:
+mov x v
+mov y i
+edge
+lasso_resume:
+je x 0 pop
+add i 1
+mov y x
+and y 134217720
+and x 2013265920
+load j y 0
+je j 0 descend
+je j 1 scan
+and a x
+load x v 8
+js j x lower
+jmp scan
+lower:
+store v 8 j
+jmp scan
+descend:
+store v 32 i
+store v 48 a
+jmp push
+pop:
+load x v 8
+load y v 0
+jne x y merge
+je a 0 report
+add n 1
+mov j 1
+flush:
+store t 56 n
+store t 48 a
+store t 0 j
+load y t 16
+mov x t
+mov t y
+jne x v flush
+load v v 24
+je v 0 done
+load a v 48
+load i v 32
+jmp scan
+merge:
+load j v 40
+and a j
+load v v 24
+load j v 48
+and a j
+load i v 32
+load j v 8
+js x j lower_parent
+jmp scan
+lower_parent:
+store v 8 x
+jmp scan
+done:
+mov v 0
+mov t n
+report:
+ret

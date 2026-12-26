@@ -1,0 +1,91 @@
+module
+
+public import CandidatePass
+public import PassCompose
+import all Lasso.InternNat.Check
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@
+open GenericLace.Native Lasso Lasso.InternNat PassImage Loop Recheck Stack
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+attribute [local instance] layout
+
+variable {σ : Type u} {L : Type w} {μ : Type x}
+  [BEq σ] [Hashable σ] [Inhabited σ] [LawfulBEq σ] [LawfulHashable σ]
+  (c : Arena σ L)
+  (expand : Prune.ExpansionFn σ L μ)
+  (external : μ → Array (Candidate σ) → Loop.Region)
+  (batch : Candidate σ) (prior : Nat)
+  (room : batch.states.toList.length ≤ c.d.limit)
+  (counter : prior + batch.states.toList.length < 2 ^ 64)
+  (legal : ∀ m q, q ∈ batch.states.toList →
+    Legal c.d c.cs (expand m (batch.region c.cs) q).1)
+
+include legal in
+/-- Each restricted recheck uses the original property tables and buffers.
+Only the root interval, vertex status words, committed mask and cumulative
+count change. The expansion producer supplies unrestricted rows in the
+selected region. Filtering them suffices for closure of the smaller pass. -/
+theorem linked_candidateRunM (m : μ) :
+    let d := c.candidate batch prior room counter
+    let roots := batch.states.toList
+    encoding code = some bytes ∧
+    ∃ answer, candidateRunM c.cs expand batch m = some answer ∧
+      ∀ (base old : W) (R : Loop.Region) (t : MachineData) (ra : Int64),
+        Called t ra c.pass 0 c.dfs
+          (wordAt (c.pass+8) base ⋆ (wordAt (c.pass+16) (endAt base roots.length 8) ⋆
+          (wordAt (c.pass+136) (.ofNat 64 batch.regions) ⋆
+          (statusAt c.ptr (fun _ => 0) roots ⋆ (wordAt (c.pass+152) (.ofNat 64 prior) ⋆
+          (c.pool old ⋆ (c.rootArray base roots ⋆ (R ⋆ external m #[])))))))) →
+        Execution d (restricted c.cs expand batch) answer
+          (c.rootArray base roots ⋆ R) external m #[] t ra 0 (entry t) := by
+  intro d roots
+  have ready : ∀ x q, q ∈ d.d.keys →
+      Legal d.d d.cs (restricted c.cs expand batch x q).1.val := by
+    intro x q hq
+    exact filteredLegal (cand := batch) (sub := d.d) (legal x q hq) rfl (Nat.le_refl _)
+  obtain ⟨encoded,answer,result,run⟩ :=
+    linked_streettRunM d _ external ready roots m (List.Subset.refl _)
+      (c.short_candidate batch room)
+  refine ⟨encoded,answer,?_,?_⟩
+  · rw [candidate_eq]
+    exact result
+  intro base old R t ra initial
+  apply run base old R t ra
+  rw [show d = c.candidate batch prior room counter from rfl, Arena.candidate_initial]
+  exact initial
+
+include legal in
+/-- Composing with both callback implementations in the same program
+gives ordinary machine execution through the entire restricted pass. -/
+theorem linked_candidate_with_handlers
+    (admit : μ → Array (Candidate σ) → MachineData → Int64 → Prop) (more : Program)
+    [whole : Kraken.WellFormedLayout (code ++ more)]
+    (same : whole.take code = PassImage.layout)
+    (handlers : Handlers (c.candidate batch prior room counter)
+      (restricted c.cs expand batch) external admit (code ++ more).toExecutable)
+    (m : μ) :
+    let d := c.candidate batch prior room counter
+    let roots := batch.states.toList
+    encoding code = some bytes ∧
+    ∃ answer, candidateRunM c.cs expand batch m = some answer ∧
+      ∀ (base old : W) (R : Loop.Region) (t : MachineData) (ra : Int64),
+        admit m #[] t ra →
+        Called t ra c.pass 0 c.dfs
+          (wordAt (c.pass+8) base ⋆ (wordAt (c.pass+16) (endAt base roots.length 8) ⋆
+          (wordAt (c.pass+136) (.ofNat 64 batch.regions) ⋆
+          (statusAt c.ptr (fun _ => 0) roots ⋆ (wordAt (c.pass+152) (.ofNat 64 prior) ⋆
+          (c.pool old ⋆ (c.rootArray base roots ⋆ (R ⋆ external m #[])))))))) →
+        Eventually (step1 (code ++ more).toExecutable)
+          (Observed d external admit answer (c.rootArray base roots ⋆ R)) (entry t) := by
+  obtain ⟨encoded,answer,result,run⟩ :=
+    linked_candidateRunM c expand external batch prior room counter legal m
+  refine ⟨encoded,answer,result,?_⟩
+  intro base old R t ra caller start
+  exact (run base old R t ra start).compose handlers (append_pass more same) caller
+
+end GenericLasso.Interned.@ARCH@
