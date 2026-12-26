@@ -101,6 +101,14 @@ def render(arch, out, name):
         start = shared.index("private def active")
         stop = shared.index("/--", shared.index("private theorem run"))
         text = text.replace("@SWEEP@", namespaced(shared[start:stop], mapping))
+    if name == "Invoke":
+        # The same sequence fills the new frame from the row pool.
+        shared = (BASE / "Stack" / arch / "Caller.lean.in").read_text()
+        start = shared.index("local macro")
+        stop = shared.index("/-- Start", start)
+        finish = shared[start:stop].replace("pass_return", "cross_return")
+        finish = finish.replace("pass_push+14", "cross_push+24")
+        text = text.replace("@AFTER_CALL@", finish)
     if name == "Route":
         from edge import edge_proof
         text = text.replace("@EDGE@", edge_proof(arch))
@@ -117,12 +125,14 @@ def verify_image(arch, out, paths):
 
 def verify_common(root, paths):
     for name in ("Trace", "RootStack", "RootMemory", "Heap", "Invariant", "RootCursor",
-                 "PushMemory", "FlushMemory", "PopMemory", "Readback"):
+                 "PushMemory", "FlushMemory", "PopMemory", "Readback", "RouteMemory",
+                 "MergeMemory", "RequestMemory"):
         library.compile_module(HERE / f"{name}.lean", root, paths, quiet=True)
 
 
 def verify_proofs(arch, out, paths):
-    for name in ("Api", "Boundary", "Roots", "Push", "Flush", "Dispatch", "Update", "Route", "Result"):
+    for name in ("Api", "Boundary", "Roots", "Push", "Flush", "Dispatch", "Update", "Route",
+                 "DispatchRun", "Result", "Pop", "Merge", "Invoke", "Request"):
         library.compile_module(render(arch, out, name), out, paths, quiet=True)
 
 
