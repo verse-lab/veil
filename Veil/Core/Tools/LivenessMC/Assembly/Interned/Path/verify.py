@@ -25,7 +25,13 @@ PROOFS = [*ROUTINES[:-2], ("Wrapper", "lasso_report_abi"), ("DriverShape", "lass
           ("Route", "lasso_stitchCycleAt"), ("Report", "lasso_validationWalk"),
           ("DriverSend", "lasso_report_accept"), ("DriverStart", "lasso_report_start"), ("DriverRoute", "lasso_report_route"),
           ("DriverInvoke", "lasso_report_invoke"), ("DriverComplete", "lasso_buildResult"),
-          ("DriverCompose", "lasso_buildResult_with_handler"), ("BuilderWrapper", "lasso_reconstruct_abi")]
+          ("DriverCompose", "lasso_buildResult_with_handler"), ("BuilderWrapper", "lasso_reconstruct_abi"),
+          ("BuilderStitch", "lasso_reconstruct_stitch"),
+          ("BuilderBfs", "lasso_reconstruct_bfs"),
+          ("BuilderProbe", "lasso_reconstruct_probe"),
+          ("BuilderEmit", "lasso_reconstruct_emit"),
+          ("BuilderDispatch", "lasso_reconstruct_dispatch"),
+          ("BuilderReplies", "lasso_reconstruct_replies")]
 
 
 def build(arch, out, cross):
@@ -105,7 +111,7 @@ def verify(arch, root, paths, cross, qemu, trials):
         library.compile_module(out / f"Path{stem}.lean", out, paths, quiet=True)
         if stem in ("Wrapper", "BuilderWrapper"):
             library.compile_module(out / ("Path" + stem.replace("Wrapper", "State.lean")), out, paths, quiet=True)
-    names = ", ".join(f"``{'Build.' if stem == 'BuilderWrapper' else ''}linked_{name.removeprefix('lasso_')}" for stem, name in PROOFS)
+    names = ", ".join(f"``{'Build.' if stem.startswith('Builder') else ''}linked_{name.removeprefix('lasso_')}" for stem, name in PROOFS)
     imports = "import WitnessVerdict\n" + "".join(f"import Path{stem}\n" for stem, _ in PROOFS)
     src = out / "AuditPath.lean"
     src.write_text(imports + f"""
