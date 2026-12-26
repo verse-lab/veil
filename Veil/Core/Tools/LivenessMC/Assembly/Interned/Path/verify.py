@@ -51,6 +51,19 @@ PROOFS = [*ROUTINES[:-2], ("Wrapper", "lasso_report_abi"), ("DriverShape", "lass
           ("BuilderTransfer", "lasso_reconstruct_transfer")]
 
 
+def handoff(arch):
+    """Wrapper appended after the existing images, including all Path routines."""
+    return dfs.pass_asm.emit(arch, "Path/Handoff.txt", "handoff").replace(
+        "handoff_lasso_begin_report:", "lasso_begin_report:")
+
+
+def render_handoff(arch, out, body):
+    """Instantiate the wrapper proof against the full image and label addresses."""
+    text = (HERE / "BuilderHandoff.lean.in").read_text()
+    text = re.sub(r"@\{(.*?)\|(.*?)\}@", lambda m: m[1] if arch == "X64" else m[2], text)
+    (out / "PathBuilderHandoff.lean").write_text(dfs.render(arch, text, body.splitlines()))
+
+
 def program(arch):
     body = "".join(image._actions((HERE.parent / "Select" if stem == "Select" else HERE)
                                   / arch / (stem + ".s"), arch) for stem, _ in ROUTINES[:-2])

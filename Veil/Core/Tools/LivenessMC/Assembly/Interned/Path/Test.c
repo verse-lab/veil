@@ -260,6 +260,50 @@ static void check_builder(void) {
     }
 }
 
+#ifdef VEIL_LASSO_HANDOFF
+static void check_handoff(void) {
+    for (Word test = 0; test < 4; test++) {
+        Word v[3][3] = {{0,1,0},{0,1,1},{0,1,2}}, *out[8] = {0};
+        Word *start = v[0], *anchor = v[2], *stem[] = {start,anchor};
+        PathEdge roots[] = {{v[1],0,0},{v[2],0,0},{v[0],0,0}}, edge;
+        PathSlot queue[6];
+        Builder b = {.domain=1, .queue=queue, .anchor=anchor, .roots=roots, .numRoots=3,
+                     .control={anchor,0,0,out,NULL,NULL,out}};
+        /* Stale phase and bounds must not affect a fresh validation. */
+        Report r = {.phase=LOOP_EDGE, .round=LOOP_EDGE, .roots=&start, .n=1,
+                    .stem=stem, .stemEnd=stem+2, .loop=stem, .loopEnd=stem+2};
+        Word phase, calls = 0;
+        while (1) {
+            phase = lasso_begin_report(&b,&r);
+            if (b.phase == CYCLE_READY) break;
+            assert(++calls < 50 && phase == b.phase && r.phase == LOOP_EDGE);
+            assert(phase == BFS_PROBE || phase == BFS_EXPAND);
+            Word i = b.source[2];
+            assert(i < 3 && b.source == v[i]);
+            edge = (PathEdge){v[(i+1)%3],0,0};
+            b.row = &edge;
+            b.count = test != 3;
+        }
+        assert(calls && r.loop == out && r.loopEnd == b.control.top);
+        assert(r.loopEnd == out + (test == 3 ? 0 : 3));
+        if (test == 3) { assert(phase == REJECTED); continue; }
+        assert(out[0] == anchor && out[1] == start && out[2] == v[1]);
+        assert(phase == STEM_EDGE && r.cursor.head[-1] == start && r.cursor.target == anchor);
+        r.present = test != 1;
+        Word checked = 0;
+        while ((phase = lasso_report(&r)) == LOOP_EDGE) {
+            assert(checked < 3 && r.cursor.head[-1] == out[checked]);
+            assert(r.cursor.target == out[(checked+1)%3]);
+            r.present = 1;
+            r.admitted = test != 2 || checked != 2;
+            checked++;
+        }
+        assert(checked == (test == 1 ? 0 : 3));
+        assert(phase == (test == 0 ? ACCEPTED : REJECTED));
+    }
+}
+#endif
+
 static Word draw(Word x) {
     return (x*1103515245+12345)%2147483648ULL;
 }
@@ -309,6 +353,9 @@ static void trial(void) {
 
 int main(int argc, char **argv) {
     if (argc == 2 && argv[1][0] == 't') { trial(); return 0; }
+#ifdef VEIL_LASSO_HANDOFF
+    check_handoff();
+#endif
     check_builder();
     check_report();
     check_validate();

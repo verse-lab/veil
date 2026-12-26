@@ -57,4 +57,9 @@ typedef struct {
 enum { CYCLE_READY = 4 };
 Word lasso_reconstruct(Builder *job);
 
+/* Supply the same rows until job->phase == CYCLE_READY. At that
+   return the status already belongs to validation. Continue with
+   lasso_report, answering its queries in report. */
+Word lasso_begin_report(Builder *job, Report *report);
+
 #endif
