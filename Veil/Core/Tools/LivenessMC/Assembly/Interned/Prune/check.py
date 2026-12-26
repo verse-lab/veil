@@ -77,8 +77,8 @@ def build(arch, out, cross):
 CONTROLLER = (
     ("", ("Receive", "Resume", "Caller", "Shell", "Launch")),
     ("Dequeue", ("Record", "Pop", "Generation", "Restart", "Finish", "Candidate", "Handoff")),
-    ("Pending", ("PendingSize", "PendingCapture", "PendingOffer", "PendingLink")),
-    ("", ("Outcome", "Model")),
+    ("Pending", ("PendingSize", "PendingCapture", "PendingOffer", "PendingLink", "PendingStored")),
+    ("", ("Outcome", "Model", "Round")),
 )
 
 
@@ -131,7 +131,7 @@ def verify_controller(root, targets, paths, native):
     common = os.pathsep.join([str(root), paths[native]])
     for module in ("Supply", "Dequeue/Partition", "Dequeue/Tags", "Dequeue/Raw",
                    "Pending/PendingSpace", "Pending/PendingSlice", "Pending/PendingWrites",
-                   "Pending/Storage"):
+                   "Pending/Storage", "Capacity"):
         library.compile_module(HERE / f"{module}.lean", root, common, quiet=True)
 
     def verify_arch(arch):

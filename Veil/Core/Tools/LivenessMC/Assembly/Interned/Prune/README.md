@@ -134,3 +134,11 @@ The controller’s filter and the re-entry proof connect this to exactly
 the DFS response in both the unrestricted and restricted passes.
 [PendingLink.lean.in](Pending/PendingLink.lean.in) verifies that status 2
 stays inside the search and resumes after capturing the slice.
+
+[Round.complete](Round.lean.in) composes the controller with
+`streettRunM`. Its progress invariant accounts for the complete queue
+prefix, older siblings, saved roots and free storage. On exhaustion it
+reaches the dequeue instructions. On success it gives the caller the
+exact frame walk and component rows. The only callback is the model row
+service. [Capacity.lean](Capacity.lean) describes the space spent across
+successive passes.

@@ -1,0 +1,202 @@
+module
+
+public import PruneModel
+public import PendingStored
+public import DequeueHandoff
+public import PruneCandidate
+import all Lasso.InternNat.Check
+import all Kraken.Separation
+import Lean
+
+/-! All resumptions inside one pass of the search controller. A batch
+may remain queued with more options while its roots are in use. For
+that reason the queue suffix and the stored archive have separate lists. -/
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Driver
+open GenericLace.Native DriveImage GenericLasso.Interned.Loop GenericLasso.Interned.Boundary
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Lasso Lasso.InternNat
+open GenericLasso.Interned.Prune (Batch Storage queue cursor schedule)
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 16384
+attribute [local instance] DriveImage.layout PassImage.layout
+
+variable {σ : Type u} {L : Type w} {μ : Type x} [BEq σ] [Hashable σ]
+
+structure Round (σ : Type u) [BEq σ] [Hashable σ] where
+  keys : List σ
+  gen : W
+  tag : σ → W
+  first : W
+  suffix : List Batch
+  archive : List Batch
+  retained : List Batch
+  start : Storage σ
+  reserve : Nat
+  extra : Region
+
+namespace Round
+
+variable (j : Round σ) (host : Host μ) (c : Arena σ L)
+
+def work (s : Storage σ) (xs : List Batch) : Region :=
+  wordAt (c.pass+176) (cursor (c.pass+168) xs) ⋆
+    (queue (c.pass+168) (xs ++ j.suffix) ⋆ s.heap c.pass c.ptr j.keys (xs ++ j.archive))
+
+def other (m : μ) : Region :=
+  host.store m ⋆ (Keep.tags c.ptr j.tag j.keys ⋆ (wordAt (c.pass+184) j.gen ⋆
+    (wordAt (c.pass+256) j.first ⋆ j.extra)))
+
+def body (s : Storage σ) (xs : List Batch) (m : μ) := j.work c s xs ⋆ j.other host c m
+
+def external (s : Storage σ) (xs : List Batch) (t : MachineData) (ra : Int64)
+    (m : μ) (_ : Array (Candidate σ)) := j.body host c s xs m ⋆ saves t ra
+
+structure Progress (s : Storage σ) (xs : List Batch) (ps : Array (Candidate σ)) (used : Nat) : Prop where
+  valid : s.Valid j.keys (xs ++ j.suffix ++ j.retained)
+  own : s.Earlier (xs ++ j.archive)
+  order : schedule s.states xs = ps.toList
+  fresh : j.start.fresh.toNat ≤ s.fresh.toNat
+  stable : ∀ a : W, a.toNat < j.start.fresh.toNat →
+    s.base a = j.start.base a ∧ s.states a = j.start.states a
+  headers : j.reserve + (c.d.keys.length - used) ≤ s.headers.length
+  slots : j.reserve + (c.d.keys.length - used) ≤ s.slots.length
+
+def ended (owned : Region) (answer : Answer σ μ) (z : MachineState) : Prop :=
+  let (hit,a,m) := answer
+  let total := c.prior+(a.live.size+a.dead.size)
+  total < 2 ^ 64 ∧ ∃ t ra, host.caller t ra ∧
+    match hit with
+    | none => ∃ s xs used root last old,
+        j.Progress c s xs a.pending used ∧ used ≤ a.live.size+a.dead.size ∧
+        z.pc = code.toExecutable.addrOf (destination 0) ∧
+        running t ra c.pass (header c.pass 0 c.dfs ⋆
+          (c.exhausted a root last old ⋆ (owned ⋆ j.body host c s xs m))) z.data
+    | some (anchor,path) => ∃ tailPtr trash,
+        witnessed c.pass c.ptr t ra j.gen (.ofNat 64 total) j.first tailPtr
+          a anchor path (host.store m ⋆ (j.extra ⋆ trash)) z
+
+private theorem need_frame (A B T Q H S K G F E V : Region) :
+    A ⋆ (B ⋆ (((T ⋆ (Q ⋆ H)) ⋆ (S ⋆ (K ⋆ (G ⋆ (F ⋆ E))))) ⋆ V)) =
+    A ⋆ (B ⋆ (S ⋆ (K ⋆ (G ⋆ (((T ⋆ (Q ⋆ H)) ⋆ (F ⋆ E)) ⋆ V))))) := by ac_rfl
+
+private theorem found_frame (A T Q H S K G F E V Z : Region) :
+    A ⋆ ((((T ⋆ (Q ⋆ H)) ⋆ (S ⋆ (K ⋆ (G ⋆ (F ⋆ E))))) ⋆ V) ⋆ Z) =
+    A ⋆ ((G ⋆ (F ⋆ (T ⋆ ((S ⋆ (E ⋆ (Q ⋆ (H ⋆ K)))) ⋆ V)))) ⋆ Z) := by ac_rfl
+
+private theorem save_frame (A T Q H O V : Region) :
+    A ⋆ (((T ⋆ (Q ⋆ H)) ⋆ O) ⋆ V) =
+    (A ⋆ (T ⋆ (Q ⋆ (H ⋆ O)))) ⋆ V := by ac_rfl
+
+variable {j host c} [Inhabited σ] [LawfulBEq σ] [LawfulHashable σ]
+  {expand : μ → σ → Expansion σ × μ}
+  {answer : Answer σ μ} {owned : Region}
+
+theorem run (rows : Rows host c expand j.keys j.gen j.tag)
+    (sub : c.d.keys ⊆ j.keys) (nz : ∀ q ∈ j.keys, c.ptr q ≠ 0)
+    (short : c.committed < 2^64)
+    {m ps u link used z ext} (steps : Execution c expand answer owned ext m ps u link used z)
+    {s xs t ra} (ok : j.Progress c s xs ps used)
+    (frame : ext = j.external host c s xs t ra)
+    (caller : host.caller t ra) (inv : nested t ra c.pass u link) :
+    Eventually (step1 host.image) (j.ended host c owned answer) z := by
+  induction steps generalizing s xs t ra with
+  | retire le _ ih =>
+    apply ih (s := s) (xs := xs) _ frame caller inv
+    exact {ok with
+      headers := Nat.le_trans (Nat.add_le_add_left (Nat.sub_le_sub_left le _) _) ok.headers
+      slots := Nat.le_trans (Nat.add_le_add_left (Nat.sub_le_sub_left le _) _) ok.slots}
+  | step post one _ ih =>
+    refine eventually_trans _ _ _ _ (host.includesSearch _ _ (embed_pass post _
+      (.step _ post one (fun z hz => .done z hz)))) ?_
+    exact fun z hz => ih z hz ok frame caller inv
+  | empty a eq pending retired fits root last old ret =>
+    subst answer
+    rw [frame,external,←sep_assoc owned,←sep_assoc (c.exhausted _ _ _ _)] at ret
+    refine eventually_weaken _ _ _ _ ?_ (host.includesSearch _ _ (lift_result inv ret))
+    rintro z ⟨pc,inside,_,_⟩
+    rw [←pending] at ok
+    exact ⟨fits,t,ra,caller,s,xs,_,root,last,old,ok,retired,pc,inside⟩
+  | found a x path same layout eq pending retired fits tail ret stable _ _ =>
+    subst answer
+    rw [frame,external,body,work,other,found_frame] at ret
+    have ptr : x.l.ptr = c.ptr := by rw [layout];rfl
+    refine eventually_weaken _ _ _ _ ?_ (host.includesSearch _ _
+      (linked_witness c.ptr _ _ _ _ a x path tail same ptr inv ret stable))
+    exact fun _ h => ⟨fits,t,ra,caller,_,_,h⟩
+  | need q known f h n saved room restriction ret _ ih =>
+    rw [frame,external,body,work,other,need_frame] at ret
+    refine eventually_trans _ _ _ _ (rows.exchange q known f h n saved _ room restriction caller inv ret) ?_
+    rintro z ⟨t',ra',caller',pc,next,arg⟩
+    rw [pc]
+    refine ih (j.external host c s xs t' ra') z.data returnPC ?_ ok rfl caller' next
+    rw [external,body,work,other,need_frame]
+    simpa only [sep_assoc] using arg
+  | pending x same layout domain valid unique _ prior within mask status _ failed saved ret _ _ ih =>
+    rw [frame,external,body,work,save_frame] at ret
+    refine eventually_trans _ _ _ _ (host.includesSearch _ _ (lift_result inv ret)) ?_
+    rintro ⟨v,pc⟩ ⟨atPC,inside,_,_⟩
+    dsimp only at atPC inside
+    subst pc
+    have h := ok.headers
+    have l := ok.slots
+    have pos := valid.pos
+    obtain ⟨xs',s',order,good,own,heads,slots,inc,stable,next⟩ :=
+      linked_pending_stored c x same layout valid unique mask status failed short saved
+        j.keys (domain ▸ sub) nz s xs j.suffix j.archive j.retained ok.valid ok.own
+        (by omega) (by omega) (ok.order.trans (congrArg Array.toList prior.symm)) _ inside
+    refine eventually_trans _ _ _ _ (host.includesSearch _ _ next) ?_
+    rintro z ⟨pc,nested',arg⟩
+    rw [pc]
+    refine ih (j.external host c s' xs' t ra) z.data returnPC ?_ ?_ rfl caller nested'
+    · rw [external,body,work,save_frame]
+      exact arg
+    · refine ⟨good,own,order,Nat.le_trans ok.fresh inc,?_,by omega,by omega⟩
+      intro addr smaller
+      have unchanged := stable addr (Nat.lt_of_lt_of_le smaller ok.fresh)
+      exact ⟨unchanged.1.trans (ok.stable addr smaller).1,unchanged.2.trans (ok.stable addr smaller).2⟩
+
+theorem complete (rows : Rows host c expand j.keys j.gen j.tag)
+    (legal : ∀ m q, q ∈ c.d.keys → Legal c.d c.cs (expand m q).1.val)
+    (sub : c.d.keys ⊆ j.keys) (nz : ∀ q ∈ j.keys, c.ptr q ≠ 0)
+    (short : c.committed < 2^64) (roots : List σ) (m : μ)
+    (allowed : roots ⊆ c.d.keys) (len : roots.length < 2^61)
+    (result : streettRunM c.cs c.committed expand roots m = some answer)
+    (valid : j.start.Valid j.keys (j.suffix ++ j.retained))
+    (own : j.start.Earlier j.archive)
+    (headers : j.reserve + c.d.keys.length ≤ j.start.headers.length)
+    (slots : j.reserve + c.d.keys.length ≤ j.start.slots.length)
+    (base old : W) (R : Region) {t ra z}
+    (caller : host.caller t ra)
+    (start : started t ra c.pass 0 c.dfs
+      (c.loop streettInitAuxF [] [] old (c.unread base roots ⋆
+        (R ⋆ j.body host c j.start [] m))) z) :
+    Eventually (step1 host.image) (j.ended host c (c.rootArray base roots ⋆ R) answer) z := by
+  obtain ⟨pc,inv,arg⟩ := start
+  rw [pc]
+  obtain ⟨_,actual,eq,execute⟩ := linked_streettRunM c expand
+    (j.external host c j.start [] t ra) legal roots m allowed len
+  have same := Option.some.inj (eq.symm.trans result)
+  subst actual
+  have split (B : Region) : c.loop streettInitAuxF [] [] old (c.unread base roots ⋆ B) ⋆
+      saves t ra = c.loop streettInitAuxF [] [] old
+        (c.unread base roots ⋆ (B ⋆ saves t ra)) := by
+    rw [c.initial,c.initial]
+    simp only [sep_assoc]
+  rw [split,sep_assoc R] at arg
+  have init : j.Progress c j.start [] #[] 0 :=
+    ⟨valid,own,rfl,Nat.le_refl _,fun _ _ => ⟨rfl,rfl⟩,headers,slots⟩
+  exact run rows sub nz short (execute base old R _ _ arg) init rfl caller inv
+
+end Round
+
+open Lean in
+run_meta do
+  for decl in [``Round.complete,``Rows.exchange] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Driver
