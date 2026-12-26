@@ -34,7 +34,7 @@ private structure ExecutionContext where
     snapshot and sets it when the command is elaborated again. -/
   cancelToken : IO.CancelToken
   assertionSources : Std.HashMap AssertionId AssertionSourceInfo
-  parallelCfg : Option ModelChecker.ParallelConfig
+  parallelCfg : Option Lace.ParallelConfig
   /-- Which command owns this context; selects the infoview renderer. -/
   resultKind : TraceDisplay.ResultKind
   /-- Where the actions and the properties of the module are, which the result gives the infoview,
@@ -292,9 +292,15 @@ private def runBinaryForJson (binPath : System.FilePath) (args : Array String)
     throw <| IO.userError s!"Binary exited with code {exitCode}{if stderr.isEmpty then "" else s!"\n{stderr}"}"
   return some (Json.parse stdout |>.toOption.getD (errorJson s!"Failed to parse output: {stdout.take 500}"))
 
+private instance : Quote Lace.ParallelConfig `term where
+  quote cfg :=
+    Syntax.mkCApp ``Lace.ParallelConfig.mk
+      #[Syntax.mkNumLit (toString cfg.numSubTasks),
+        Syntax.mkNumLit (toString cfg.thresholdToParallel)]
+
 /-- Elaborate the interpreted mode computation. Must be called synchronously. -/
 private def elaborateInterpretedComputation (instanceId : Nat) (callExpr : Term)
-    (parallelCfg : Option ModelChecker.ParallelConfig) : CommandElabM (IO Lean.Json) := do
+    (parallelCfg : Option Lace.ParallelConfig) : CommandElabM (IO Lean.Json) := do
   let resultExpr ← `(do
     let some refs ← Veil.ModelChecker.Concrete.getProgressRefs $(quote instanceId) | pure Lean.Json.null
     Lean.toJson <$> $callExpr ($(quote parallelCfg)) ($(quote instanceId)) refs.cancelToken pure)
@@ -314,7 +320,7 @@ private def logModelCheckResult (kind : TraceDisplay.ResultKind) (stx : Syntax)
 
 /-- Allocate a model check context with progress tracking. -/
 private def allocExecutionContext (mod : Module) (stx : Syntax)
-    (parallelCfg : Option ModelChecker.ParallelConfig)
+    (parallelCfg : Option Lace.ParallelConfig)
     (resultKind : TraceDisplay.ResultKind) (initialProgress : ModelChecker.Concrete.ProgressDetails) :
     CommandElabM ExecutionContext := do
   let (instanceId, cancelToken) ← ModelChecker.Concrete.allocProgressInstance initialProgress
@@ -348,7 +354,7 @@ private def runBinaryAndLogResult (ctx : ExecutionContext) (buildFolder : System
     (sourceFile : String) (command : ModelChecker.Compilation.CompiledCommandSpec)
     (commandId : String) (handoffState : Option Json := none) : CommandElabM Unit := do
   let some binPath ← verifyBinaryExists buildFolder ctx.instanceId | return
-  let args := ctx.parallelCfg.map (fun p => #[s!"{p.numSubTasks}", s!"{p.thresholdToParallel}", s!"{p.numSubSteps}"]) |>.getD #[]
+  let args := ctx.parallelCfg.map (fun p => #[s!"{p.numSubTasks}", s!"{p.thresholdToParallel}"]) |>.getD #[]
   let args := match handoffState with
     | some state => args ++ #["--handoff-state", state.compress]
     | none => args
@@ -683,7 +689,7 @@ def run (command : ModelChecker.Compilation.CompiledCommandSpec)
     (kind : TraceDisplay.ResultKind) (mod : Module) (stx : Syntax)
     (mode : ModelCheckingMode) (callExpr : Term)
     (initialProgress : ModelChecker.Concrete.ProgressDetails)
-    (parallelCfg : Option ModelChecker.ParallelConfig := none)
+    (parallelCfg : Option Lace.ParallelConfig := none)
     (extractMs : Nat := 0) : CommandElabM Unit := do
   if veil.modelChecker.irOnly.get (← getOptions) then
     return ← runIROnly command stx callExpr

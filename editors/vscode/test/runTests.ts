@@ -500,21 +500,20 @@ test('keeps a point of history about every second', () => {
 });
 
 test('reads the options that the user types for a run', () => {
-  const defaults = { thresholdToParallel: 20, numSubSteps: 1 };
-  assert.deepStrictEqual(parseRunOptions('4', defaults, 8), ['4', '20', '1']);
-  assert.deepStrictEqual(parseRunOptions(' 4 50 2 ', defaults, 8), ['4', '50', '2']);
-  assert.deepStrictEqual(parseRunOptions('0', defaults, 8), ['8', '20', '1']);
-  assert.deepStrictEqual(parseRunOptions('1 50', defaults, 8), []);
-  for (const wrong of ['', 'four', '4 -1', '4 20 1 1', '4 20 0']) {
-    assert.ok(!Array.isArray(parseRunOptions(wrong, defaults, 8)), `${JSON.stringify(wrong)} is not options`);
+  assert.deepStrictEqual(parseRunOptions('4', 20, 8), ['4', '20']);
+  assert.deepStrictEqual(parseRunOptions(' 4 50 ', 20, 8), ['4', '50']);
+  assert.deepStrictEqual(parseRunOptions('0', 20, 8), ['8', '20']);
+  assert.deepStrictEqual(parseRunOptions('1 50', 20, 8), []);
+  for (const wrong of ['', 'four', '4 -1', '4 20 1']) {
+    assert.ok(!Array.isArray(parseRunOptions(wrong, 20, 8)), `${JSON.stringify(wrong)} is not options`);
   }
 });
 
 test('passes the parallel settings as arguments', () => {
-  assert.deepStrictEqual(parallelArgs(0, 20, 1, 8), ['8', '20', '1']);
-  assert.deepStrictEqual(parallelArgs(4, 20, 2, 8), ['4', '20', '2']);
-  assert.deepStrictEqual(parallelArgs(1, 20, 1, 8), []);
-  assert.deepStrictEqual(parallelArgs(0, 20, 1, 1), []);
+  assert.deepStrictEqual(parallelArgs(0, 20, 8), ['8', '20']);
+  assert.deepStrictEqual(parallelArgs(4, 20, 8), ['4', '20']);
+  assert.deepStrictEqual(parallelArgs(1, 20, 8), []);
+  assert.deepStrictEqual(parallelArgs(0, 20, 1), []);
 });
 
 // ---- The Veil of a project ----
@@ -593,7 +592,7 @@ test('publishing bumps the patch version only', () => {
 
 function snapshot(fields: Partial<RunSnapshot>): RunSnapshot {
   return {
-    module: 'Paxos', source: 'PaxosMC.lean:12', binary: '/tmp/checker', args: ['8', '20', '1'],
+    module: 'Paxos', source: 'PaxosMC.lean:12', binary: '/tmp/checker', args: ['8', '20'],
     status: 'running', startedAt: 0, history: [], ...fields,
   };
 }
@@ -972,14 +971,14 @@ if (process.env.VEIL_SKIP_BINARY_TESTS !== '1') {
       .map(message => message.data.slice(BUILT_PREFIX.length).trim());
     assert.strictEqual(binaries.length, checks.length, lean.stdout);
     for (const [i, binary] of binaries.entries()) {
-      const outcome = await within(new CheckerRun({ binary, args: ['2', '1', '1'] }).outcome, 60_000, 'The copied check');
+      const outcome = await within(new CheckerRun({ binary, args: ['2', '1'] }).outcome, 60_000, 'The copied check');
       assert.strictEqual(outcome.kind, 'finished');
       const result = (outcome as { result: { result: string } }).result;
       assert.strictEqual(result.result, i === 2 ? 'found_violation' : 'no_violation_found');
     }
   });
 
-  for (const [name, args] of [['sequential', []], ['parallel', ['2', '1', '1']]] as const) {
+  for (const [name, args] of [['sequential', []], ['parallel', ['2', '1']]] as const) {
     test(`a ${name} binary reports its result`, async () => {
       let start: StartReport | undefined;
       let progress: Progress | undefined;

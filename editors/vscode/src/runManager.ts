@@ -63,8 +63,9 @@ export class RunManager implements vscode.Disposable {
   start(target: RunTarget): void {
     if (this.run) throw new Error('A model check is already running');
     const config = vscode.workspace.getConfiguration('veil.modelChecker');
-    const args = target.args ?? parallelArgs(config.get('workers', 0), config.get('thresholdToParallel', 20),
-      config.get('numSubSteps', 1), os.cpus().length);
+    // Runs saved by older extensions may include a third parallel argument.
+    const args = target.args?.slice(0, 2) ??
+      parallelArgs(config.get('workers', 0), config.get('thresholdToParallel', 20), os.cpus().length);
     const snapshot: RunSnapshot = {
       module: target.module,
       source: `${path.basename(target.uri.fsPath)}:${target.line + 1}`,

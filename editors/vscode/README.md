@@ -116,9 +116,9 @@ limit is exceeded, the oldest results are removed. Changes to the limit take
 effect the next time a result is saved.
 
 The settings `veil.modelChecker.workers` (`0` for all cores, `1` for the sequential
-checker), `veil.modelChecker.thresholdToParallel` and `veil.modelChecker.numSubSteps`
-set how a run is parallelized. **Run with options...** sets it for one run instead,
-which **Check again** repeats. A config file cannot set it: the binary takes it as
+checker) and `veil.modelChecker.thresholdToParallel` set how a run is parallelized.
+Use **Run with options...** to set the worker count and optionally the threshold for
+one run. **Check again** repeats that run. The binary takes these settings as
 arguments.
 
 ## Develop
