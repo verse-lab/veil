@@ -141,13 +141,13 @@ private theorem run (orig : MachineData) {p d l g : W} {n r : Nat} {m out : Mem 
 /-- The actual target pointer and tag choose membership. The returned
 count, target/option pairs and labels are exactly the three arrays that
 candidateRunM passes to its DFS. The untouched tail is still owned. -/
-theorem linked_filter {σ : Type u} [BEq σ] [Hashable σ] (c : Candidate σ)
+theorem linked_filter {σ : Type u} (member : σ → Bool)
     (ptr : σ → W) (keys : List σ) (nd : keys.Nodup)
-    (g : W) (tag : σ → W) (test : ∀ q ∈ keys, tag q = g ↔ c.states.contains q = true)
+    (g : W) (tag : σ → W) (test : ∀ q ∈ keys, tag q = g ↔ member q = true)
     (opts : Bool) (xs : List (Item σ)) (slots : List (W × W × W))
     (covered : ∀ x ∈ xs, x.target ∈ keys) (short : xs.length < 2^64)
     (p d l : W) (R : Mem 64 → Prop) (ra : Int64) :
-    let e := filterExpand (row opts xs) c.states.contains
+    let e := filterExpand (row opts xs) member
     e.1.size ≤ slots.length →
     encoding code = some bytes ∧
     CallSpec code "lasso_filter" ra
@@ -159,13 +159,13 @@ theorem linked_filter {σ : Type u} [BEq σ] [Hashable σ] (c : Candidate σ)
           (free d l slots e.1.size ⋆ (raw ptr opts p xs ⋆ (tags ptr tag keys ⋆ R)))) ra a b ∧
         RetU64 b (.ofNat 64 e.1.size)) (by decide) := by
   intro e room
-  have eq := filtered ptr c.states.contains opts d l xs
+  have eq := filtered ptr member opts d l xs
   refine ⟨encoded, ?_⟩
   rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
   rintro a ⟨⟨-, @{hdf|hlr}@, mem⟩, hp, hn, hd, hl, hg⟩
   simp only [Owned.zero, emp_sep] at mem
   @{rw [sep_comm_l, sep_comm_l _ (tags _ _ _), sep_comm_l _ (spare _ _ _)] at mem|}@
-  obtain ⟨out, work, post⟩ := copy ptr opts keys nd g tag c.states.contains test xs slots covered
+  obtain ⟨out, work, post⟩ := copy ptr opts keys nd g tag member test xs slots covered
     (Nat.le_trans (Nat.le_of_eq eq.1) room) mem
   have fr : GenericLace.Native.@ARCH@.frame a a := by
     simp [GenericLace.Native.@ARCH@.frame, SavedRegs]

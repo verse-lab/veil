@@ -13,8 +13,10 @@ batch or input row would exceed the supplied workspace.
 The [layout proof](Embedded.lean.in) places the DFS and queue images inside
 the linked search executable. The individual routine proofs lift through
 that layout. [Width.lean.in](Width.lean.in) verifies the controller's loop
-that computes the bucket count for capture. The other branches and the
-call sequence still need a behavioral proof against `pruneLoopM`.
+that computes the bucket count for capture. [Receive.lean.in](Receive.lean.in)
+verifies the instructions from `drive_supply` through the jump to
+`drive_resume`. The remaining branches and the call sequence still need
+a behavioral proof against `pruneLoopM`.
 
 The [assembly](X64/Prune.s) and [ARM64 version](Arm64/Prune.s) implement
 candidate scheduling for the interned Streett search. Start each pass with
@@ -44,8 +46,8 @@ On an x86-64 Linux host with QEMU and a Linux AArch64 sysroot, run
 python3 -B Veil/Core/Tools/LivenessMC/Assembly/Interned/Prune/check.py --arm-sysroot "$SYSROOT"
 ```
 
-Add `--with-pass` to check the DFS and restricted-pass proofs at their
-actual addresses in the same ELF. Omit the sysroot to check just the host.
+Add `--with-pass` to check the DFS, restricted-pass and row delivery proofs
+at their actual addresses in the same ELF. Omit the sysroot to check just the host.
 The test binary exercises nested
 insertions, empty and exhausted batches, high bits and already committed
 options. Both scheduling functions are quoted together from the same ELF.
@@ -64,6 +66,15 @@ The tag equals the current generation exactly for members. The returned
 count and both output buffers represent the filtered successors, option
 bits and marks in their original order, including duplicates. The proof
 allows an empty option array. Untouched capacity remains available.
+
+[Supply.lean](Supply.lean) connects a model row to the DFS request. On
+the first pass, matching generation tags keep every target. On a
+recheck, matching tags keep exactly the members of the selected candidate.
+The controller requires room for the unfiltered row. It writes the
+filtered row length to the requesting frame and returns unused buffer
+space to the DFS. These proofs start with an encoded input row and valid
+tags. The model still has to establish the correspondence of its row
+with the reference expansion.
 
 [Capture.lean.in](Capture.lean.in) proves that `lasso_capture` copies
 the closing component from the live stack in the exact order of

@@ -76,13 +76,13 @@ def render(arch, out):
     lines = program(arch).splitlines()
     drive = (out / "drive.s").read_text()
     linked = (out / "pass.s").read_text().splitlines() + lines + drive.splitlines()
-    for module in ("Proof", "Linked", "Keep", "Restart", "Capture", "Embedded", "Width"):
+    for module in ("Proof", "Linked", "Keep", "Restart", "Capture", "Embedded", "Width", "Receive"):
         src = HERE / arch / f"{module}.lean.in"
         if not src.is_file():
             src = HERE / f"{module}.lean.in"
         text = re.sub(r"@\{(.*?)\|(.*?)\}@", lambda m: m[1] if arch == "X64" else m[2], src.read_text())
         text = text.replace("@DRIVER@", drive)
-        labels = linked if module == "Width" else lines
+        labels = linked if module in ("Width", "Receive") else lines
         (out / f"Prune{module}.lean").write_text(dfs.render(arch, text, labels))
 
 
@@ -103,6 +103,20 @@ def verify(arch, root, paths, cross, qemu, expected):
     for name in ("DriveImage", "PassImage", "PruneImage", "PruneEmbedded", "PruneWidth", "PruneProof",
                  "PruneKeep", "PruneRestart", "PruneCapture", "PruneLinked"):
         library.compile_module(out / f"{name}.lean", out, paths, quiet=name not in ("PruneLinked", "PruneWidth"))
+
+
+def verify_supply(root, targets, paths, native):
+    """Check that the controller supplies precisely the response required by DFS."""
+    common = os.pathsep.join([str(root), paths[native]])
+    library.compile_module(HERE / "Supply.lean", root, common)
+
+    def receive(arch):
+        out = root / arch
+        path = os.pathsep.join([str(root), str(out), paths[arch]])
+        library.compile_module(out / "PruneReceive.lean", out, path)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(receive, targets))
 
 
 def main():
@@ -140,6 +154,7 @@ def main():
             job.result()
     if args.with_pass:
         dfs.verify_pass(root, targets, paths, native, quoted=True)
+        verify_supply(root, targets, paths, native)
 
 
 if __name__ == "__main__":
