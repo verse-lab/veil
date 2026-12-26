@@ -218,5 +218,154 @@ theorem Valid.dequeue {b : Batch} (h : s.Valid keys (b :: bs)) (ptr : σ → W) 
     | exact h.subset x (List.mem_cons_of_mem _ hx)
     | exact h.live x (List.mem_cons_of_mem _ hx)
 
+variable (s : Storage σ) (ptr : σ → W) (committed mask : W) (states : Std.HashSet σ)
+  (n : Nat)
+
+theorem consumed (available : 0 < s.headers.length) (count : n ≤ s.slots.length) :
+    let t := s.consume ptr committed mask states n
+    t.headers.length + 1 = s.headers.length ∧ t.slots.length + n = s.slots.length ∧
+    t.batchEnd = s.batchEnd ∧ t.dstEnd = s.dstEnd := by
+  have nh : s.headers.tail.length + 1 = s.headers.length := by simp; omega
+  have ns : (s.slots.drop n).length + n = s.slots.length := by simp; omega
+  refine ⟨nh,ns,?_,?_⟩
+  · exact (endAt_succ _ _ _).symm.trans (congrArg (fun k => endAt s.fresh k 40) nh)
+  · have eq : n + (s.slots.drop n).length = s.slots.length := by omega
+    rw [dstEnd,dstEnd,← eq]
+    simp only [consume,endAt,BitVec.ofNat_add,BitVec.add_mul,BitVec.add_assoc]
+
+theorem remember_old {a : W} (old : a.toNat < s.fresh.toNat) :
+    s.remember states a = s.states a := by
+  simp [remember,show a ≠ s.fresh from fun eq => by rw [eq] at old; omega]
+
+theorem consume_stable {a : W} (old : a.toNat < s.fresh.toNat) :
+    let t := s.consume ptr committed mask states n
+    t.base a = s.base a ∧ t.states a = s.states a := by
+  refine ⟨?_,s.remember_old states old⟩
+  simp [consume,show a ≠ s.fresh from fun eq => by rw [eq] at old; omega]
+
+theorem schedule_stable (old : s.Earlier bs) :
+    schedule (s.remember states) bs = schedule s.states bs := by
+  induction bs with
+  | nil => rfl
+  | cons b bs ih =>
+    rw [schedule,schedule,List.flatMap_cons,List.flatMap_cons,s.remember_old states
+      (old _ List.mem_cons_self)]
+    exact congrArg (_ ++ ·) (ih (fun x hx => old _ (List.mem_cons_of_mem _ hx)))
+
+theorem archive_stable (old : s.Earlier bs) :
+    (s.consume ptr committed mask states n).archive ptr bs = s.archive ptr bs :=
+  s.archive_eq ptr bs (fun b hb => s.consume_stable ptr committed mask states n (old b hb))
+
+variable {s : Storage σ}
+
+theorem Valid.fresh_toNat (h : s.Valid keys bs) (available : 0 < s.headers.length) :
+    (s.fresh + 40).toNat = s.fresh.toNat + 40 := by
+  have := h.headers
+  rw [BitVec.toNat_add]
+  exact Nat.mod_eq_of_lt (by change s.fresh.toNat + 40 < 2 ^ 64; omega)
+
+theorem Valid.dst_toNat (h : s.Valid keys bs) (count : n ≤ s.slots.length) :
+    (endAt s.dst n 8).toNat = s.dst.toNat + 8*n := by
+  have := h.slots
+  rw [endAt,BitVec.toNat_add,BitVec.toNat_mul,BitVec.toNat_ofNat,
+    Nat.mod_eq_of_lt (by omega : n < 2 ^ 64)]
+  change (s.dst.toNat + n * 8 % 2 ^ 64) % 2 ^ 64 = _
+  rw [Nat.mod_eq_of_lt (show n*8 < 2 ^ 64 by omega),Nat.mod_eq_of_lt (by omega)]
+  omega
+
+theorem Valid.consume {xs ys : List Batch} (h : s.Valid keys (xs ++ ys))
+    (available : 0 < s.headers.length) (count : n ≤ s.slots.length)
+    (sub : states.toList ⊆ keys) (live : states.isEmpty = false) :
+    (s.consume ptr committed mask states n).Valid keys
+      ((s.take h.nonzero).front xs committed mask ++ ys) := by
+  let t := s.consume ptr committed mask states n
+  have fresh : t.fresh.toNat = s.fresh.toNat + 40 := h.fresh_toNat available
+  have dst : t.dst.toNat = s.dst.toNat + 8*n := h.dst_toNat n count
+  have oldOrNew : ∀ b ∈ (s.take h.nonzero).front xs committed mask ++ ys,
+      b ∈ xs ++ ys ∨ b.addr = s.fresh := by
+    intro b hb
+    rcases List.mem_append.mp hb with hx|hy
+    · rcases List.mem_append.mp hx with hx|hn
+      · exact .inl (List.mem_append_left _ hx)
+      unfold newBatch at hn
+      split at hn
+      · contradiction
+      obtain rfl := List.mem_singleton.mp hn
+      exact .inr rfl
+    · exact .inl (List.mem_append_right _ hy)
+  have oldOrNewStates : ∀ b ∈ (s.take h.nonzero).front xs committed mask ++ ys,
+      (b ∈ xs ++ ys ∧ t.states b.addr = s.states b.addr) ∨ t.states b.addr = states := by
+    intro b hb
+    rcases oldOrNew b hb with old|new
+    · exact .inl ⟨old,s.remember_old states (h.earlier b old)⟩
+    · exact .inr (by simp [t,Storage.consume,remember,new])
+  obtain ⟨nh,ns,_,_⟩ := s.consumed ptr committed mask states n available count
+  change t.headers.length + 1 = _ at nh
+  change t.slots.length + n = _ at ns
+  change t.Valid keys _
+  refine ⟨h.bound,h.small,h.fit,?_,?_,?_,?_,?_,?_,?_⟩
+  · intro eq
+    rw [eq] at fresh
+    change 0 = _ at fresh
+    omega
+  · have := h.headers
+    omega
+  · have := h.slots
+    omega
+  · have := h.short
+    omega
+  · intro b hb
+    rcases oldOrNew b hb with old|new
+    · exact Nat.lt_trans (h.earlier _ old) (by omega)
+    rw [new]
+    omega
+  · intro b hb
+    rcases oldOrNewStates b hb with ⟨old,eq⟩|eq
+    · rw [eq]
+      exact h.subset b old
+    rw [eq]
+    exact sub
+  · intro b hb
+    rcases oldOrNewStates b hb with ⟨old,eq⟩|eq
+    · rw [eq]
+      exact h.live b old
+    rw [eq]
+    exact live
+
+variable (s : Storage σ)
+
+/-- The saved root buffer and the unused headers shrink independently.
+The archive split need not coincide with the queue split. A caller may
+be reading the roots of an outstanding parent in its own frame. -/
+theorem after (pass : W) (keys : List σ) (xs ys left right : List Batch)
+    (nz : s.fresh ≠ 0) (available : 0 < s.headers.length) (count : n ≤ s.slots.length)
+    (len : states.toList.length = n) (old : s.Earlier (left ++ right)) :
+    let b := s.take nz
+    let t := s.consume ptr committed mask states n
+    b.after pass ptr keys xs ys committed mask n states.toList ⋆
+      s.remainder ptr (left ++ right) =
+    wordAt (pass+176) (cursor (pass+168) (b.front xs committed mask)) ⋆
+      (queue (pass+168) (b.front xs committed mask ++ ys) ⋆
+      t.heap pass ptr keys (b.front left committed mask ++ right)) := by
+  intro b t
+  have l : t.archive ptr left = s.archive ptr left :=
+    s.archive_stable ptr committed mask states n (fun x hx => old _ (List.mem_append_left _ hx))
+  have r : t.archive ptr right = s.archive ptr right :=
+    s.archive_stable ptr committed mask states n (fun x hx => old _ (List.mem_append_right _ hx))
+  obtain ⟨_,_,bh,dh⟩ := s.consumed ptr committed mask states n available count
+  change t.batchEnd = _ at bh
+  change t.dstEnd = _ at dh
+  rw [heap,fields,bh,dh,archive_append,PendingSpace.front,PendingSpace.front,
+    archive_append,l,r,remainder,archive_append]
+  simp only [PendingSpace.after,PendingSpace.pointers,PendingSpace.stop,
+    PendingSpace.buffers,PendingSpace.front,b,take,buffers,newBatch,spareAfter]
+  split
+  · rename_i none
+    simp only [none,ite_true,archive,sep_emp,t,consume]
+    ac_rfl
+  · rename_i some
+    simp only [some,ite_false,archive,sep_emp,t,consume,archived,remember,ite_true,len]
+    ac_rfl
+
 end Storage
 end GenericLasso.Interned.Prune
