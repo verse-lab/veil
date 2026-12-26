@@ -115,6 +115,19 @@ def render(arch, module):
     text = text.replace("@ISA@",arch).replace("@CPU@", "X64" if x else "AArch64")
     text = text.replace("@ABI@", "SysV" if x else "AAPCS64")
     lines = code(arch).splitlines()
+    if module.startswith("Control"):
+        import protocol
+        model, routines = protocol.program(arch)
+        lines = (protocol.dispatch.prefix(arch)+protocol.dispatch.wrapper(arch)+model).splitlines()
+        text = text.replace('@MODEL@',model.split("model_next:\n",1)[1])
+        calls = [i for i,line in enumerate(lines) if i > lines.index("model_next:")
+                 and line.strip().startswith(("call ","bl "))]
+        for name,offset in zip(("copy","check","expand","maps","insert"),calls,strict=True):
+            text = text.replace(f'@call:{name}@',str(offset))
+        lines = (protocol.dispatch.prefix(arch)+protocol.dispatch.provider(
+            arch,model,routines)).splitlines()
+        text = text.replace('@CTX@','r15' if x else 'X28')
+        text = text.replace('@RET@','rax' if x else 'X0')
     for name in ['maps', 'insert', 'consistent']:
         if module.lower().startswith(name):
             lines = image._actions(HERE / arch / (name+'.s'), arch).splitlines()

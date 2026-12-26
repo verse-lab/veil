@@ -1,0 +1,152 @@
+module
+
+public import Control
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Controller
+open GenericLace.Native GenericLace.Native.@ISA@ GenericLace.Native.Snapshots.@ISA@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+variable (tail : Program) [Kraken.WellFormedLayout (prog (provider tail))]
+variable {orig : MachineData} {r : Runtime} {m : Mem 64} {t : MachineState}
+
+def cacheStore (r : Runtime) (parent stop : W) (m : Mem 64) :=
+  write (write m (r.context+80) stop) (r.context+88) parent
+
+theorem remember {parent stop : W} (context : Cell (r.ptr+96) r.context m)
+    (last : ∃ old, Cell (r.context+80) old m)
+    (src : Cell (r.ptr+112) parent (write m (r.context+80) stop))
+    (previous : ∃ old, Cell (r.context+88) old (write m (r.context+80) stop))
+    (start : Result tail orig r m @call:expand@ stop t) :
+    Run tail t (Current tail orig r parent (cacheStore r parent stop m) @pc:paxos_cached@) := by
+  rcases t with ⟨s,pc⟩
+  rcases start with ⟨⟨here,hm,active⟩,ret⟩
+  dsimp only at here hm active ret
+  subst pc m
+  have hp := tableRegister active
+  obtain ⟨_,ctx⟩ := context
+  obtain ⟨_,_,a⟩ := last
+  obtain ⟨_,b⟩ := src
+  obtain ⟨_,_,c⟩ := previous
+  unfold Run
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact ctx
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact a
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hp,ret,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact b
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [ret,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact c
+  case h_len => exact Int.toBytes_length _ _
+  kstep @{0|1}@
+  tactic =>
+  refine .done _ ⟨⟨rfl,?_,active⟩,?_,?_⟩
+  all_goals simp (config := {zetaDelta := true}) [cacheStore,write,ret,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+def Position (orig : MachineData) (r : Runtime) (parent ptr stop : W) (m : Mem 64)
+    (t : MachineState) :=
+  Current tail orig r parent m (@pc:paxos_cached@ + @{9|6}@) t ∧
+  t.data.regs.@R2@.toBitVec = ptr ∧ t.data.regs.@R8@.toBitVec = stop
+
+theorem select {parent first stop i : W} (index : Cell (r.ptr+48) i m)
+    (head : Cell (r.context+72) first m) (last : Cell (r.context+80) stop m)
+    (start : Current tail orig r parent m @pc:paxos_cached@ t) :
+    Run tail t (Position tail orig r parent (first + i*40) stop m) := by
+  rcases t with ⟨s,pc⟩
+  rcases start with ⟨⟨here,hm,active⟩,ctx,source⟩
+  dsimp only at here hm active ctx source
+  subst pc m
+  have hp := tableRegister active
+  obtain ⟨_,idx⟩ := index
+  obtain ⟨_,a⟩ := head
+  obtain ⟨_,b⟩ := last
+  unfold Run
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact idx
+  case h_len => exact Int.toBytes_length _ _
+@{  kstep 2
+  tactic =>
+  rename_i count
+  have shift : count = 5 := rfl
+  simp only [shift,show 5 < 64 by decide,show (5 == (0 : Nat)) = false by decide,
+    show (5 == (1 : Nat)) = false by decide,Bool.false_eq_true,ite_true,ite_false]
+  intro af oflag
+  sym only => kstep 1; tactic =>
+  rename_i count'
+  have shift' : count' = 3 := rfl
+  simp only [shift',show 3 < 64 by decide,show (3 == (0 : Nat)) = false by decide,
+    show (3 == (1 : Nat)) = false by decide,Bool.false_eq_true,ite_true,ite_false]
+  intro af' oflag'
+  sym only =>
+|}@  kstep 2
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx]; exact a
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx]; exact b
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨⟨⟨rfl,rfl,active⟩,ctx,source⟩,?_,?_⟩
+  all_goals simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+    -BitVec.toNat_add,-BitVec.toNat_shiftLeft]
+  bv_omega
+
+def Picked (orig : MachineData) (r : Runtime) (parent ptr : W) (m : Mem 64)
+    (t : MachineState) :=
+  Current tail orig r parent m (@pc:paxos_cached@ + @{12|10}@) t ∧
+  t.data.regs.@R2@.toBitVec = ptr
+
+theorem bound {parent ptr stop : W} (ps : ptr.toNat < 2 ^ 63) (ss : stop.toNat < 2 ^ 63)
+    (start : Position tail orig r parent ptr stop m t) :
+    Run tail t (if ptr < stop then Picked tail orig r parent ptr m
+      else At tail orig r m @pc:model_done@) := by
+  rcases t with ⟨s,pc⟩
+  rcases start with ⟨⟨⟨here,hm,active⟩,ctx,source⟩,x,y⟩
+  dsimp only at here hm x y
+  subst pc m
+  unfold Run
+  sym => kstep 2; tactic =>
+  rename_i cmp@{ _|}@
+  have sub : cmp = stop - ptr := by simp (config := {zetaDelta := true}) [x,y]
+  have eq : (cmp == @{BitVec.zero 64|0}@) = true ↔ stop = ptr := by
+    simp [sub,BitVec.sub_eq_iff_eq_add@{,BitVec.zero|}@]
+  by_cases same : stop = ptr
+  · have no : ¬ ptr < stop := by simp [same]
+    simp only [eq.mpr same,ite_true,no,ite_false]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,rfl,active⟩
+  simp only [eq,same,ite_false]
+  sym only => kstep @{1|2}@; tactic =>
+  @{have lt : cmp.msb = true ↔ stop < ptr := sub ▸ compareWords _ _ ss ps|rename_i diff
+  have lt : (diff != 0) = true ↔ stop < ptr := by
+    simp (config := {zetaDelta := true}) [x,y]
+    exact shiftedCompare _ _ ss ps}@
+  by_cases inside : ptr < stop
+  · have no : ¬ stop < ptr := by simp only [BitVec.lt_def] at inside ⊢; omega
+    simp only [lt,no,inside,ite_true,ite_false]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨⟨⟨rfl,rfl,active⟩,ctx,source⟩,x⟩
+  have less : stop < ptr := by simp only [BitVec.lt_def,← BitVec.toNat_inj] at same inside ⊢; omega
+  simp only [lt,less,inside,ite_true,ite_false]
+  sym only => kstep 0; tactic =>
+  exact .done _ ⟨rfl,rfl,active⟩
+
+end PaxosNative.@ISA@.Controller
