@@ -108,4 +108,6 @@ All calls require valid disjoint memory as specified by Kraken. The source state
 | `raft_cursor` | Positive server count below 2^61, phase below 7 and both cursors below the server count |
 | `raft_history` | Each term and value is below 2^63. Lengths and counts fit 64 bits |
 
+The [controller language](Controller.lean) models 64-bit expressions on owned memory. Its [expression proof](ControllerExpr.lean.in) shows that the specified instruction sequence at any point in a Kraken program computes the requested value, preserves earlier arguments and the context pointer, and leaves memory untouched. The [store proofs](ControllerStore.lean.in) cover assignments to local slots and dynamically indexed addresses. These lemmas use the same processor semantics as the kernels, including every choice of unspecified x86 status flags.
+
 The [native dispatcher](Raft.model) has differential tests. Proving that it constructs the required kernel inputs, applies their outputs to the right fields, and returns all and only the specified candidates to the FIFO is still open. The action equalities do not establish an end-to-end binary checker or a speedup. The [parent experiment](../README.md) checks smaller arithmetic and guard routines separately.

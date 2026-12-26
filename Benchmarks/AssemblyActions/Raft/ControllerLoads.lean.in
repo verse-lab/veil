@@ -1,0 +1,72 @@
+module
+
+public import ControllerRegisters
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace RaftController.@ARCH@
+open GenericLace.Native GenericLace.Native.Snapshots.@ARCH@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+def readReg (s : MachineData) (r : R) : W := @{s.regs.get64 r|s.regs.getRegOrSp64 (.reg r)}@
+
+theorem read_reg (s : MachineData) (i : Nat) : readReg s (reg i) = get s i := by
+  match i with
+  | 0 | 1 | 2 | 3 | 4 | 5 | i+6 => rfl
+
+def addr (b : R) (off : Nat) : AddrExpr :=
+  @{⟨some (.reg b),none,.int64 (Int64.ofNat off)⟩|⟨.low (.reg b) .W64,.imm ⟨.int64 (Int64.ofNat off),none⟩⟩}@
+
+def load (i : Nat) (b : R) (off : Nat) : Directive :=
+  .instr @{(.regular .W64 .W64 (.mov (.reg (.low (reg i) .W64)) (.regOrMem (.mem (addr b off)))))|⟨.W64,.LDR (.low (.reg (reg i)) .W64) (.addr (addr b off))⟩}@
+
+def getRuntime (i : Nat) : Directive :=
+  .instr @{(.regular .W64 .W64 (.mov (.reg (.low (reg i) .W64)) (.regOrMem (.reg (.low .r15 .W64)))))|⟨.W64,.ORR_s (.low (.reg (reg i)) .W64) (.low .XZR .W64) ⟨.low (.reg .X28) .W64,0,.LSL⟩⟩}@
+
+variable {p : Program} [Kraken.WellFormedLayout p] {s orig : MachineData} {i k off : Nat}
+
+theorem load_run (act : Active orig s (runtime s)) (bound : i < 7)
+    {b : R} {x : W} (image : Window p k [load i b off])
+    (cell : Cell (readReg s b + word off) x s.dmem) :
+    Steps p s k (Result p orig s (k+1) i x) := by
+  obtain ⟨_,mem⟩ := cell
+  unfold Steps
+  apply step_at image.one
+  unfold load addr
+  sym only =>
+  kstep 0
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) only [ofNat64]
+    simp
+    exact mem
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  match i with
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 =>
+    refine .done _ ⟨rfl,⟨act,rfl,rfl,?_⟩,?_⟩
+    · simp only [Before,get,reg,and_true]
+    · simp (config := {zetaDelta := true}) [get,reg, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  | i+7 => omega
+
+theorem runtime_run (act : Active orig s (runtime s)) (bound : i < 7)
+    (image : Window p k [getRuntime i]) :
+    Steps p s k (Result p orig s (k+1) i (runtime s)) := by
+  unfold Steps
+  apply step_at image.one
+  unfold getRuntime
+  sym only => kstep 0; tactic =>
+  match i with
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 =>
+    refine .done _ ⟨rfl,⟨act,rfl,rfl,?_⟩,?_⟩
+    · simp only [Before,get,reg,and_true]
+    · simp (config := {zetaDelta := true}) [get,reg]
+  | i+7 => omega
+
+end RaftController.@ARCH@
