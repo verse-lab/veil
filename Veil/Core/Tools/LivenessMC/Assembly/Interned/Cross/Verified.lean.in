@@ -4,6 +4,8 @@ public import CrossDispatchRun
 public import CrossPop
 public import CrossRoots
 public import CrossMerge
+public import CrossRequest
+public import CrossRetain
 import all Lasso.SCC.DijkstraSCC
 import all Kraken.Separation
 import Lean
@@ -185,5 +187,43 @@ private theorem from_entry {roots : List σ} {z : MachineState} (port : Port σ)
   rw [zero,sep_emp]
   exact ret
 
-#print axioms from_entry
+/-- For a previously unvisited vertex, the machine itself inserts the
+live slot and the new Dijkstra root before asking for the row. The
+provider receives no ownership of older frames or open roots. -/
+private theorem add_vertex
+    (embed : ∀ post s, Eventually (step1 code.toExecutable) post s → Eventually (step1 image) post s)
+    (degree : ∀ q ∈ port.arena.d.keys, (g.expand q).1.size ≤ port.arena.d.degree)
+    (supply : Supplies port image g) :
+    Add port image g := by
+  intro a fs q ms t ra phase top R ext s inv hq fresh admit head
+  have work := linked_push_request (ms := ms) inv hq fresh head
+  refine eventually_trans _ _ _ _ (embed _ _ work) ?_
+  intro u ret
+  refine eventually_trans _ _ _ _ (supply q hq admit inv.room ret) ?_
+  rintro z ⟨pc,ext',link,allowed,reply⟩
+  rw [pc]
+  refine eventually_weaken _ _ _ _ ?_
+    (embed _ _ (linked_retain (g := g) (ms := ms) inv (degree q hq) reply))
+  exact fun _ arrived => ⟨z.data,link,ext',allowed,arrived⟩
+
+/-- All roots, exploration order and terminal state come from the
+reference Dijkstra DFS. The machine is free to call out to another
+part of the same executable for the expansion of a single vertex. -/
+theorem run_search {roots : List σ} {z : MachineState} (port : Port σ)
+    (embed : ∀ post s, Eventually (step1 code.toExecutable) post s → Eventually (step1 image) post s)
+    (finite : FiniteReach roots g.succs)
+    (coherent : ExpandCoherent g.succs g.marks g.expand)
+    (bound : ∀ q v, ∀ i ∈ g.marks q v, i < g.count)
+    (input : called port image g roots z) :
+    Eventually (step1 image) (returned port (g.result roots)) z :=
+  from_entry port embed finite coherent bound input
+    (add_vertex embed input.2.2.2.2.1 input.2.2.2.2.2.1)
+
+open Lean in
+run_meta do
+  let used ← collectAxioms ``run_search
+  unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+    throwError "Unexpected axioms in run_search: {used}"
+  IO.println s!"{(``run_search)} uses {used}"
+
 end GenericLasso.Interned.@ARCH@.Cross
