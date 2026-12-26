@@ -24,6 +24,24 @@ The harness checks the first-pass and total counts, a rolling checksum of
 expansion order and row lengths, the anchor, component size, committed mask
 and selected options. The proof driver checks full traces on smaller graphs.
 
+## One million vertices on x86-64
+
+These are median search times from five measured runs per graph with the
+assembly controller in `1beeaa2a` and the harness in `c3fe699f`. Each
+process ran on one pinned Linux KVM vCPU with Lean 4.36.0 and Clang 19.1.7.
+All 1,929 bytes of the assembly search matched the proof executable.
+
+| Graph | Expansions | Compiled Lean | Assembly | Speedup |
+|---|---:|---:|---:|---:|
+| acyclic | 1,000,000 | 1,640 ms | 244 ms | 6.73× |
+| accepting | 1,000,000 | 2,683 ms | 521 ms | 5.15× |
+| nested | 3,000,000 | 8,525 ms | 1,031 ms | 8.27× |
+| exhausted | 3,000,000 | 4,705 ms | 378 ms | 12.44× |
+
+These results measure search through component selection. Real protocol
+models also pay for state interning, action execution and property
+evaluation. Native ARM64 performance remains unmeasured.
+
 ## Reproduce
 
 From the repository root, run the [proof driver](../../Veil/Core/Tools/LivenessMC/Assembly/Interned/Prune/README.md)
