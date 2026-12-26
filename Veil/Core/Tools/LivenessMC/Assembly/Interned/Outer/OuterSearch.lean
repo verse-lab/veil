@@ -31,6 +31,12 @@ def Result.explored : Result σ μ → Nat
 def Result.first : Result σ μ → StreettAuxF σ
   | .direct _ _ aux _ | .empty aux _ _ _ | .candidate aux _ _ _ _ _ _ _ _ => aux
 
+def Result.map {ν : Type y} (decode : μ → ν) : Result σ μ → Result σ ν
+  | .direct anchor stem aux final => .direct anchor stem aux (decode final)
+  | .empty aux mid n final => .empty aux (decode mid) n (decode final)
+  | .candidate aux mid anchor wit ws wopts c n final =>
+      .candidate aux (decode mid) anchor wit ws wopts c n (decode final)
+
 variable [Inhabited σ] [LawfulBEq σ] [LawfulHashable σ]
 
 inductive Search (cs : CompiledSpec σ L) (expand : μ → σ → Expansion σ × μ)
@@ -48,5 +54,18 @@ inductive Search (cs : CompiledSpec σ L) (expand : μ → σ → Expansion σ �
       (prune : pruneLoopM cs kept (aux.live.size + aux.dead.size) aux.pending.toList mid =
         some (some (anchor, wit, ws, wopts, c), n, final)) :
       Search cs expand kept init st (.candidate aux mid anchor wit ws wopts c n final)
+
+abbrev Fair := List (List (NNF.FairDisjunct Nat))
+abbrev Spec := CompiledSpec Vertex (Std.HashSet Nat)
+
+def compile (a : TGBA Nat) (dss : Fair) : Spec :=
+  CompiledSpec.of (streettRSpecOfStep a (fun _ : Nat => (#[], ∅)) dss)
+
+variable {τ : Type v}
+
+abbrev Executes (sys : IdSys Nat τ) (a : TGBA Nat) (dss : Fair) (roots : List Nat)
+    (st : St τ) (r : Result Vertex (St τ)) :=
+  let cs := compile a dss
+  Search cs (expand sys a cs) (keptExpand sys a cs) (TGBAProduct.initialStates a roots) st r
 
 end GenericLasso.Interned.Outer

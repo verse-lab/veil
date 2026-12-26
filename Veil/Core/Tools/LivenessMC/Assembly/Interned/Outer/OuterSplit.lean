@@ -16,12 +16,7 @@ A failed validation is a request to fall back, never an empty verdict. -/
 namespace GenericLasso.Interned.Outer
 open Lasso Lasso.InternNat Path.Stitch
 
-abbrev Fair := List (List (NNF.FairDisjunct Nat))
-abbrev Spec := CompiledSpec Vertex (Std.HashSet Nat)
 abbrev Image := Snapshot Vertex (Std.HashSet Nat)
-
-def compile (a : TGBA Nat) (dss : Fair) : Spec :=
-  CompiledSpec.of (streettRSpecOfStep a (fun _ : Nat => (#[], ∅)) dss)
 
 def restore (a : TGBA Nat) (dss : Fair) (snap : LSys.StepFn Nat Nat) : Spec :=
   CompiledSpec.of (streettRSpecOfStep a snap dss)
@@ -79,11 +74,6 @@ theorem Finish.eq {n : Nat} {req : Option Request} {o : Outcome} (run : Finish n
   cases run with
   | exhausted => rfl
   | rebuilt hit => rw [finish, hit]
-
-abbrev Executes (sys : IdSys Nat τ) (a : TGBA Nat) (dss : Fair) (roots : List Nat)
-    (st : St τ) (r : Result Vertex (St τ)) :=
-  let cs := compile a dss
-  Search cs (expand sys a cs) (keptExpand sys a cs) (TGBAProduct.initialStates a roots) st r
 
 variable {sys : IdSys Nat τ} {a : TGBA Nat} {dss : Fair} {roots : List Nat} {st : St τ}
     {r : Result Vertex (St τ)} {kept : Formula Nat}
