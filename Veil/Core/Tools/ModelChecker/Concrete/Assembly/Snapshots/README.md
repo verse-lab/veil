@@ -68,5 +68,13 @@ The model terminates each request by jumping to one of four labels.
 Check `remaining` before writing a candidate. It includes the three-word
 header. The controller subtracts the actual record size on adoption.
 The model never allocates or computes keys. It must not write the table,
-current snapshot or saved FIFO state. The wrapper and its model-specific
-control flow require additional verification beyond `linked_table`.
+current snapshot or saved FIFO state. [DispatchQuery.lean.in](DispatchQuery.lean.in)
+proves `Query.run` from a FIFO request through lookup, execution and
+optional interning to the return of a key, row end or failed invariant.
+It assumes sufficient storage for a new key and the model contract
+`Query.Executes`. The latter covers only the instructions between
+`model_next` and the selected return label. The contract separates
+the model's private workspace from the parent, saved FIFO words,
+interner and unknown caller frame. The proof uses the implementation
+of `lace_intern` in the same linked program. The exhaustion path still
+requires a separate proof.
