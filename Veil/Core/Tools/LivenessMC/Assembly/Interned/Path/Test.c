@@ -40,7 +40,50 @@ static void check_enqueue(void) {
     assert(!out[0] && out[1] == a && out[2] == d && out[3] == d && !out[4]);
 }
 
+static void check_bfs(void) {
+    const Word gen = 13;
+    Word a[] = {0, gen}, b[] = {0, gen}, c[] = {0, gen}, d[] = {0, gen}, z[] = {0, 0};
+    PathEdge roots[] = {{z,0,0},{a,0,0},{a,0,0},{b,0,0}};
+    PathEdge ra[] = {{c,0,0},{b,0,0},{z,0,0}}, rb[] = {{c,0,0},{d,0,0}};
+    for (Word test = 0; test < 5; test++) {
+        PathSlot q[10] = {0};
+        BfsCursor ctx = {q, q, q, NULL};
+        Word *target[] = {a, b, c, d, z};
+        Word stamp = test+1;
+        Word n = lasso_bfs(roots, 4, &ctx, 0, gen, stamp), probes = 0, expansions = 0;
+        while (n == BFS_PROBE || n == BFS_EXPAND) {
+            assert(probes+expansions < 12);
+            if (n == BFS_PROBE) {
+                Word *v = ctx.probe->target;
+                probes++;
+                n = lasso_bfs(NULL, v == target[test], &ctx, n, gen, stamp);
+            } else {
+                Word *v = ctx.head->target;
+                expansions++;
+                n = lasso_bfs(v == a ? ra : rb, v == a ? 3 : 2, &ctx, n, gen, stamp);
+            }
+        }
+        Word expect_probes[] = {1,3,4,5,5}, expect_expansions[] = {0,0,3,3,5};
+        assert(probes == expect_probes[test] && expansions == expect_expansions[test]);
+        if (test == 4) {
+            assert(n == BFS_EMPTY);
+        } else {
+            assert(n == BFS_FOUND);
+            Word *out[3];
+            Word **start = lasso_restore(ctx.probe, out + 3);
+            assert(start == out + (test < 2 ? 2 : 1));
+            assert(out[2] == target[test]);
+            if (test >= 2) assert(out[1] == (test == 2 ? a : b));
+        }
+    }
+    PathSlot q[1];
+    BfsCursor ctx = {q,q,q,NULL};
+    assert(lasso_bfs(NULL, 0, &ctx, 0, gen, 7) == BFS_EMPTY);
+    assert(lasso_bfs(roots, 1, &ctx, 0, gen, 7) == BFS_EMPTY);
+}
+
 int main(void) {
+    check_bfs();
     check_enqueue();
     check_pick();
     puts("Lasso witness path tests passed");

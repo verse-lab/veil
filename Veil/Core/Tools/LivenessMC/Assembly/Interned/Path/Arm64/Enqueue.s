@@ -1,6 +1,7 @@
 // src, n, tail, parent, domain, visited -> next free queue cell
 // A null parent means ordered seeds, including repeated initial states.
 lasso_enqueue:
+  mov x8, #0
 enqueue_loop:
   cbz x1, enqueue_done
   ldr x6, [x0]
@@ -21,5 +22,6 @@ enqueue_skip:
   sub x1, x1, #1
   b enqueue_loop
 enqueue_done:
+  cbnz x8, bfs_after
   mov x0, x2
   ret

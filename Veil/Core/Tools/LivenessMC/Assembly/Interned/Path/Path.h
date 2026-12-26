@@ -10,4 +10,8 @@ typedef struct PathSlot { Word *target; struct PathSlot *parent; } PathSlot;
 PathSlot *lasso_enqueue(const PathEdge *row, Word n, PathSlot *tail, PathSlot *parent, Word domain, Word visited);
 
 Word **lasso_restore(const PathSlot *tip, Word **end);
+typedef struct { PathSlot *head, *stop, *tail, *probe; } BfsCursor;
+enum { BFS_EMPTY, BFS_PROBE, BFS_EXPAND, BFS_FOUND };
+Word lasso_bfs(const PathEdge *row, Word n, BfsCursor *cursor, Word phase, Word domain, Word visited);
+
 #endif

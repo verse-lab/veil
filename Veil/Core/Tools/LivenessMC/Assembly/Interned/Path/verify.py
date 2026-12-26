@@ -14,8 +14,9 @@ sys.path.insert(0, str(HERE.parent))
 import check as dfs
 from check import image, library
 
-ROUTINES = [("Pick", "lasso_pick"), ("Enqueue", "lasso_enqueue"), ("Restore", "lasso_restore")]
-COMMON = ["WitnessPick", "WitnessQueue", "WitnessAppend", "WitnessRestore"]
+ROUTINES = [("Pick", "lasso_pick"), ("Enqueue", "lasso_enqueue"), ("Restore", "lasso_restore"),
+            ("Bfs", "lasso_bfs")]
+COMMON = ["WitnessPick", "WitnessQueue", "WitnessAppend", "WitnessRestore", "WitnessCursor"]
 
 
 def build(arch, out, cross):
