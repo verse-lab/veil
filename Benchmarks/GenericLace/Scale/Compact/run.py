@@ -2,14 +2,15 @@
 
 import argparse
 from pathlib import Path
-import runpy
 from statistics import median
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
-GENERIC = HERE.parents[1]
-quotation = runpy.run_path(str(GENERIC / "fifo-build.py"))["quotation"]
+sys.path.insert(0, str(HERE.parents[3] / "Veil/Core/Tools/Assembly"))
+from elf import quotation
+from library import GENERIC
 
 
 def build(out, actions, fault=None):
@@ -29,7 +30,7 @@ def build(out, actions, fault=None):
 
 
 def run(out, small, pairs):
-    example = GENERIC / "ExampleX64.lean"
+    example = HERE.parents[1] / "ExampleX64.lean"
     for fault in (0, 1):
         prefix = quotation(example, "faultPrefix") if fault else ""
         subprocess.run([build(out, prefix + quotation(example, "exampleCode"), fault)], check=True)

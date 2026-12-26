@@ -22,8 +22,7 @@ checkout() {
 
 kraken=${KRAKEN_DIR:-$PWD/.lake/kept-marks/kraken}
 cc=${COMPCERT4LEAN_DIR:-$PWD/.lake/kept-marks/compcert4lean}
-checkout "$kraken" AeneasVerif/kraken f793705713f9de849ee92249018e55a7fe6f189d
-(cd "$kraken" && lake --log-level=error build +Kraken +KrakenAArch64 +Kraken.X64.SysV +Kraken.AArch64.AAPCS64)
+KRAKEN_DIR="$kraken" bash Veil/Core/Tools/Assembly/kraken.sh
 if [[ $project == Kraken ]]; then exit 0; fi
 if [[ $project == GenericLace ]]; then
   export LEAN_PATH="$out:$kraken/.lake/build/lib/lean"
@@ -82,7 +81,8 @@ case $project in
     lake build +Veil.Core.Tools.ModelChecker.Concrete.Sequential
     lean -R "$src" -o "$out/Spec.olean" "$src/Spec.lean"
     lean -R "$src" -o "$out/Bytes.olean" "$src/Bytes.lean"
-    lake env lean -R "$src" -o "$out/Search.olean" "$src/Search.lean"
+    lace=Veil/Core/Tools/ModelChecker/Concrete/Assembly
+    lake env lean -R "$lace" -o "$out/Search.olean" "$lace/Search.lean"
     audit Search Search.run_eq Search.run_invs Search.mem_log_iff Search.native_eq
     lean -R "$src" -o "$out/ShortX64.olean" "$src/ShortX64.lean"
     audit ShortX64 ShortX64.correct ;;

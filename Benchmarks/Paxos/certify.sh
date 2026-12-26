@@ -8,7 +8,7 @@ fi
 export PAXOS_MAX_BALLOT="$1" PAXOS_CERTIFICATE="$(realpath "$2")"
 cd "$(dirname "$0")/../.."
 src=Benchmarks/Paxos
-common=Benchmarks/ActionCodegen
+common=Veil/Core/Tools/ModelChecker/Concrete/Assembly
 lake --log-level=error build +Examples.TLA.Paxos +Veil.Frontend.DSL.Module.Elaborators.Core
 out=$(mktemp -d "$PWD/.lake/paxos-proof.XXXXXXXX")
 trap 'rm -rf -- "$out"' EXIT

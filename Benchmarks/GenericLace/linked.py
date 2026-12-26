@@ -6,8 +6,8 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "ActionCodegen"))
-sys.path.insert(0, str(HERE.parent / "Paxos"))
-from worker_elf import function
+sys.path.insert(0, str(HERE.parents[1] / "Veil/Core/Tools/Assembly"))
+from elf import function
 from binary import linked_bytes
 from cases import CASES
 from certificate import certificate

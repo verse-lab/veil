@@ -51,7 +51,8 @@ with `--scc --product`. Re-elaboration preserves edits. Use
 `set_option veil.assembly.workspaceDir "my-tasks"` to change the directory
 or `""` to suppress file generation.
 
-The default run trusts the [C bridge, compiled model and host recovery](../Benchmarks/GenericLace/Assembly/Compiled/README.md).
+Start with [the assembly and proof map](../Veil/Core/Tools/LivenessMC/Assembly/README.md) to review the implementation.
+The default run trusts the [C bridge, compiled model and host recovery](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Compiled/README.md).
 It skips the independent certificate pass and needs no agent or Kraken
 installation. `set_option veil.assembly.proofOnly true` generates the
 workspace without executing the checker. The proof tools disable execution
@@ -81,73 +82,9 @@ host architecture only. On ARM64 Linux move that flag to the ARM64
 command. To check a deployed unstripped ELF, replace `--run` with
 `--elf path`. Only run agent-written Lean and native code you trust.
 
-### Same interned DFS and fairness algorithm
-
-[Rotor](../Benchmarks/GenericLace/Assembly/Temporal/Cycle/Example/Rotor.lean)
-starts with either value of `ready` and alternates the phase. The first
-property requires a high phase eventually. The second also requires
-`ready` at that time. Both searches below use this same Veil declaration.
-
-```sh
-base=Benchmarks/GenericLace/Assembly
-tool=$base/lace.py
-model=$base/Temporal/Cycle/Example/Rotor.lean
-name=Rotor.temporalAssemblyModel
-example=$base/Temporal/Interned/Rotor
-task=assembly/$name-interned
-python3 "$tool" init "$model" "$name" --temporal --interned
-
-# Install the worked solution in the newly generated task.
-cp "$example/Common.lean" "$example/Predicates.lean" "$task/"
-for isa in X64 Arm64; do
-  for file in Actions.s Proof.lean Labels.s LabelProof.lean; do
-    cp "$example/$isa/$file" "$task/$isa/"
-  done
-done
-
-python3 "$tool" check "$model" "$name" --temporal --interned --arch x86_64 --run
-python3 "$tool" check "$model" "$name" --temporal --interned --arch arm64
-```
-
-The first property holds with four explored product states. For the
-second, writing each state as `(phase, ready)`, the stem is `[(false,
-false)]` and the loop is `[(false, false), (false, false), (true, false)]`.
-The repeated state and loop rotation are part of the equality.
-
-The [generated theorem](../Benchmarks/GenericLace/Assembly/Temporal/Interned/templates/Complete.lean.in)
-checks the bytes of four symbols in the same ELF. Its final conjunct is
-
-```lean
-solve model (fairDfsWith (machineLoop segments) mix) predicates actions = model.check
-```
-
-* `lasso_next` computes a labelled successor, including action arguments.
-* `lasso_label` returns the truth values of up to 64 atoms per property.
-  Query `q` takes the state key and returns state and Enabled bits. Query
-  `q + 1` takes the action label and returns taken bits. Atom i uses bit i.
-  For example, [Pulse](../Benchmarks/GenericLace/Assembly/Temporal/Example/Predicates.lean)
-  uses bits 0, 1 and 2 for Enabled toggle, taken toggle and the state bit.
-  The proof compares the entire labelled step with Veil's `sysStepOf`.
-* `lasso_dfs` branches on replies from the frame handler to request edge
-  lookup, push, update or pop and to return exhausted or found.
-  [Execution](../Benchmarks/GenericLace/Assembly/Temporal/Interned/Execution.lean)
-  describes the Kraken instruction steps between handler calls.
-* `lasso_mix` intersects the live regions and unions the marks on internal
-  edges. [FairScan](../Benchmarks/GenericLace/Assembly/Temporal/Interned/FairScan.lean)
-  uses arbitrary-precision Lean operations when the masks exceed one word.
-
-The [equality proof](../Benchmarks/GenericLace/Assembly/Temporal/Interned/EndToEnd.lean)
-covers the initial search, fairness pruning, reconstruction and Lasso's
-fallbacks. This version is a hybrid. Lean still constructs the automaton,
-interns states, maintains frames and strongly connected components, prunes
-candidates, and reconstructs the witness. The assembly and C adapters
-between the verified segments and the Lean handler remain trusted.
-`--run` loads the verified library into Lean. The check stops at the
-first failing property, just like the owner's `model.check`.
-
 ### Linear-space SCC search
 
-Use the [SCC workflow](../Benchmarks/GenericLace/Assembly/Temporal/SCC/README.md)
+Use the [SCC workflow](../Veil/Core/Tools/LivenessMC/Assembly/SCC/README.md)
 to run the iterative Tarjan loop in x86-64 or AArch64 assembly.
 `--scc` works with both edge interfaces described below. An existing
 plug-in can reuse its `Common.lean`, `Actions.s` and `Proof.lean`
@@ -155,7 +92,7 @@ files unchanged. Generate a fresh task so its statement refers to the SCC
 routine. For example, try Rotor from the repository root.
 
 ```sh
-cycle=Benchmarks/GenericLace/Assembly/Temporal/Cycle
+cycle=Veil/Core/Tools/LivenessMC/Assembly/Cycle
 model=$cycle/Example/Rotor.lean
 name=Rotor.temporalAssemblyModel
 task=assembly/$name-scc
@@ -180,14 +117,78 @@ bounded executions of the word program. It does not guarantee completion
 or certificate acceptance on all inputs. On small models, `--prove-run N`
 also proves these facts in the Lean kernel for the requested properties
 with N slots, including the reserved zero slot and unused IDs.
-The [Paxos benchmark](../Benchmarks/GenericLace/Assembly/Temporal/SCC/Paxos/README.md)
+The [Paxos benchmark](../Benchmarks/GenericLasso/Paxos/README.md)
 separates search time from validation and uses a wider, external C edge
 provider. The proof of the engine there is conditional on the provider contract.
+
+### Same interned DFS and fairness algorithm
+
+[Rotor](../Veil/Core/Tools/LivenessMC/Assembly/Cycle/Example/Rotor.lean)
+starts with either value of `ready` and alternates the phase. The first
+property requires a high phase eventually. The second also requires
+`ready` at that time. Both searches below use this same Veil declaration.
+
+```sh
+base=Veil/Core/Tools
+tool=$base/Assembly/lace.py
+model=$base/LivenessMC/Assembly/Cycle/Example/Rotor.lean
+name=Rotor.temporalAssemblyModel
+example=$base/LivenessMC/Assembly/Interned/Rotor
+task=assembly/$name-interned
+python3 "$tool" init "$model" "$name" --temporal --interned
+
+# Install the worked solution in the newly generated task.
+cp "$example/Common.lean" "$example/Predicates.lean" "$task/"
+for isa in X64 Arm64; do
+  for file in Actions.s Proof.lean Labels.s LabelProof.lean; do
+    cp "$example/$isa/$file" "$task/$isa/"
+  done
+done
+
+python3 "$tool" check "$model" "$name" --temporal --interned --arch x86_64 --run
+python3 "$tool" check "$model" "$name" --temporal --interned --arch arm64
+```
+
+The first property holds with four explored product states. For the
+second, writing each state as `(phase, ready)`, the stem is `[(false,
+false)]` and the loop is `[(false, false), (false, false), (true, false)]`.
+The repeated state and loop rotation are part of the equality.
+
+The [generated theorem](../Veil/Core/Tools/LivenessMC/Assembly/Interned/templates/Complete.lean.in)
+checks the bytes of four symbols in the same ELF. Its final conjunct is
+
+```lean
+solve model (fairDfsWith (machineLoop segments) mix) predicates actions = model.check
+```
+
+* `lasso_next` computes a labelled successor, including action arguments.
+* `lasso_label` returns the truth values of up to 64 atoms per property.
+  Query `q` takes the state key and returns state and Enabled bits. Query
+  `q + 1` takes the action label and returns taken bits. Atom i uses bit i.
+  For example, [Pulse](../Veil/Core/Tools/LivenessMC/Assembly/Example/Predicates.lean)
+  uses bits 0, 1 and 2 for Enabled toggle, taken toggle and the state bit.
+  The proof compares the entire labelled step with Veil's `sysStepOf`.
+* `lasso_dfs` branches on replies from the frame handler to request edge
+  lookup, push, update or pop and to return exhausted or found.
+  [Execution](../Veil/Core/Tools/LivenessMC/Assembly/Interned/Execution.lean)
+  describes the Kraken instruction steps between handler calls.
+* `lasso_mix` intersects the live regions and unions the marks on internal
+  edges. [FairScan](../Veil/Core/Tools/LivenessMC/Assembly/Interned/FairScan.lean)
+  uses arbitrary-precision Lean operations when the masks exceed one word.
+
+The [equality proof](../Veil/Core/Tools/LivenessMC/Assembly/Interned/EndToEnd.lean)
+covers the initial search, fairness pruning, reconstruction and Lasso's
+fallbacks. This version is a hybrid. Lean still constructs the automaton,
+interns states, maintains frames and strongly connected components, prunes
+candidates, and reconstructs the witness. The assembly and C adapters
+between the verified segments and the Lean handler remain trusted.
+`--run` loads the verified library into Lean. The check stops at the
+first failing property, just like the owner's `model.check`.
 
 ### Generic assembly cycle search
 
 `cycle.py init` without `--scc` generates a
-[plug-in task](../Benchmarks/GenericLace/Assembly/Temporal/Cycle/Packed/README.md).
+[plug-in task](../Veil/Core/Tools/LivenessMC/Assembly/Cycle/Packed/README.md).
 The checker already
 implements the work queue, discovery and parent log, choice of cycle
 start, acceptance test, mark accumulation, and witness reconstruction.
@@ -199,12 +200,12 @@ the state encoding to the actual Veil declaration. Keep the generated
 
 The same machine code supports two proof interfaces.
 
-* The default [state eventuality interface](../Benchmarks/GenericLace/Assembly/Temporal/Cycle/Packed/Plugin.lean)
+* The default [state eventuality interface](../Veil/Core/Tools/LivenessMC/Assembly/Cycle/Packed/Plugin.lean)
   covers properties of the form ◇P with a state atom P. The plug-in
   enumerates all constrained successors when P is false, with stuttering
   on deadlock. When P holds, there are no edges in the violating product.
 * For other formulas, pass `--product` to both `init` and `check`.
-  [ProductPlugin](../Benchmarks/GenericLace/Assembly/Temporal/Cycle/Packed/ProductPlugin.lean)
+  [ProductPlugin](../Veil/Core/Tools/LivenessMC/Assembly/Cycle/Packed/ProductPlugin.lean)
   uses Lasso's product of the model with the transition-based generalized
   Büchi automaton for the negated property. This includes fairness,
   enabledness and action atoms. Prove a closed domain containing the
@@ -219,7 +220,7 @@ The same machine code supports two proof interfaces.
 Try the default interface on Rotor. Use a fresh directory for each task.
 
 ```sh
-cycle=Benchmarks/GenericLace/Assembly/Temporal/Cycle
+cycle=Veil/Core/Tools/LivenessMC/Assembly/Cycle
 tool=$cycle/cycle.py
 model=$cycle/Example/Rotor.lean
 name=Rotor.temporalAssemblyModel
@@ -234,20 +235,20 @@ python3 "$tool" check "$model" "$name" --arch x86_64 --run
 python3 "$tool" check "$model" "$name" --arch arm64
 ```
 
-[Branch](../Benchmarks/GenericLace/Assembly/Temporal/Cycle/Packed/Branch)
+[Branch](../Veil/Core/Tools/LivenessMC/Assembly/Cycle/Packed/Branch)
 has two actions and a self-loop. Use `example=$cycle/Packed/Branch`,
 `model=$example/Branch.lean` and `name=Branch.temporalAssemblyModel` for
-a second plug-in. The [regression](../Benchmarks/GenericLace/Assembly/Temporal/Cycle/Packed/test.py)
+a second plug-in. The [regression](../Veil/Core/Tools/LivenessMC/Assembly/Cycle/Packed/test.py)
 checks the full ELF proofs and compares the checker bytes of both builds.
 The shared portion is 289 bytes on x86-64 and 256 bytes on AArch64.
 The plug-ins are 30 and 41 bytes on x86-64 and 32 and 36 bytes on AArch64
 for Rotor and Branch respectively.
 
-The [monitor](../Benchmarks/GenericLace/Assembly/Temporal/Cycle/Packed/Packed.lean)
+The [monitor](../Veil/Core/Tools/LivenessMC/Assembly/Cycle/Packed/Packed.lean)
 can save the current vertex when taking an edge. Returning to that
 vertex after collecting all required marks closes a violating cycle.
 The assembly FIFO explores both choices, saving or continuing. The
-[refinement proof](../Benchmarks/GenericLace/Assembly/Temporal/Cycle/Packed/Refinement.lean)
+[refinement proof](../Veil/Core/Tools/LivenessMC/Assembly/Cycle/Packed/Refinement.lean)
 shows that the packed operations implement this algorithm for any graph
 and encoding satisfying the local plug-in obligations. All transitions
 are computed on demand. Only the roots and a storage bound are exported
@@ -260,9 +261,9 @@ fewer than 2²⁴ roots per property and fewer than 2²³ edges per vertex.
 The Linux runner reserves about 4 GiB of virtual address space plus root
 storage and touches pages on demand. The saved vertex can cause quadratic
 growth in discoveries. For example, a 1,024-vertex chain generates
-524,800 keys. See the [scaling experiment](../Benchmarks/GenericLace/Assembly/Temporal/Cycle/Packed/Bench/README.md).
+524,800 keys. See the [scaling experiment](../Benchmarks/GenericLasso/Packed/README.md).
 
-The [semantic contract](../Benchmarks/GenericLace/Assembly/Temporal/Cycle/TemporalResult.lean)
+The [semantic contract](../Veil/Core/Tools/LivenessMC/Assembly/Cycle/TemporalResult.lean)
 uses the same two guarantees as `checkFairInterned_empty_unsat` and
 `checkFairInterned_nonEmpty_sat`. The theorem `interned_sound` proves
 this for Lean. For the optimized binary, `linked_correct` proves the
@@ -278,9 +279,9 @@ following for every selected property and every legal call.
   one. It requires a finite reachable system and satisfied assumptions.
 
 The C wrapper calls the linked `lace` function once for each property.
-The search runs without Lean callbacks. [Path.lean](../Benchmarks/GenericLace/Assembly/Temporal/Cycle/Path.lean)
+The search runs without Lean callbacks. [Path.lean](../Veil/Core/Tools/LivenessMC/Assembly/Cycle/Path.lean)
 proves that reading the parent words yields a path of real edges.
-[Recover.lean](../Benchmarks/GenericLace/Assembly/Temporal/Cycle/Packed/Recover.lean)
+[Recover.lean](../Veil/Core/Tools/LivenessMC/Assembly/Cycle/Packed/Recover.lean)
 splits that path into the stem and repeating cycle and proves the
 resulting state sequence describes a violating run. The state projection
 is the only model-specific part of this decoder. The trusted boundary
@@ -289,15 +290,15 @@ C transfer of the parent path and display of the result.
 
 Rotor explores six keys for `high` and reports the path
 `[32, 131112, 131104]` for `readyHigh`. Branch reports `[32, 131104]`
-for its idle counterexample. See the [three-way benchmark](../Benchmarks/GenericLace/Assembly/Temporal/Compare/README.md).
+for its idle counterexample. See the [three-way benchmark](../Benchmarks/GenericLasso/Compare/README.md).
 
 **Optional specialization.** Passing `--custom-monitor` to both commands
 creates a separate task ending in `-cycle`. It keeps the FIFO but lets
 the author replace the monitor layout, row logic and witness decoder.
-The [specialized Rotor example](../Benchmarks/GenericLace/Assembly/Temporal/Cycle/Example)
+The [specialized Rotor example](../Veil/Core/Tools/LivenessMC/Assembly/Cycle/Example)
 assumes the phase alternates. Its performance is specific to that
 submission. Any replacement must still prove the same semantic contract.
-The [additional AArch64 regression](../Benchmarks/GenericLace/Assembly/Temporal/Emulation/README.md)
+The [additional AArch64 regression](../Veil/Core/Tools/LivenessMC/Assembly/Emulation/README.md)
 covers this older example and the interned assembly routines.
 
 ### Actions only
@@ -312,20 +313,20 @@ order, duplicates and the arguments of every successful action. Distinct
 actions that reach the same state can give different fairness results.
 Lasso computes state and edge atoms and adds stuttering at dead ends.
 
-[Pulse](../Benchmarks/GenericLace/Assembly/Temporal/Example/Pulse.lean)
+[Pulse](../Veil/Core/Tools/LivenessMC/Assembly/Example/Pulse.lean)
 starts with a false bit. It can toggle the bit or idle. Weak fairness of
 toggle implies that the bit eventually becomes true. Without fairness,
 idling forever is a counterexample.
 
-[TwoRoots](../Benchmarks/GenericLace/Assembly/Temporal/Example/TwoRoots.lean)
+[TwoRoots](../Veil/Core/Tools/LivenessMC/Assembly/Example/TwoRoots.lean)
 uses the same actions with two initial states and a different property.
-The [integration test](../Benchmarks/GenericLace/Assembly/Temporal/test.py)
+The [integration test](../Veil/Core/Tools/LivenessMC/Assembly/test.py)
 reuses the assembly and both proof files unchanged. It checks the new
 theorem against the function linked into a C program.
 
 ```sh
-tool=Benchmarks/GenericLace/Assembly/lace.py
-example=Benchmarks/GenericLace/Assembly/Temporal/Example
+tool=Veil/Core/Tools/Assembly/lace.py
+example=Veil/Core/Tools/LivenessMC/Assembly/Example
 model="$example/Pulse.lean"
 name=Pulse.temporalAssemblyModel
 task=assembly/$name
@@ -353,14 +354,14 @@ application. Review the submitted code before checking or running it.
 ### Reading the actions theorem
 
 The model-independent theorem `implements_lasso` takes any Veil model
-and linked program. The [x86-64 version](../Benchmarks/GenericLace/Assembly/Temporal/ReturnX64.lean)
-and [ARM64 version](../Benchmarks/GenericLace/Assembly/Temporal/ReturnArm64.lean)
+and linked program. The [x86-64 version](../Veil/Core/Tools/LivenessMC/Assembly/ReturnX64.lean)
+and [ARM64 version](../Veil/Core/Tools/LivenessMC/Assembly/ReturnArm64.lean)
 use the appropriate Kraken ABI. An agent supplies two proofs for a new
 model. `implements` relates the word representation to the model's
 labelled successors. `provider` proves that every legal call computes the
 specified word.
 
-The [generated theorem](../Benchmarks/GenericLace/Assembly/Temporal/templates/Check.lean.in)
+The [generated theorem](../Veil/Core/Tools/LivenessMC/Assembly/templates/Check.lean.in)
 for Pulse has the following statement with namespaces shortened.
 
 ```lean

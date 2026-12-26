@@ -5,24 +5,24 @@ import json
 import os
 from pathlib import Path
 import re
-import runpy
 import subprocess
+import sys
 import time
 
 HERE = Path(__file__).resolve().parent
-GENERIC = HERE.parent
-ROOT = GENERIC.parents[1]
+ROOT = HERE.parents[2]
 OUT = ROOT / ".lake/generic-lace/scale"
-FIFO = runpy.run_path(str(GENERIC / "fifo-build.py"))
+sys.path.insert(0, str(ROOT / "Veil/Core/Tools/Assembly"))
+from elf import assemble, function, quotation
+from library import GENERIC
 
 
 def support():
     # The experimental modules are outside Lake. As for the Paxos oracle,
     # compile the sources of the decoder and its dependencies in one unit.
-    actions = GENERIC.parent / "ActionCodegen"
-    files = [actions / f"{m}.lean" for m in ("Search", "Result", "LaceSpec")]
-    files += [GENERIC / f"{m}.lean" for m in ("Engine", "Fifo", "History", "Recovery", "Specification")]
-    for path in files:
+    modules = "Search Result LaceSpec Engine Fifo History Recovery Specification".split()
+    for module in modules:
+        path = GENERIC / f"{module}.lean"
         text = path.read_text()
         body = text[text.index("@[expose] public section"):]
         # Veil's trace syntax reserves this identifier in the combined module.
@@ -41,7 +41,7 @@ def native(model):
     main = OUT / "ModelCheckerMain.c"
     subprocess.run(["lake", "env", "lean", "-R", OUT, "-c", main, source],
                    env={**os.environ, "SCALE_IMPORTS": str(OUT / "imports.json")}, check=True)
-    fixed = FIFO["quotation"](GENERIC / "CodeX64.lean", "fixed")
+    fixed = quotation(GENERIC / "CodeX64.lean", "fixed")
     code = fixed + (HERE / "actions.s").read_text()
     asm = ".text\n.balign 4\n.globl lace\n.hidden lace\n.type lace,%function\n" + code + ".size lace,.-lace\n"
     with main.open("a") as out:
@@ -49,8 +49,8 @@ def native(model):
         out.write("__asm__(" + json.dumps(asm) + ");\n")
     subprocess.run(["lake", "script", "run", "veilModelCheckBuild", source, OUT], check=True)
     exe = OUT / "ModelCheckerMain"
-    _, address, linked = FIFO["function"](exe, 62, "lace")
-    if address % 4 or linked != FIFO["assemble"](code, "x86_64-linux-gnu"):
+    _, address, linked = function(exe, 62, "lace")
+    if address % 4 or linked != assemble(code, "x86_64-linux-gnu"):
         raise ValueError("linked x86-64 function differs from assembled loop and actions")
     return exe
 
@@ -81,8 +81,8 @@ lace_next:
 """)
     test = OUT / "probe"
     subprocess.run(["clang", "-O3", HERE / "check.c", stub, "-o", test], check=True)
-    _, start, linked = FIFO["function"](exe, 62, "lace")
-    _, _, rows = FIFO["function"](test, 62, "lace_next")
+    _, start, linked = function(exe, 62, "lace")
+    _, _, rows = function(test, 62, "lace_next")
     if linked[offsets["lace_next"] - start:] != rows:
         raise ValueError("action test and benchmark bytes differ")
     subprocess.run([test], check=True)

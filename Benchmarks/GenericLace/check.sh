@@ -5,6 +5,7 @@ out=$1
 shift
 src=Benchmarks/GenericLace
 actions=Benchmarks/ActionCodegen
+proofs=Veil/Core/Tools/ModelChecker/Concrete/Assembly
 lake --log-level=error build +Veil \
   Examples.LivenessMC.CAVA_BoolProgs.Simple Examples.LivenessMC.CAVA_BoolProgs.Philosophers Examples.TLA.Paxos
 paths=$(lake env printenv LEAN_PATH)
@@ -13,13 +14,12 @@ export LEAN_PATH=$paths
 compile() {
   lean -R "$1" -o "$out/$2.olean" "$1/$2.lean"
 }
-for mod in Search Result LaceSpec Contract; do compile "$actions" "$mod"; done
-for mod in Engine Bitmap Compact Link Mark; do compile "$src" "$mod"; done
-lean "$src/Instances.lean"
-for mod in Fifo History Recovery Specification Arena Seeds ArenaInit Driver Protocol Explore \
-    Refine Correspondence Decode Example Deep; do
-  compile "$src" "$mod"
+for mod in Search Result LaceSpec Contract Engine Link Fifo History Recovery Specification \
+    Arena Seeds ArenaInit Driver Protocol Explore Refine Correspondence Decode; do
+  compile "$proofs" "$mod"
 done
+for mod in Bitmap Compact Mark Example Deep; do compile "$src" "$mod"; done
+lean "$src/Instances.lean"
 
 lean --stdin <<'LEAN'
 import Lean
@@ -83,7 +83,10 @@ LEAN
 # Kraken's two parsers must be loaded in separate Lean processes.
 fifo_proofs() {
   local isa=$1 mod
-  for mod in Code Legal Driver Call Encoding Example ExampleLayout; do
+  for mod in Code Legal Driver Call Encoding; do
+    compile "$proofs" "$mod$isa"
+  done
+  for mod in Example ExampleLayout; do
     compile "$src" "$mod$isa"
   done
   lean --stdin <<LEAN

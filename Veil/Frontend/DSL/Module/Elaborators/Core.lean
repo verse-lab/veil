@@ -759,7 +759,7 @@ private def assemblyArg (s : String) : String :=
   "'" ++ s.replace "'" "'\\''" ++ "'"
 
 private def assemblyScript : CommandElabM String := do
-  let script := "Benchmarks/GenericLace/Assembly/lace.py"
+  let script := "Veil/Core/Tools/Assembly/lace.py"
   return if ← System.FilePath.pathExists script then script else ".lake/packages/veil/" ++ script
 
 /-- Keep the model and its choice of fingerprint independent of the submission.
@@ -1055,7 +1055,7 @@ def elabTemporalCheckAssembly : CommandElab := fun stx => withStreamingInfo stx 
   let script ← assemblyScript
   let source := assemblyArg (← getFileName)
   let props := String.intercalate ", " (properties.map fun p => p.name.toString).toList
-  let cycle := script.replace "lace.py" "Temporal/Cycle/cycle.py"
+  let cycle := script.replace "Assembly/lace.py" "LivenessMC/Assembly/Cycle/cycle.py"
   let mode := if veil.assembly.proofOnly.get (← getOptions) then "Proof target only."
     else "Running assembly SCC search with the trusted compiled Veil model and Lasso product."
   let folder := (System.FilePath.mk script).parent.get!

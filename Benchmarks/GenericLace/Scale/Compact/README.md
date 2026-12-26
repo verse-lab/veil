@@ -12,7 +12,7 @@ Choose an available CPU and allow around 2.3 GiB for validation.
 taskset -c 5 python3 Benchmarks/GenericLace/Scale/Compact/run.py
 ```
 
-The runner assembles the original loop from [CodeX64](../../CodeX64.lean)
+The runner assembles the original loop from [CodeX64](../../../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/CodeX64.lean)
 and the [compact loop](compact.s) with the same [model code](../actions.s).
 Both generate successors during the search. An independent [C search](../../fifo-run.c)
 first checks the compact loop on the small safe and failing models, including

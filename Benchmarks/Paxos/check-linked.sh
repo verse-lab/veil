@@ -18,7 +18,10 @@ compile() {
   lean -R "$dir" -o "$out/$name.olean" "$dir/$name.lean"
 }
 
-for name in Search Result LaceSpec Contract Binary/Elf Binary/Unique Binary/Equality; do
+for name in Search Result LaceSpec Contract; do
+  compile Veil/Core/Tools/ModelChecker/Concrete/Assembly "$name"
+done
+for name in Binary/Elf Binary/Unique Binary/Equality; do
   compile "$common" "$name"
 done
 for name in Consistency VoteSpec CheckedVotes; do

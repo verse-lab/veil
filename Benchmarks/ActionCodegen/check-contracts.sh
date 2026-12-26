@@ -4,15 +4,15 @@ set -euo pipefail
 out=$1
 shift
 src=Benchmarks/ActionCodegen
+proofs=Veil/Core/Tools/ModelChecker/Concrete/Assembly
 compile() {
-  local name=$1
-  lake env lean -R "$src" -o "$out/$name.olean" "$src/$name.lean"
+  local name=$1 root=${2:-$src}
+  lake env lean -R "$root" -o "$out/$name.olean" "$root/$name.lean"
 }
 
 lake --log-level=error build +Veil.Frontend.DSL.Module.Elaborators.Core
-for name in Search Result LaceSpec Contract LaceX64 LaceArm64; do
-  compile "$name"
-done
+for name in Search Result LaceSpec Contract; do compile "$name" "$proofs"; done
+for name in LaceX64 LaceArm64; do compile "$name"; done
 
 if (( $# == 3 )); then
   # This chooses the Lean imports only. Lean rechecks the target and layout.

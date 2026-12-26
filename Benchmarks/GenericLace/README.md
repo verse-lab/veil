@@ -7,10 +7,10 @@ Every search starts from initialization at runtime. There is no stored
 graph, answer, fuel threshold or table of local Paxos transitions.
 
 Use [`#model_check assembly`](../../docs/ModelChecker-Guide.md#generating-an-assembly-proof-task)
-to run the assembly FIFO with [compiled Veil actions](Assembly/Compiled/README.md)
-and generate a proof workspace. [Flip](Assembly/Example)
+to run the assembly FIFO with [compiled Veil actions](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Compiled/README.md)
+and generate a proof workspace. [Flip](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Example)
 provides a complete solution for both architectures. Run
-`python3 Benchmarks/GenericLace/Assembly/test.py` from the repository root
+`python3 Veil/Core/Tools/Assembly/test.py` from the repository root
 to check both solutions and exercise rejected submissions.
 
 Kraken verifies the **sequential assembly checker** described below.
@@ -24,15 +24,15 @@ The parallel C benchmark uses a different memory layout and scheduler.
 
 | Checker | Compiled Lean reference | Same search algorithm | Alternative with a semantic proof |
 | --- | --- | --- | --- |
-| [Lace on Flip](Assembly/Fast/README.md) | Sequential bounded search | [Assembly FIFO](Assembly/Example) with a discovery log | [Register walk](Assembly/Fast/Walk.lean) with a one-edge trace |
-| [Lasso on Rotor](Assembly/Temporal/Compare/README.md) | Interned DFS and Streett fairness | [Hybrid DFS](Assembly/Temporal/Interned/EndToEnd.lean) with assembly control, actions, predicates and mask merging | [Generic assembly FIFO and cycle monitor](Assembly/Temporal/Cycle/Packed/README.md) |
+| [Lace on Flip](Fast/README.md) | Sequential bounded search | [Assembly FIFO](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Example) with a discovery log | [Register walk](Fast/Walk.lean) with a one-edge trace |
+| [Lasso on Rotor](../GenericLasso/Compare/README.md) | Interned DFS and Streett fairness | [Hybrid DFS](../../Veil/Core/Tools/LivenessMC/Assembly/Interned/EndToEnd.lean) with assembly control, actions, predicates and mask merging | [Generic assembly FIFO and cycle monitor](../../Veil/Core/Tools/LivenessMC/Assembly/Cycle/Packed/README.md) |
 
 Run the comparisons from the repository root on Linux. Each command
 builds the example and checks the linked functions before timing them.
 
 ```sh
-python3 Benchmarks/GenericLace/Assembly/Fast/test.py
-python3 Benchmarks/GenericLace/Assembly/Temporal/Compare/run.py
+python3 Benchmarks/GenericLace/Fast/test.py
+python3 Benchmarks/GenericLasso/Compare/run.py
 ```
 
 The same-algorithm versions preserve the complete result,
@@ -40,13 +40,13 @@ including the exact witness, counts and, for Lace, picks. The Lasso
 implementation is a hybrid. Lean still performs interning, stack and
 component operations, pruning and reconstruction.
 
-The last column uses [Lace's safety contract](Assembly/Fast/Semantic.lean)
-and [Lasso's temporal contract](Assembly/Temporal/Cycle/TemporalResult.lean).
+The last column uses [Lace's safety contract](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Semantic.lean)
+and [Lasso's temporal contract](../../Veil/Core/Tools/LivenessMC/Assembly/Cycle/TemporalResult.lean).
 A successful result must establish the property and a failure must exhibit
 a real violation. Each implementation supplies a sufficient budget. Neither
 contract fixes a traversal, an explored count or a particular witness.
-[ReferenceSound](Assembly/Fast/ReferenceSound.lean) and
-[`interned_sound`](Assembly/Temporal/Cycle/TemporalResult.lean) connect
+[ReferenceSound](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/ReferenceSound.lean) and
+[`interned_sound`](../../Veil/Core/Tools/LivenessMC/Assembly/Cycle/TemporalResult.lean) connect
 the reference checkers to those specifications. All searches compute
 successors on demand. The microbenchmarks compare these implementations
 on the two examples. Speed on other models can differ.
@@ -54,13 +54,13 @@ on the two examples. Speed on other models can differ.
 The [temporal guide](../../docs/TemporalChecker-Guide.md#generating-an-assembly-proof-task)
 explains how to generate Lasso tasks for a new model. The generic
 cycle search needs only one machine operation from a plug-in, an indexed
-product edge. [Rotor](Assembly/Temporal/Cycle/Packed/Example) and
-[Branch](Assembly/Temporal/Cycle/Packed/Branch) use identical checker bytes.
+product edge. [Rotor](../../Veil/Core/Tools/LivenessMC/Assembly/Cycle/Packed/Example) and
+[Branch](../../Veil/Core/Tools/LivenessMC/Assembly/Cycle/Packed/Branch) use identical checker bytes.
 Their different plug-ins implement the actions and property tests.
-With `--scc`, the [linear-space Tarjan engine](Assembly/Temporal/SCC/README.md)
+With `--scc`, the [linear-space Tarjan engine](../../Veil/Core/Tools/LivenessMC/Assembly/SCC/README.md)
 uses those same plug-ins. It checks a rank certificate or a walk and has
 separate kernel proofs of completion for small instances.
-The [Paxos benchmark](Assembly/Temporal/SCC/Paxos/README.md) compares its
+The [Paxos benchmark](../GenericLasso/Paxos/README.md) compares its
 search and validation times with compiled Lean Tarjan.
 The Flip register walk and the optional `--custom-monitor` example are
 model-specific experiments.
@@ -68,10 +68,10 @@ model-specific experiments.
 To check the linked proofs and rejection cases on both architectures, run
 
 ```sh
-python3 Benchmarks/GenericLace/Assembly/Temporal/Interned/test.py
-python3 Benchmarks/GenericLace/Assembly/Temporal/SCC/test.py
-python3 Benchmarks/GenericLace/Assembly/Temporal/Cycle/Packed/test.py
-python3 Benchmarks/GenericLace/Assembly/Temporal/Cycle/test.py
+python3 Veil/Core/Tools/LivenessMC/Assembly/Interned/test.py
+python3 Veil/Core/Tools/LivenessMC/Assembly/SCC/test.py
+python3 Veil/Core/Tools/LivenessMC/Assembly/Cycle/Packed/test.py
+python3 Veil/Core/Tools/LivenessMC/Assembly/Cycle/test.py
 ```
 
 ## Verified sequential checker
@@ -81,8 +81,8 @@ failing key, and the first-discovery log in the caller's marker array.
 On a violation Lean walks that log and re-executes the model along the
 counterexample path. It never searches the state space a second time.
 
-[Specification.lean](Specification.lean) compares the decoded output to
-[`m.check`](../ActionCodegen/LaceSpec.lean), which calls sequential
+[Specification.lean](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Specification.lean) compares the decoded output to
+[`m.check`](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/LaceSpec.lean), which calls sequential
 Lace's `Search.boundedResult`. The equality covers the complete result,
 including the trace, failing step and optional picks. The three
 equivalences independently specify the verdict register.
@@ -117,7 +117,7 @@ theorem linked_deep :
 ```
 
 The address and `faultBytes` come from this build. Inspect `Returns` for
-[x86-64](CallX64.lean) or [ARM64](CallArm64.lean). Legal inputs exist and
+[x86-64](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/CallX64.lean) or [ARM64](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/CallArm64.lean). Legal inputs exist and
 every legal invocation of `lace(fuel, boundary, markers, roots, count)`
 executes through `ret` with the same result. The call respects the ABI
 and preserves the initial array and the caller's disjoint memory.
@@ -144,7 +144,7 @@ Initial entries count backwards because the seed loop already holds the
 remaining input length. A row index counts all successes, including
 duplicates. It can distinguish two different choices of the same action.
 
-[Recovery.lean](Recovery.lean) supplies a lookup function over these words
+[Recovery.lean](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Recovery.lean) supplies a lookup function over these words
 to Lace's [`retrace`](../../Veil/Core/Tools/ModelChecker/Concrete/TraceRecovery.lean).
 Starting from the failing key it reads one marker per state on the path.
 The forward pass reconstructs the selected initial state, each label and
@@ -154,10 +154,10 @@ includes enumerating initial states and transitions at path states. The
 decoder needs neither an inverse to the state encoding nor a collision-free
 fingerprint assumption.
 
-[History.lean](History.lean) relates each recorded path to the original
-Lace log. [Correspondence.lean](Correspondence.lean) proves that each
+[History.lean](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/History.lean) relates each recorded path to the original
+Lace log. [Correspondence.lean](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Correspondence.lean) proves that each
 pending state has such a path and that the reported key identifies the
-same violation. [Decode.lean](Decode.lean) proves exact equality to Lace
+same violation. [Decode.lean](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Decode.lean) proves exact equality to Lace
 for all input budgets. In particular, the backwards walk terminates on
 every failure log produced by the verified checker. The decoder assumes
 such a log. Arbitrary external words could contain a cycle.
@@ -166,7 +166,7 @@ such a log. Arbitrary external words could contain a cycle.
 
 `MatchesLace` leaves the implementation open. To reuse the verified loop,
 prove the following hypotheses for the model and its assembly routine.
-[CallX64.lean](CallX64.lean) and [CallArm64.lean](CallArm64.lean) each
+[CallX64.lean](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/CallX64.lean) and [CallArm64.lean](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/CallArm64.lean) each
 prove this theorem.
 
 ```lean
@@ -200,39 +200,39 @@ The queue is a zeroed array of `count + keys.length` words. Pass a pointer
 to slot `count` as `boundary`. Each new initial representative decrements
 the head and fills a slot to the left. The tail starts at the boundary
 and advances to the right as actions discover more keys.
-[Seeds.lean](Seeds.lean) proves that the input, unused slots and caller's
+[Seeds.lean](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Seeds.lean) proves that the input, unused slots and caller's
 memory survive the scan, including when there are more initial entries
 than distinct keys.
 
 ### Model and memory obligations
 
-* [ImplementsRows](Refine.lean) requires the exact ordered initial list,
+* [ImplementsRows](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Refine.lean) requires the exact ordered initial list,
   satisfied assumptions and the standard fail-fast policy for invariant violations,
   assertion failures and deadlocks. On reachable states, equality of packed
   keys must agree with equality of Lace fingerprints. Each row either
   reports a violation or lists every constrained successor key in order,
   including duplicates. A terminating state can have an empty row.
-* [Valid](Protocol.lean) requires a finite closed domain of distinct keys
+* [Valid](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Protocol.lean) requires a finite closed domain of distinct keys
   below 2⁴⁰, excluding 0 and 1. Each successful row and the initial list
   must have fewer than 2²⁴ entries. These bounds ensure that parent keys
   and indices fit in a word. The executable computes successors on demand.
 * Supply one zeroed marker word at `markers + key` in **bytes** for every
   key. All input, queue and marker words are 64 bits and must be
-  disjoint. [Arena.lean](Arena.lean) accounts for every load and store.
-  [LegalX64.lean](LegalX64.lean) and [LegalArm64.lean](LegalArm64.lean)
+  disjoint. [Arena.lean](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Arena.lean) accounts for every load and store.
+  [LegalX64.lean](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/LegalX64.lean) and [LegalArm64.lean](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/LegalArm64.lean)
   give explicit legal entry states for distinct aligned offsets below
   2⁴⁰ and fewer than 2⁴⁰ keys and initial entries. These witnesses live in
   Kraken memory. The execution theorem permits any legal placement.
-* [Provider](Protocol.lean) specifies a routine entered at `lace_next`.
+* [Provider](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Protocol.lean) specifies a routine entered at `lace_next`.
   Given a key and zero-based cursor, jump to `lace_accept` with the next
   key, 0 at the end of a row, or 1 on failure. Preserve the live registers
-  and memory specified by [CodeX64](CodeX64.lean) or [CodeArm64](CodeArm64.lean).
+  and memory specified by [CodeX64](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/CodeX64.lean) or [CodeArm64](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/CodeArm64.lean).
   Inputs are `r9, r10` with output `rax` on x86-64, and `x5, x6` with
   output `x7` on ARM64.
 
-[Explore.lean](Explore.lean) proves the search by induction on the input
-list, fuel and remaining successors. [DriverX64](DriverX64.lean) and
-[DriverArm64](DriverArm64.lean) prove the instruction sequences for
+[Explore.lean](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Explore.lean) proves the search by induction on the input
+list, fuel and remaining successors. [DriverX64](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/DriverX64.lean) and
+[DriverArm64](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/DriverArm64.lean) prove the instruction sequences for
 initialization, dequeue, duplicate detection, enqueue, stopping and return.
 The same proofs apply to every provider meeting the obligations above.
 
@@ -285,8 +285,8 @@ entire `lace` function from the executable load segment of each ELF.
 [LinkedFifo.lean.in](LinkedFifo.lean.in) checks the literal bytes against
 the encoding of the proved program at the extracted address. This covers
 the loop, all branches, the model code and return. The ELF reader and
-the correspondence of the [x86-64](EncodingX64.lean) and
-[ARM64](EncodingArm64.lean) encoders to hardware remain trusted. The Lean
+the correspondence of the [x86-64](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/EncodingX64.lean) and
+[ARM64](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/EncodingArm64.lean) encoders to hardware remain trusted. The Lean
 proof uses Kraken instruction semantics. It does not verify the OS loader,
 the C harness or a general binary decoder.
 
@@ -329,7 +329,7 @@ median wall times was 54.7×. Each sample started a new process.
 | Sequential `#model_check compiled` | 2 | 183.94 s | 181.63–186.25 s | 7.14 GiB |
 | Compiled Lean calling x86-64 Lace | 5 | 3.36 s | 3.16–4.43 s | 1.55 GiB |
 
-The generic loop comes from [CodeX64](CodeX64.lean). The
+The generic loop comes from [CodeX64](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/CodeX64.lean). The
 [27-bit actions](Scale/actions.s) and the C bridge remain unproved.
 Before timing, [an independent test](Scale/check.c) compares the model
 code against integer arithmetic on all 27-bit inputs. It checks every
@@ -384,7 +384,7 @@ Neither build above uses its first-discovery filter or lookup tables.
 
 ## What the engine needs from a model
 
-[Engine.lean](Engine.lean) gives the decoded contract. For a fixed
+[Engine.lean](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Engine.lean) gives the decoded contract. For a fixed
 `#lace_spec` instance, prove two equalities after state constraints.
 
 * `initial ()` returns the violated assumption names and ordered initial states.
@@ -408,7 +408,7 @@ theorem check_eq (api : Callbacks σ κ) (h : Correct m api) (fuel : Nat) :
 the FIFO, discovery log, statistics and violations. `none` means exhausted
 fuel. The final empty-queue observation consumes a step.
 
-[Link.lean](Link.lean) defines the machine-level obligations. The owner
+[Link.lean](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Link.lean) defines the machine-level obligations. The owner
 fixes the ISA, entry points and memory formats. Each provider proves two
 Kraken calls in the same linked program, with arbitrary internal code.
 The generic engine must implement its own call specification for any closed

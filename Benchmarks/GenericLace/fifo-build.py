@@ -4,24 +4,14 @@ import argparse
 import os
 from pathlib import Path
 import platform
-import re
 import shutil
 import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent / "Paxos"))
-from worker_elf import assemble, function
-
-TARGETS = {"X64": ("x86_64", 62), "Arm64": ("aarch64", 183)}
-
-
-def quotation(path, name):
-    pattern = rf"^def {name}\s*:\s*Program\s*:=\s*⸨prog\|([^⸩]*)⸩"
-    matches = re.findall(pattern, path.read_text(), re.MULTILINE)
-    if len(matches) != 1:
-        raise ValueError(f"{path}: expected one program quotation for {name}")
-    return matches[0].strip() + "\n"
+sys.path.insert(0, str(HERE.parents[1] / "Veil/Core/Tools/Assembly"))
+from elf import TARGETS, assemble, function, quotation
+from library import GENERIC
 
 
 def build(isa, out):
@@ -44,7 +34,7 @@ def build(isa, out):
             print(f"No qemu-{arch} found, skipping execution", file=sys.stderr)
         runner = [emulator] if emulator else None
 
-    fixed = quotation(HERE / f"Code{isa}.lean", "fixed")
+    fixed = quotation(GENERIC / f"Code{isa}.lean", "fixed")
     provider = HERE / f"Example{isa}.lean"
     prefix = quotation(provider, "faultPrefix")
     code = quotation(provider, "exampleCode")

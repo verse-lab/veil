@@ -63,8 +63,10 @@ private def sccAssembly (dir : System.FilePath) (isa : String) (apple : Bool) : 
   return "__asm__(" ++ (toJson body).compress ++ ");\n"
 
 private def nativeCode (folder : System.FilePath) (isTemporal : Bool) : IO String := do
-  if !isTemporal then return "\n" ++ (← IO.FS.readFile (folder / "Compiled/Bridge.c"))
-  let dir := folder / "Temporal/SCC"
+  let tools := folder.parent.get!
+  if !isTemporal then
+    return "\n" ++ (← IO.FS.readFile (tools / "ModelChecker/Concrete/Assembly/Compiled/Bridge.c"))
+  let dir := tools / "LivenessMC/Assembly/SCC"
   let bridge ← IO.FS.readFile (dir / "Compiled/Bridge.c")
   let recovery ← IO.FS.readFile (dir / "Recover.h")
   let mut code := "\n" ++ recovery ++ "\n" ++ bridge ++ "\n"

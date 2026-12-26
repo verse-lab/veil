@@ -50,7 +50,7 @@ thread is one of the workers. Choose a count that fits your CPU allocation.
 The default mode is `--mode fifo`. A separate [grouped search](#grouped-search)
 is available with `--mode summary` on one worker.
 
-The JSON output uses [Lace verdict codes](../ActionCodegen/Result.lean).
+The JSON output uses [Lace verdict codes](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Result.lean).
 A `verdict` of 0 means unfinished, 1 means complete and safe, and 4 means
 a safety violation. A violation includes packed `states`, `labels` and
 `failed` (bit 0 for Consistency and bit 1 for TypeOK). `visited` counts

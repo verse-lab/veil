@@ -20,7 +20,7 @@ and ARM64. The two sides can be understood independently.
   input `fuel` returns a word that the model owner's `decode` maps to
   `answer`. The call must preserve the calling convention. A rejected file
   has no answer.
-* **Right.** [`model.check`](Result.lean) runs the actual Lace search for up
+* **Right.** [`model.check`](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Result.lean) runs the actual Lace search for up
   to `fuel` BFS steps. Its result is `none` if unfinished, or `some` of the
   complete model-checking result. Fuel counts Lace steps, including the final
   empty-queue check. It places no limit on the number of machine instructions.
@@ -144,7 +144,7 @@ sandbox or independent proof replay.
 
 ## Proof obligations for the submitted assembly
 
-[Contract.lean](Contract.lean) defines the register interface directly.
+[Contract.lean](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Contract.lean) defines the register interface directly.
 
 ```lean
 def ReturnsLaceResult (decode : Word → model.Result) (program : cpu.Program) : Prop :=
@@ -163,15 +163,15 @@ It requires a legal entry state to exist for every input.
 | --- | --- |
 | `ImplementsLace model X64 io` | One `lace` call writes the full bounded result to memory in the owner's format. The interface can cover violations, traces and picks. |
 | `ReturnsLaceResult model X64 decode` | The entire result must be representable by one returned word. `decodeCleanCount` uses zero for exhaustion and otherwise one plus the number of distinct states. A proof must rule out violations, cutoffs and count overflow. |
-| `ReturnsLaceVerdict model X64` | A fixed [verdict tag](Result.lean) for each fuel value, omitting traces and counts. |
+| `ReturnsLaceVerdict model X64` | A fixed [verdict tag](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Result.lean) for each fuel value, omitting traces and counts. |
 | `ImplementsActions model X64 io` | One `actions` call returns the complete ordered successes and failures for a state in a buffer. |
 | `ImplementsWordActions model X64 format` | The same transitions with a one-word input and output. `word_actions_preserve_lace` lifts this to equality of bounded search results. |
 
-[`#lace_spec`](LaceSpec.lean) reuses the same instantiation, actual
+[`#lace_spec`](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/LaceSpec.lean) reuses the same instantiation, actual
 `enumerableTransitionSystem`, search parameters and logged pick source that
 Veil builds for `#mc_config`. It fixes the default Nat fingerprints and
-sequential search. [Result.lean](Result.lean) checks assumptions, restricts the
-system by state constraints, runs Lace's actual [BFS step](Search.lean) and
+sequential search. [Result.lean](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Result.lean) checks assumptions, restricts the
+system by state constraints, runs Lace's actual [BFS step](../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Search.lean) and
 uses Veil's `searchResult` to recover a finished result. A finished search stays finished.
 The result is the externally visible `ModelCheckingResult`, wrapped in an
 option for fuel exhaustion. Intermediate queues, scheduling, cancellation,

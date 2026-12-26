@@ -9,7 +9,7 @@ temporal properties with `#temporal_check` in
 [TemporalChecker-Guide.md](TemporalChecker-Guide.md).
 
 Use [`#model_check assembly`](#generating-an-assembly-proof-task) to
-run the [generic sequential Lace checker](../Benchmarks/GenericLace/README.md)
+run the [generic sequential Lace checker](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/README.md)
 in assembly with Veil's compiled actions. It also prints a prompt for an
 agent to replace the actions with verified x86-64 or ARM64 assembly.
 The [parallel C benchmark](../Benchmarks/GenericLace/README.md#a-matched-comparison-of-the-c-implementations)
@@ -137,7 +137,7 @@ to an agent. The workspace contains a shared model proof and separate
 Re-elaboration preserves edits. If another source or an older template
 already occupies the directory, choose a new name with `as`.
 
-The default run trusts the [compiled model and C bridge](../Benchmarks/GenericLace/Assembly/Compiled/README.md).
+The default run trusts the [compiled model and C bridge](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Compiled/README.md).
 It requires no assembly submission or Kraken installation. The separate
 plug-in verification step checks the theorem against a linked ELF.
 `set_option veil.assembly.proofOnly true` generates the task without running
@@ -151,13 +151,13 @@ For several configurations, give each one a name.
 #model_check assembly { node := Fin 4 } { leader := 0 } as fourNodes
 ```
 
-Start with [Flip](../Benchmarks/GenericLace/Assembly/Example/Flip.lean) for
+Start with [Flip](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Example/Flip.lean) for
 an example without parameters or a theory. From the Veil repository root,
 you can try the complete workflow with the supplied solution.
 
 ```sh
-tool=Benchmarks/GenericLace/Assembly/lace.py
-example=Benchmarks/GenericLace/Assembly/Example
+tool=Veil/Core/Tools/Assembly/lace.py
+example=Veil/Core/Tools/ModelChecker/Concrete/Assembly/Example
 model="$example/Flip.lean"
 task=assembly/Flip.assemblyModel
 python3 "$tool" init "$model" Flip.assemblyModel
@@ -211,13 +211,13 @@ The first conjunct ties the assembly, including the generic FIFO, to the
 entire linked `lace` symbol. The second requires a legal call and the exact
 same decoded result as sequential Lace for every 64-bit fuel value and
 legal placement of the buffers. The equality includes the counterexample
-and picks. See [the full contract](../Benchmarks/GenericLace/Specification.lean)
+and picks. See [the full contract](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Specification.lean)
 and [the proof obligations](../Benchmarks/GenericLace/README.md#model-and-memory-obligations).
 The ordered initial list may be empty or contain duplicates.
 
 The model's captured safety predicates determine when the assembly
 returns a failure marker. The proof must also account for assertion
-failures, termination and deadlocks. In [Flip](../Benchmarks/GenericLace/Assembly/Example/Common.lean),
+failures, termination and deadlocks. In [Flip](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Example/Common.lean),
 the key 16 represents `bit = true`. The row tests that key before
 executing `toggle`, which implements the property `clear`. On failure the
 Lean decoder uses the first-discovery log to reconstruct the path and
@@ -226,7 +226,7 @@ identify the reason. It only re-executes transitions along that path.
 ### Optimizing the search algorithm
 
 The generated task preserves the exact sequential algorithm. For a
-different traversal use the [semantic safety contract](../Benchmarks/GenericLace/Assembly/Fast/Semantic.lean).
+different traversal use the [semantic safety contract](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Semantic.lean).
 An implementation chooses its result representation, decoder and a
 sufficient budget. For every legal call the decoded result must satisfy
 Veil's `ResultSound` on the constrained system. In particular a returned
@@ -236,20 +236,20 @@ assumptions. Only budgets below the promised bound may be inconclusive.
 There is no requirement to match the first trace, picks, count or search
 order of Lean.
 
-[ReferenceSound](../Benchmarks/GenericLace/Assembly/Fast/ReferenceSound.lean)
+[ReferenceSound](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/ReferenceSound.lean)
 proves that Lean and the generic FIFO satisfy the same safety guarantee
 for models meeting the ordered-row and storage hypotheses. Each complete
 `lace.py check` also derives and audits the
-[`reference_and_fifo` theorem](../Benchmarks/GenericLace/Assembly/Fast/Compare.lean.in)
+[`reference_and_fifo` theorem](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Compare.lean.in)
 automatically for the selected safety model and linked function.
-The [register-based Flip example](../Benchmarks/GenericLace/Assembly/Fast/README.md)
+The [register-based Flip example](../Benchmarks/GenericLace/Fast/README.md)
 uses this independent target. Its decoder reads the two returned state
 keys. A separate optional proof shows exact agreement for this particular
 example.
 
 ```sh
-python3 Benchmarks/GenericLace/Assembly/Fast/test.py --proof-only
-python3 Benchmarks/GenericLace/Assembly/Fast/test.py --exact
+python3 Benchmarks/GenericLace/Fast/test.py --proof-only
+python3 Benchmarks/GenericLace/Fast/test.py --exact
 ```
 
 ### Checking linked code
