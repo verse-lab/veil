@@ -113,7 +113,16 @@ starting at its public entry. The wrapper reserves 64 bytes on the stack,
 including space for the nested calls. Direct report calls reserve 32 bytes.
 The `Rows` and `Edges` contracts require an executable handler at the
 external caller's return address. Each request supplies memory containing
-the actual source or endpoint pointers. For the final verdict the proof
+the actual source or endpoint pointers. The caller chooses two predicates
+over the caller and its private memory, `outer` for the wrapper and
+`direct` for subsequent report calls. Reserve a reusable row buffer in
+`outer`. The current row is part of this buffer when the model replies.
+The wrapper preserves this region while writing the report descriptor.
+[Building.beginReport](../Native/Bridge.lean.in) connects the public call
+to the interned search continuation. It only asks the caller to handle
+requests and to resume the search after the public verdict.
+
+For the final verdict the proof
 restores the original caller's registers and exposes the physical stem
 and cycle as well as equality to Lean's `buildResult`.
 

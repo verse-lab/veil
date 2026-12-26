@@ -22,28 +22,34 @@ set_option maxRecDepth 32768
 attribute [local instance] HandoffImage.layout PathImage.layout
 
 variable {σ : Type u} {L : Type w} [BEq σ] [Hashable σ] (d : Network σ) (j : Descriptor σ L)
-    (outer direct : Caller → Prop) (image : Executable)
+    (outer direct : Caller → Region → Prop) (image : Executable)
 
 abbrev Embedded (part whole : Executable) :=
   ∀ post z, Eventually (step1 part) post z → Eventually (step1 whole) post z
 
-def Installed (extra : Region) :=
-  ∃ phase mode base top x ans ext, extra = j.reserved d phase mode base top x ans ⋆ ext
+/-- The wrapper includes the caller's private memory on every return.
+A handler can reserve a row buffer, model data or an interner here. -/
+def Owns (c : Caller) (extra : Region) :=
+  ∃ ext spare, outer c ext ∧ extra = spare ⋆ ext
+
+def Installed (c : Caller) (extra : Region) :=
+  ∃ phase mode base top x ans ext,
+    extra = j.reserved d phase mode base top x ans ⋆ ext ∧ Owns outer c ext
 
 def payload (phase mode addr : W) (len : Nat) (extra body : Region) :=
   header d.p phase mode ⋆ (body ⋆
     (wordAt (d.p+8) addr ⋆ (wordAt (d.p+16) (.ofNat 64 len) ⋆ extra)))
 
 def Called (c : Caller) (phase mode addr : W) (len : Nat) (row extra body : Region) :=
-  outer c ∧ Installed d j extra ∧
+  Installed d j outer c (row ⋆ extra) ∧
   @ABI@.Call 64 (payload d phase mode addr len (row ⋆ extra) body) c.ra c.orig ∧
   ArgU64 c.orig d.p ∧ c.orig.regs.@LEN@.toBitVec = j.addr
 
 def Admitted (a : Activation) :=
   a.ra = builderPC ∧ EntryAligned a.orig ∧
   a.orig.regs.@CTX@.toBitVec = d.p ∧ a.orig.regs.@{r12|X20}@.toBitVec = j.addr ∧
-  ∃ c : Caller, outer c ∧ c.Parked (sp a.orig) a.orig ∧
-    ∃ extra, Installed d j extra ∧ a.extra = c.saved ⋆ extra
+  ∃ c : Caller, c.Parked (sp a.orig) a.orig ∧
+    ∃ extra, Installed d j outer c extra ∧ a.extra = c.saved ⋆ extra
 
 def active (c : Caller) (phase mode addr : W) (len : Nat) (row extra : Region) (t : MachineData) :
     Activation := ⟨t,builderPC,phase,mode,addr,len,row ⋆ (c.saved ⋆ extra)⟩
@@ -60,11 +66,10 @@ theorem nested {c : Caller} {phase mode addr : W} {len : Nat} {row extra body : 
       (payload d phase mode addr len (row ⋆ extra) body) s) :
     let a := active c phase mode addr len row extra s.data
     Admitted d j outer a ∧ a.Called d.p body := by
-  obtain ⟨ok,⟨ph,tag,base,top,x,ans,R,eq⟩,_⟩ := call
+  obtain ⟨installed,_⟩ := call
   obtain ⟨_,park,builder,report,⟨align,h,mem⟩,arg⟩ := inside
-  refine ⟨⟨rfl,align,builder,report,c,ok,park,row ⋆ extra,?_,sep_comm_l _ _ _⟩,
+  refine ⟨⟨rfl,align,builder,report,c,park,row ⋆ extra,installed,sep_comm_l _ _ _⟩,
     ⟨align,h,?_⟩,arg⟩
-  · exact ⟨ph,tag,base,top,x,ans,row ⋆ R,by rw [eq,sep_comm_l]⟩
   refine Eq.mp ?_ mem
   apply congrArg (fun T : Region => T s.data.dmem)
   unfold payload Activation.dataAt input
@@ -74,7 +79,7 @@ theorem nested {c : Caller} {phase mode addr : W} {len : Nat} {row extra body : 
 theorem initial {c : Caller} {phase mode addr : W} {len : Nat} {row extra body : Region}
     (call : Called d j outer c phase mode addr len row extra body) :
     Eventually (step1 code.toExecutable) (Running d j outer phase body) (start c.orig) := by
-  refine eventually_weaken _ _ _ _ ?_ (enter c call.2.2.1 call.2.2.2.1 call.2.2.2.2)
+  refine eventually_weaken _ _ _ _ ?_ (enter c call.2.1 call.2.2.1 call.2.2.2)
   intro z inside
   have work := nested d j call inside
   exact ⟨inside.entry,_,work.1,rfl,rfl,work.2⟩
@@ -92,7 +97,7 @@ def Response (out mode : W) (v : σ) (body : Region) (s : MachineState) :=
 to the requested vertex. Reply by calling the same wrapper again. -/
 def Rows :=
   ∀ {c out mode addr len extra body s} (v : σ), v ∈ d.g.scc →
-    (out = 1 ∨ out = 2) → outer c → Installed d j extra →
+    (out = 1 ∨ out = 2) → Installed d j outer c extra →
     c.Returned out (payload d out mode addr len extra (source d v body)) s →
     Cell (d.p+24) (d.ptr v) s.data.dmem →
     Eventually (step1 image) (Response d j outer out mode v body) s
@@ -103,7 +108,7 @@ theorem reenter (embed : Embedded code.toExecutable image) {out mode : W} {v : �
     (s : MachineState) (reply : Response d j outer out mode v body s) :
     Eventually (step1 image) (Reentry d (Admitted d j outer) out mode v body) s := by
   obtain ⟨c,addr,extra,rfl,addresses,call⟩ := reply
-  refine embed _ _ (eventually_weaken _ _ _ _ ?_ (enter c call.2.2.1 call.2.2.2.1 call.2.2.2.2))
+  refine embed _ _ (eventually_weaken _ _ _ _ ?_ (enter c call.2.1 call.2.2.1 call.2.2.2))
   intro z inside
   have work := nested d j call inside
   exact ⟨inside.entry,addr,c.saved ⋆ extra,builderPC,addresses,work⟩
@@ -111,7 +116,7 @@ theorem reenter (embed : Embedded code.toExecutable image) {out mode : W} {v : �
 theorem row_handler (embed : Embedded code.toExecutable image) (rows : Rows d j outer image) :
     Handler d (Admitted d j outer) image := by
   intro a s mode out body v inside which ok ret cell
-  obtain ⟨pc,_,_,_,c,allowed,park,extra,installed,eq⟩ := ok
+  obtain ⟨pc,_,_,_,c,park,extra,installed,eq⟩ := ok
   have request : Leaving c builderPC out
       (payload d out mode a.addr a.len extra (source d v body)) s := by
     obtain ⟨target,⟨hs,@DF@ regs,mem⟩,r⟩ := ret
@@ -128,29 +133,30 @@ theorem row_handler (embed : Embedded code.toExecutable image) (rows : Rows d j 
   refine eventually_trans _ _ _ _ (embed _ _ (leave c _ exit)) ?_
   rintro z ⟨external,unchanged⟩
   rw [←mem,←unchanged] at cell
-  exact eventually_trans _ _ _ _ (rows v inside which allowed installed external cell)
+  exact eventually_trans _ _ _ _ (rows v inside which installed external cell)
     (reenter d j embed)
 
-def held (outer : Caller → Prop) : Keep := fun R p t => ∃ c, outer c ∧ c.keep R p t
+def held (outer : Caller → Region → Prop) : Keep := fun R p t =>
+  ∃ (c : Caller) (extra : Region), c.Parked p t ∧ R = c.saved ⋆ extra ∧ Owns outer c extra
 
 theorem held_stable : Stable (held outer) := by
   constructor
-  · rintro R p t u ⟨c,allowed,k⟩ reg
-    exact ⟨c,allowed,c.stable.regs k reg⟩
-  · rintro R p t S ⟨c,allowed,k⟩
-    exact ⟨c,allowed,c.stable.more S k⟩
+  · rintro R p t u ⟨c,T,park,rfl,own⟩ reg
+    exact ⟨c,T,(c.stable.regs (R := c.saved ⋆ T) ⟨park,T,rfl⟩ reg).1,rfl,own⟩
+  · rintro R p t S ⟨c,T,park,rfl,ext,spare,ok,rfl⟩
+    exact ⟨c,_,park,sep_comm_l _ _ _,ext,S ⋆ spare,ok,(sep_assoc _ _ _).symm⟩
 
 theorem protect (a : Activation) (admit : Admitted d j outer a) :
     Protected d j (held outer) a := by
-  obtain ⟨pc,align,builder,report,c,allowed,park,ext,⟨ph,mode,b,t,x,ans,R,he⟩,eq⟩ := admit
+  obtain ⟨pc,align,builder,report,c,park,ext,⟨ph,mode,b,t,x,ans,R,he,own⟩,eq⟩ := admit
   rw [he,sep_comm_l] at eq
   exact ⟨⟨pc,align,builder,report,ph,mode,b,t,x,ans,c.saved ⋆ R,eq⟩,
-    ph,mode,b,t,x,ans,c.saved ⋆ R,eq,c,allowed,park,R,rfl⟩
+    ph,mode,b,t,x,ans,c.saved ⋆ R,eq,c,R,park,rfl,own⟩
 
 variable (outer image)
 
 def Allowed (R : Region) (t : MachineData) (ra : Int64) :=
-  (ra = reportPC ∧ held outer R (sp t) t) ∨ direct ⟨t,ra⟩
+  (ra = reportPC ∧ held outer R (sp t) t) ∨ direct ⟨t,ra⟩ R
 
 variable (r : Job σ L) (p : W)
 
@@ -158,15 +164,15 @@ variable (r : Job σ L) (p : W)
 A resumed report returns directly through its 32-byte frame. -/
 def Exited (out : Validate.Output) (a : Answer) (z : MachineState) :=
   ∃ (c : Caller) (extra : Region),
-    (outer c ∧ c.Returned out.code
+    (Owns outer c extra ∧ c.Returned out.code
       (header p out.code out.phase ⋆ r.body p out.x a extra) z) ∨
-    (direct c ∧ Driver.Returned r p out a extra c.orig c.ra z)
+    (direct c extra ∧ Driver.Returned r p out a extra c.orig c.ra z)
 
 def Reported (verdict : Bool) (z : MachineState) :=
   ∃ out a, Exited outer direct r p out a z ∧ out.code = if verdict then 4 else 0
 
 def Answered (phase : W) (x : Walker) (src dst : σ) (s : MachineState) :=
-  s = Driver.entry s.data ∧ ∃ ext ra, direct ⟨s.data,ra⟩ ∧
+  s = Driver.entry s.data ∧ ∃ ext ra, direct ⟨s.data,ra⟩ ext ∧
     Driver.Called r p phase x (Validate.answer r.s (r.closing phase) (src,dst)) ext s.data ra
 
 /-- Only edge membership and labels are supplied at report returns.
@@ -186,7 +192,7 @@ theorem exit_report (embed : Embedded code.toExecutable image) {ext t ra u out a
     (ok : Allowed outer direct ext t ra) (ret : Driver.Returned r p out a ext t ra u) :
     Eventually (step1 image)
       (fun z => Exited outer direct r p out a z ∧ z.data.dmem = u.data.dmem) u := by
-  rcases ok with ⟨rfl,c,allowed,park,extra,rfl⟩ | ok
+  rcases ok with ⟨rfl,c,extra,park,rfl,allowed⟩ | ok
   · have exit : Leaving c reportPC out.code
         (header p out.code out.phase ⋆ r.body p out.x a extra) u := by
       obtain ⟨pc,⟨hs,@DF@ regs,mem⟩,result⟩ := ret
