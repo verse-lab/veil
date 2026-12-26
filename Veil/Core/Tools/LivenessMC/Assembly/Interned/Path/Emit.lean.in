@@ -1,0 +1,181 @@
+module
+
+public import WitnessEmit
+public import PathRestore
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+namespace Emit
+open GenericLasso.Interned.Stack (endAt endAt_succ)
+open GenericLace.Native.@ARCH@ (frame)
+
+def Walk (orig : MachineData) (tip p d : W) (s : MachineState) :=
+  s.pc = code.toExecutable.addrOf @pc:emit_walk@ ∧ s.data.dmem = orig.dmem ∧
+  frame orig s.data ∧ s.data.regs.@ARG@.toBitVec = tip ∧
+  s.data.regs.@ALIVE@.toBitVec = p ∧ s.data.regs.@LEN@.toBitVec = d
+
+private theorem walk {σ : Type u} {ptr : σ → W} {pool : Region} {p : W} {path : List σ}
+    (chain : Chain ptr pool p path) (orig : MachineData) (tip d : W)
+    {R : Region} (mem : (pool ⋆ R) orig.dmem) :
+    ∀ s, Walk orig tip p d s →
+      let stop := endAt d path.length 8
+      Eventually (step1 code.toExecutable) (Restore.AtSlot orig stop tip stop orig.dmem) s := by
+  induction chain generalizing d with
+  | root =>
+    rintro ⟨u,pc⟩ ⟨hpc,hm,fr,hp,ha,hd⟩
+    dsimp only [List.length_nil,endAt] at hpc hm hp ha hd ⊢
+    subst pc
+    sym only => kstep @{2|1}@; tactic =>
+    rename_i v @FLAGS@
+    simp only [show (v == @ZERO@) = true by simp (config := {zetaDelta := true}) [ha@BV@],ite_true]
+    sym only => kstep 1; tactic =>
+    refine .done _ ⟨rfl,hm,fr,hp,?_,?_⟩
+    all_goals simp (config := {zetaDelta := true}) [hd]
+  | @cons slot parent q qs F nz here prev ih =>
+    rintro ⟨u,pc⟩ ⟨hpc,hm,fr,hp,ha,hd⟩
+    dsimp only at hpc hm hp ha hd ⊢
+    subst pc
+    rw [here,sep_assoc,sep_assoc,sep_comm_l,←hm] at mem
+    sym only => kstep @{2|1}@; tactic =>
+    rename_i v @FLAGS@
+    simp only [show (v == @ZERO@) = false by
+      simp (config := {zetaDelta := true}) [ha@BV@];exact nz,Bool.false_eq_true,ite_false]
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [ha];exact mem
+    case h_len => exact Int.toBytes_length _ _
+    kstep 2
+    tactic =>
+    rw [List.length_cons,endAt_succ]
+    apply ih
+    refine ⟨rfl,hm,fr,hp,?_,?_⟩
+    all_goals simp (config := {zetaDelta := true}) [hd,BitVec.ofInt_ofBytes_toBytes 64 8 rfl@{,BitVec.add_comm|}@]
+
+private theorem default (t : MachineData) (d old fallback : W) (hp : ArgU64 t 0)
+    (hd : t.regs.@LEN@.toBitVec = d) (hf : t.regs.@LOW@.toBitVec = fallback)
+    (dst : Cell d old t.dmem) :
+    Eventually (step1 code.toExecutable) (Restore.Output t (d+8) d (write t.dmem d fallback))
+      ⟨t,code.toExecutable.addrOf @pc:lasso_emit@⟩ := by
+  have fr : frame t t := by simp [frame,SavedRegs]
+  change t.regs.@ARG@.toBitVec = 0 at hp
+  obtain ⟨_,dst⟩ := dst
+  sym only => kstep @{2|1}@; tactic =>
+  rename_i v @FLAGS@
+  simp only [show (v == @ZERO@) = true by simp (config := {zetaDelta := true}) [hp@BV@],ite_true]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hd];exact dst
+  case h_len => exact Int.toBytes_length _ _
+  kstep @{3|2}@
+  tactic =>
+  refine .done _ ⟨rfl,?_,fr,hd,?_⟩
+  all_goals simp (config := {zetaDelta := true}) [hd,hf@{,BitVec.add_comm|}@]
+
+private theorem nonempty (t : MachineData) (p d : W) (nz : p ≠ 0) (hp : ArgU64 t p)
+    (hd : t.regs.@LEN@.toBitVec = d) :
+    Eventually (step1 code.toExecutable) (Walk t p p d)
+      ⟨t,code.toExecutable.addrOf @pc:lasso_emit@⟩ := by
+  have fr : frame t t := by simp [frame,SavedRegs]
+  change t.regs.@ARG@.toBitVec = p at hp
+  sym only => kstep @{2|1}@; tactic =>
+  rename_i v @FLAGS@
+  simp only [show (v == @ZERO@) = false by
+    simp (config := {zetaDelta := true}) [hp@BV@];exact nz,Bool.false_eq_true,ite_false]
+  sym only => kstep 1; tactic =>
+  refine .done _ ⟨rfl,rfl,fr,hp,?_,hd⟩
+  simp (config := {zetaDelta := true}) [hp]
+
+private theorem emit {σ : Type u} {ptr : σ → W} {pool : Region} {tip : W} {path : List σ}
+    (chain : Chain ptr pool tip path) (fallback : σ) (slots : List W)
+    (size : slots.length = (emitted fallback path).length) (d : W) (R : Region) (ra : Int64) :
+    let body := fun words => pool ⋆ (wordsAt d words ⋆ R)
+    CallSpec code "lasso_emit" ra
+      (fun t => @ABI@.Call 0 (body slots) ra t ∧ ArgU64 t tip ∧
+        t.regs.@LEN@.toBitVec = d ∧ t.regs.@LOW@.toBitVec = ptr fallback)
+      (fun t u => @ABI@.Ret 0 (body ((emitted fallback path).map ptr)) ra t u ∧ RetU64 u d ∧
+        u.regs.@SND@.toBitVec = endAt d (emitted fallback path).length 8) (by decide) := by
+  intro body
+  rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro t ⟨call,hp,hd,hf⟩
+  have mem := call.2.2
+  simp only [Owned.zero,emp_sep,body] at mem
+  @{rw [sep_comm_l,sep_comm_l _ (wordsAt _ _)] at mem|}@
+  cases path with
+  | nil =>
+    cases chain
+    have length : slots.length = 1 := size
+    obtain ⟨old,rfl⟩ := List.length_eq_one_iff.mp length
+    obtain ⟨dst,post⟩ := write_default (ptr fallback) mem
+    have ret : @ABI@.Call 0 (body [ptr fallback]) ra {t with dmem := write t.dmem d (ptr fallback)} := by
+      refine ⟨call.1,call.2.1,?_⟩
+      simp only [Owned.zero,emp_sep]
+      @{repeat rw [sep_comm_l _ (Eq _)] at post|}@
+      exact post
+    rw [show (emitted fallback ([] : List σ)).length = 1 by rfl,
+      show endAt d 1 8 = d+8 by simp [endAt]]
+    exact eventually_trans _ _ _ _ (default t d old _ hp hd hf dst) (Restore.finish _ _ _ _ d ret)
+  | cons q qs =>
+    have nz : tip ≠ 0 := by cases chain; assumption
+    have len : (emitted fallback (q::qs)).length = (q::qs).length := List.length_reverse
+    rw [len] at size ⊢
+    obtain ⟨out,copy,post⟩ := restore chain slots size mem
+    have ret : @ABI@.Call 0 (body ((q::qs).reverse.map ptr)) ra {t with dmem := out} := by
+      refine ⟨call.1,call.2.1,?_⟩
+      simp only [Owned.zero,emp_sep]
+      @{repeat rw [sep_comm_l _ (Eq _)] at post|}@
+      exact post
+    refine eventually_trans _ _ _ _ (nonempty t tip d nz hp hd) ?_
+    intro u hu
+    refine eventually_trans _ _ _ _ (walk chain t tip d mem u hu) ?_
+    intro z hz
+    exact eventually_trans _ _ _ _ (Restore.run t _ copy z hz)
+      (Restore.finish _ _ _ (endAt d (q::qs).length 8) d ret)
+
+end Emit
+
+/-- Append a BFS path to the forward witness. A null slot produces
+the one-vertex fallback used by Lasso's connector. The previous output
+and every unused slot are preserved, and the second result register
+is the new output cursor. -/
+theorem linked_emit {σ : Type u} {ptr : σ → W} {pool : Region} {tip : W} {path : List σ}
+    (chain : Chain ptr pool tip path) (fallback : σ) (done : List σ) (slots : List W)
+    (room : (emitted fallback path).length ≤ slots.length) (base : W)
+    (R : Region) (ra : Int64) :
+    let ys := emitted fallback path
+    let d := GenericLasso.Interned.Stack.endAt base done.length 8
+    encoding code = some bytes ∧
+    CallSpec code "lasso_emit" ra
+      (fun t => @ABI@.Call 0 (pool ⋆ (saved ptr base done slots ⋆ R)) ra t ∧ ArgU64 t tip ∧
+        t.regs.@LEN@.toBitVec = d ∧ t.regs.@LOW@.toBitVec = ptr fallback)
+      (fun t u => @ABI@.Ret 0 (pool ⋆ (saved ptr base (done ++ ys) (slots.drop ys.length) ⋆ R)) ra t u ∧
+        RetU64 u d ∧ u.regs.@SND@.toBitVec = GenericLasso.Interned.Stack.endAt d ys.length 8)
+      (by decide) := by
+  intro ys d
+  let spare := wordsAt (GenericLasso.Interned.Stack.endAt d ys.length 8) (slots.drop ys.length)
+  let pre := wordsAt base (done.map ptr)
+  have size : (slots.take ys.length).length = ys.length := by
+    rw [List.length_take,Nat.min_eq_left room]
+  have work := Emit.emit chain fallback _ size d (pre ⋆ (spare ⋆ R)) ra
+  have before : saved ptr base done slots ⋆ R =
+      wordsAt d (slots.take ys.length) ⋆ (pre ⋆ (spare ⋆ R)) := by
+    rw [saved_split ptr base done slots ys.length,Nat.min_eq_left (show ys.length ≤ slots.length from room),end_add]
+    unfold d pre spare;ac_rfl
+  have after : saved ptr base (done ++ ys) (slots.drop ys.length) ⋆ R =
+      wordsAt d (ys.map ptr) ⋆ (pre ⋆ (spare ⋆ R)) := by
+    rw [saved_append,end_add]
+    unfold d pre spare;ac_rfl
+  rw [before,after]
+  exact ⟨encoded,work⟩
+
+end GenericLasso.Interned.@ARCH@.Path

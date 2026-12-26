@@ -112,7 +112,50 @@ static void check_stitch(void) {
     assert(lasso_stitch(&s, CYCLE_BACK, out + 5, NULL) == CYCLE_DONE && s.top == out + 4);
 }
 
+/* Exercise the complete callback sequence with rows generated on demand.
+   Two of the three edges carry distinct marks on opposite mask halves. */
+static void check_cycle(Word marked) {
+    Word v[3][3] = {{0,1,0},{0,1,1},{0,1,2}}, *out[10] = {0}, *anchor = v[2];
+    PathEdge order[] = {{v[1],0,0},{v[2],0,0},{v[0],0,0}};
+    Stitch s = {anchor,marked,marked << 63,out,NULL,NULL,out};
+    Word phase = lasso_stitch(&s, 0, NULL, NULL), round = 0;
+    while (phase != CYCLE_DONE) {
+        assert(++round <= 4);
+        PathSlot q[8];
+        BfsCursor b = {q,q,q,NULL};
+        PathEdge seed = {s.src,0,0}, row;
+        Word any = phase == CYCLE_ANY;
+        Word *target = phase == CYCLE_LINK ? s.first : phase == CYCLE_BACK ? anchor : NULL;
+        Word step = lasso_bfs(any ? order : &seed, any ? 3 : 1, &b, 0, 1, round);
+        Probe hit = {0};
+        while (step == BFS_PROBE || step == BFS_EXPAND) {
+            Word *src = (step == BFS_PROBE ? b.probe : b.head)->target;
+            Word i = src[2];
+            row = (PathEdge){v[(i+1)%3], i == 0, (Word)(i == 1) << 63};
+            if (step == BFS_PROBE) {
+                hit = lasso_probe(&row, 1, s.low, s.high, any ? NULL : src, target);
+                step = lasso_bfs(NULL, hit.match, &b, step, 1, round);
+            } else {
+                step = lasso_bfs(&row, 1, &b, step, 1, round);
+            }
+        }
+        assert(step == BFS_FOUND);
+        if (any) {
+            phase = lasso_stitch(&s, phase, b.probe->target, hit.edge->target);
+        } else {
+            PathResult p = lasso_emit(b.probe, s.top, s.src);
+            assert(p.first == s.top && p.end > p.first);
+            phase = lasso_stitch(&s, phase, p.end, phase == CYCLE_SEEK ? &row : NULL);
+        }
+    }
+    assert(s.top == out + 3 && out[0] == anchor && out[1] == v[0] && out[2] == v[1]);
+    PathResult missing = lasso_emit(NULL, s.top, anchor);
+    assert(missing.first == out + 3 && missing.end == out + 4 && out[3] == anchor);
+}
+
 int main(void) {
+    check_cycle(0);
+    check_cycle(1);
     check_stitch();
     check_bfs();
     check_enqueue();

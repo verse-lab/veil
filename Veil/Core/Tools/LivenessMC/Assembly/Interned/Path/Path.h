@@ -20,4 +20,7 @@ typedef struct { Word *src; Word low, high; Word **top; Word *first, *second; Wo
 enum { CYCLE_DONE, CYCLE_ANY, CYCLE_SEEK, CYCLE_LINK, CYCLE_BACK };
 Word lasso_stitch(Stitch *ctx, Word phase, void *response, void *edge);
 
+typedef struct { Word **first, **end; } PathResult;
+PathResult lasso_emit(const PathSlot *tip, Word **tail, Word *fallback);
+
 #endif
