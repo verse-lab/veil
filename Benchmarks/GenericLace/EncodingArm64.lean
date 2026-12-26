@@ -1,6 +1,6 @@
 module
 
-public import ExampleArm64
+public import CodeArm64
 
 /-!
 A small trusted AArch64 encoder for linking Kraken syntax to ELF text.
@@ -12,8 +12,6 @@ immediates. The layout assigns four bytes to each instruction.
 @[expose] public section
 
 namespace GenericLace.Native.Arm64
-
-open Kraken (WellFormedLayout)
 
 set_option maxRecDepth 8192
 
@@ -78,10 +76,17 @@ def branch (p : Program) (pc width : Nat) (label : String) : Option Nat := do
 def word (p : Program) (pc : Nat) : Operation .W64 → Option Nat
   | .MOVZ d (.int64 i) .LSL0 => do return 0xd2800000 + (← field 16 i) * 32 + zr d
   | .ADD_e d n (.imm ⟨.int64 i, .S0⟩) => arithmetic 0x91000000 d n i
+  | .ADD_s d n m => do
+    guard (m.shift.ctorIdx < 3)
+    shifted 0x8b000000 d n m
   | .SUB_e d n (.imm ⟨.int64 i, .S0⟩) => arithmetic 0xd1000000 d n i
+  | .SUB_s d n m => do
+    guard (m.shift.ctorIdx < 3)
+    shifted 0xcb000000 d n m
   | .AND_i d n (.int64 i) => logical 0x92000000 d n i
   | .ORR_i d n (.int64 i) => logical 0xb2000000 d n i
   | .EOR_i d n (.int64 i) => logical 0xd2000000 d n i
+  | .AND_s d n m => shifted 0x8a000000 d n m
   | .ORR_s d n m => shifted 0xaa000000 d n m
   | .EOR_s d n m => shifted 0xca000000 d n m
   | .LDR d (.addr a) => memory true d a
@@ -107,25 +112,5 @@ end Encoding
 out-of-range branches, data directives and unsupported forms are rejected. -/
 def encoding (p : Program) : Option (List UInt8) :=
   if (Kraken.Program.labels p).Nodup then Encoding.emit p p 0 else none
-
-@[instance_reducible]
-def safeLayout (address : Int64) : WellFormedLayout (prog exampleCode) where
-  start := address
-  instrSize _ := 4
-  instrSize_pos _ := by decide
-  no_overflow := by
-    change @Kraken.Program.size _ _ (prog exampleCode) ⟨0, fun _ => 4, fun _ => by decide⟩ < 2^64
-    decide +kernel
-  unique_labels := by decide +kernel
-
-@[instance_reducible]
-def faultLayout (address : Int64) : WellFormedLayout (prog faultCode) where
-  start := address
-  instrSize _ := 4
-  instrSize_pos _ := by decide
-  no_overflow := by
-    change @Kraken.Program.size _ _ (prog faultCode) ⟨0, fun _ => 4, fun _ => by decide⟩ < 2^64
-    decide +kernel
-  unique_labels := by decide +kernel
 
 end GenericLace.Native.Arm64

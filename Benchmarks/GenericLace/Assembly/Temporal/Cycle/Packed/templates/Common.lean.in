@@ -1,0 +1,21 @@
+import LassoTarget
+import Plugin
+
+open LassoTarget GenericLasso.Packed GenericLasso.Fast GenericLace.Native
+
+namespace Submission
+
+-- See Packed/Example and Packed/Branch for complete examples.
+def code (name : Lean.Name) (s : model.State) : Vertex := by exact ?_
+def view (x : W) : model.State := by exact ?_
+def edges : Edges := by exact ?_
+def next (x : W) : List W := by exact ?_
+
+theorem plugin : Plugin model code view next edges where
+  finite := by exact ?_
+  assumptions := by exact ?_
+  small := by exact ?_
+  indexed := by exact ?_
+  properties := by exact ?_
+
+end Submission

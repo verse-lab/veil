@@ -1,0 +1,17 @@
+import Common
+import TemporalResult
+
+open LassoTarget GenericLasso.Fast GenericLace.Native
+
+namespace Submission
+
+-- The keys are ordered from an initial state to the failing key.
+-- Compute a witness from the actual execution, without a second search.
+def witness (property : Lean.Name) (path : List W) :
+    Option (List model.State × List model.State) := by exact ?_
+
+theorem witness_correct : WitnessCorrect model roots rows witness := by
+  intro p hp xs k path failed
+  exact ?_
+
+end Submission

@@ -16,8 +16,6 @@ Any unused prefix remains owned when the ordinary search starts.
 namespace GenericLace.Native
 open Std.ExtHashMap
 
-local notation "W" => BitVec 64
-
 /-- Zeroed slots immediately before the current queue head. -/
 def prefixAt (head : W) : Nat → Mem 64 → Prop
   | 0 => emp
@@ -36,53 +34,54 @@ private theorem prefixAt.asWords (head : W) (n : Nat) :
 
 /-- `ptr` always points to the original input array. `pre` counts all
 already-read entries. `seen` contains just the distinct keys in dequeue
-order. No input word is reused as queue storage. -/
-def SeedMem (base head ptr : W) (keys seen pre rest : List W)
+order. A fresh key stores the remaining input length, including itself,
+so its original position is recoverable even when keys repeat. -/
+def SeedMem (base head ptr : W) (keys : List W) (marks : Marks) (seen pre rest : List W)
     (R : Mem 64 → Prop) (m : Mem 64) : Prop :=
   seen.length ≤ pre.length ∧
-    (visitedAt base seen keys ⋆
+    (visitedAt base marks keys ⋆
       (prefixAt head (pre.length + rest.length - seen.length) ⋆
         (wordsAt head seen ⋆
           (wordsAt (tailAddr head seen) (List.replicate keys.length 0) ⋆
             (wordsAt ptr (pre ++ rest) ⋆ R))))) m
 
 abbrev InputsMem (base head ptr : W) (keys roots : List W) (R : Mem 64 → Prop) :=
-  SeedMem base head ptr keys [] [] roots R
+  SeedMem base head ptr keys blank [] [] roots R
 
-variable {base head ptr k : W} {keys seen pre rest : List W}
+variable {base head ptr k : W} {marks : Marks} {keys seen pre rest : List W}
   {R : Mem 64 → Prop} {m : Mem 64}
 
-theorem SeedMem.read (h : SeedMem base head ptr keys seen pre (k :: rest) R m)
+theorem SeedMem.read (h : SeedMem base head ptr keys marks seen pre (k :: rest) R m)
     (nd : keys.Nodup) (hk : k ∈ keys) :
     (∃ F, (wordAt (tailAddr ptr pre) k ⋆ F) m) ∧
-      (∃ F, (wordAt (base + k) (flag seen k) ⋆ F) m) := by
+      (∃ F, (wordAt (base + k) (marks k) ⋆ F) m) := by
   obtain ⟨_, mem⟩ := h
   constructor
   · rw [words_append, wordsAt, sep_assoc, sep_assoc,
         sep_comm_l _ (wordAt _ _), sep_comm_l _ (wordAt _ _), sep_comm_l _ (wordAt _ _),
         sep_comm_l _ (wordAt _ _), sep_comm_l _ (wordAt _ _)] at mem
     exact ⟨_, mem⟩
-  · obtain ⟨_, eq, _⟩ := focus_marker nd hk seen base
+  · obtain ⟨_, eq, _⟩ := focus_marker nd hk marks base 0
     rw [eq, sep_assoc] at mem
     exact ⟨_, mem⟩
 
-theorem SeedMem.duplicate (h : SeedMem base head ptr keys seen pre (k :: rest) R m) :
-    SeedMem base head ptr keys seen (pre ++ [k]) rest R m := by
+theorem SeedMem.duplicate (h : SeedMem base head ptr keys marks seen pre (k :: rest) R m) :
+    SeedMem base head ptr keys marks seen (pre ++ [k]) rest R m := by
   obtain ⟨le, mem⟩ := h
   refine ⟨by simp; omega, ?_⟩
   rw [List.append_assoc, List.singleton_append, List.length_append, List.length_singleton,
     show pre.length + 1 + rest.length = pre.length + (k :: rest).length by simp; omega]
   exact mem
 
-theorem SeedMem.fresh (h : SeedMem base head ptr keys seen pre (k :: rest) R m)
-    (nd : keys.Nodup) (hk : k ∈ keys) :
-    (∃ F, (wordAt (head - 8) 0 ⋆ F) (m.storeInt (base + k) 8 (1 : W).toInt)) ∧
-      SeedMem base (head - 8) ptr keys (k :: seen) (pre ++ [k]) rest R
-        ((m.storeInt (base + k) 8 (1 : W).toInt).storeInt (head - 8) 8 k.toInt) := by
+theorem SeedMem.fresh (h : SeedMem base head ptr keys marks seen pre (k :: rest) R m)
+    (nd : keys.Nodup) (hk : k ∈ keys) (w : W) :
+    (∃ F, (wordAt (head - 8) 0 ⋆ F) (m.storeInt (base + k) 8 w.toInt)) ∧
+      SeedMem base (head - 8) ptr keys (put marks k w) (k :: seen) (pre ++ [k]) rest R
+        ((m.storeInt (base + k) 8 w.toInt).storeInt (head - 8) 8 k.toInt) := by
   obtain ⟨le, mem⟩ := h
-  obtain ⟨_, eq, up⟩ := focus_marker nd hk seen base
+  obtain ⟨_, eq, up⟩ := focus_marker nd hk marks base w
   rw [eq, sep_assoc] at mem
-  have marked := Mem.storeInt_sep _ 8 _ _ _ ⟨mem, Int.toBytes_length _ _⟩ (1 : W).toInt
+  have marked := Mem.storeInt_sep _ 8 _ _ _ ⟨mem, Int.toBytes_length _ _⟩ w.toInt
   rw [← sep_assoc, ← up,
     show pre.length + (k :: rest).length - seen.length =
       (pre.length + rest.length - seen.length) + 1 by simp; omega,
@@ -95,8 +94,8 @@ theorem SeedMem.fresh (h : SeedMem base head ptr keys seen pre (k :: rest) R m)
     sep_assoc (wordAt _ _), sep_comm_l _ (wordAt _ _), sep_comm_l _ (wordAt _ _)]
   exact Mem.storeInt_sep _ 8 _ _ _ ⟨marked, Int.toBytes_length _ _⟩ _
 
-theorem SeedMem.finish (h : SeedMem base head ptr keys seen pre [] R m) :
-    arena base head keys.length keys seen seen (wordsAt ptr pre ⋆ R) m := by
+theorem SeedMem.finish (h : SeedMem base head ptr keys marks seen pre [] R m) :
+    arena base head keys.length keys marks seen (wordsAt ptr pre ⋆ R) m := by
   obtain ⟨_, mem⟩ := h
   obtain ⟨start, old, tail, asWords⟩ := prefixAt.asWords head (pre.length + [].length - seen.length)
   refine ⟨start, old, tail, ?_⟩
@@ -106,7 +105,7 @@ theorem SeedMem.finish (h : SeedMem base head ptr keys seen pre [] R m) :
 
 theorem InputsMem.eq (base head ptr : W) (keys roots : List W) (R : Mem 64 → Prop) :
     InputsMem base head ptr keys roots R =
-      visitedAt base [] keys ⋆ (prefixAt head roots.length ⋆
+      visitedAt base blank keys ⋆ (prefixAt head roots.length ⋆
         (wordsAt head (List.replicate keys.length 0) ⋆ (wordsAt ptr roots ⋆ R))) := by
   funext m
   simp [InputsMem, SeedMem, tailAddr, wordsAt, emp_sep]

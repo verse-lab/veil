@@ -1,0 +1,127 @@
+module
+
+public import SccProgram
+public import LaceImage
+import Kraken.Tactics
+import Kraken.X64.Sep
+
+@[expose] public section
+
+namespace GenericLasso.Packed.X64
+
+open GenericLace.Native GenericLace.Native.X64 GenericLasso.SCC Kraken.X64
+attribute [local instance] LaceImage.layout
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+set_option linter.unusedSimpArgs false
+
+theorem locations :
+    LaceImage.code[@EDGE@]? = some (.label "lasso_edge") ∧
+    LaceImage.code[@RESUME@]? = some (.label "lasso_resume") := by decide +kernel
+
+abbrev enter (orig : MachineData) (v : V) (k i x j : W) (m : Mem 64) (s : MachineState) :=
+  s.pc = LaceImage.code.toExecutable.addrOf @EDGE@ ∧
+  s.data.dmem = m ∧ frame orig s.data ∧ regs v s.data ∧
+  s.data.regs.r9.toBitVec = k ∧ s.data.regs.r10.toBitVec = i ∧
+  s.data.regs.rax.toBitVec = x ∧ s.data.regs.r11.toBitVec = j
+
+abbrev resume (orig : MachineData) (v : V) (k i e : W) (m : Mem 64) (s : MachineState) :=
+  s.pc = LaceImage.code.toExecutable.addrOf @RESUME@ ∧
+  s.data.dmem = m ∧ frame orig s.data ∧ regs v s.data ∧
+  s.data.regs.r9.toBitVec = k ∧ s.data.regs.r10.toBitVec = i ∧
+  s.data.regs.rax.toBitVec = e
+
+/-- RAX and R11 hold the product vertex and the edge index. On resumption
+RAX contains the packed edge. The implementation is free to clobber R11. -/
+def Provides (step : MachineState → @Post MachineState → Prop) (edges : Edges) : Prop :=
+  ∀ orig v k i x j m s, enter orig v k i x j m s →
+    Eventually step (resume orig v k i (edges x j) m) s
+
+abbrev EdgeProvider := Provides (step1 LaceImage.code.toExecutable)
+
+/-- Kraken directive of each abstract operation, counting zero-size labels. -/
+def offset (i : Nat) : Nat := ((@PC@ : List Nat)[i]?).getD 0
+
+def cpuFor (step : MachineState → @Post MachineState → Prop) (orig : MachineData) : CPU MachineState where
+  step := step
+  atOp pc r m s :=
+    s.pc = LaceImage.code.toExecutable.addrOf (offset pc) ∧
+    s.data.dmem = m ∧ frame orig s.data ∧
+    s.data.regs.rdi.toBitVec = r.b ∧ s.data.regs.rsi.toBitVec = r.v ∧
+    s.data.regs.rdx.toBitVec = r.t ∧ s.data.regs.rcx.toBitVec = r.n ∧
+    s.data.regs.r8.toBitVec = r.a ∧ s.data.regs.r9.toBitVec = r.i ∧
+    s.data.regs.r10.toBitVec = r.j ∧ s.data.regs.rax.toBitVec = r.x ∧
+    s.data.regs.r11.toBitVec = r.y
+  exit v t m s :=
+    s.pc = LaceImage.code.toExecutable.addrOf @RET@ ∧
+    s.data.dmem = m ∧ frame orig s.data ∧
+    s.data.regs.rax.toBitVec = v ∧ s.data.regs.rdx.toBitVec = t
+
+abbrev cpu := cpuFor (step1 LaceImage.code.toExecutable)
+
+open Std.ExtHashMap Kraken.X64.Stack
+
+#guard_msgs (drop info) in
+/-- Return both result words and restore the caller's stack. The engine
+may change its own arena, but the return address must still be framed off. -/
+theorem ret_correct {orig : MachineData} {v t : W} {m : Mem 64} {s : MachineState}
+    {ra : Int64} {R : Mem 64 → Prop} (h : (cpu orig).exit v t m s)
+    (hdf : orig.df = false) (hmem : (RetCell ra orig.regs.rsp.toBitVec ⋆ R) m) :
+    Eventually (step1 LaceImage.code.toExecutable)
+      (fun q => q.pc = ra ∧ SysV.Ret 0 R ra orig q.data ∧
+        SysV.RetU64 q.data v ∧ q.data.regs.rdx.toBitVec = t) s := by
+  rcases s with ⟨u, pc⟩
+  rcases h with ⟨hpc, hm, ⟨hsp, hdir, hregs⟩, hv, ht⟩
+  dsimp only at hpc hm hsp hdir hregs hv ht
+  subst pc m
+  rw [← hsp] at hmem
+  sym => kstep 1; tactic =>
+  refine .done _ ⟨?_, ⟨?_, hdir.trans hdf, hregs, ?_⟩, hv, ht⟩
+  · rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]
+  · simp (config := { zetaDelta := true }) [hsp]
+  · simp only [Owned.zero, emp_sep, ← hsp]
+    exact Owned.intro hmem (Int.toBytes_length _ _)
+
+private theorem scaled (k : W) : BitVec.ofInt 64 (k.toInt * 8) = k <<< 3 := by
+  rw [BitVec.ofInt_mul, BitVec.ofInt_toInt, BitVec.shiftLeft_eq_mul_twoPow]
+  rfl
+
+section
+
+variable (step : MachineState → @Post MachineState → Prop)
+  (lift : ∀ {p s}, Eventually (step1 LaceImage.code.toExecutable) p s → Eventually step p s)
+  (orig : MachineData) (edges : Edges)
+include lift
+
+@PROOFS@
+
+end
+
+/-- A raw Kraken proof for the complete image including a linked provider. -/
+theorem verified {edges : Edges} (h : EdgeProvider edges) (orig : MachineData) :
+    Implements (cpu orig) edges program :=
+  verifiedFor _ (fun h => h) orig edges h
+
+/-- All engine steps, including ret, remain valid when linking at the end. -/
+theorem extend (model : Program) [layout : Kraken.WellFormedLayout (LaceImage.code ++ model)]
+    (prefix_eq : (letI := layout.take LaceImage.code; LaceImage.code.toExecutable) =
+      LaceImage.code.toExecutable) {p : MachineState → Prop} {s : MachineState}
+    (h : Eventually (step1 LaceImage.code.toExecutable) p s) :
+    Eventually (step1 (LaceImage.code ++ model).toExecutable) p s := by
+  apply Eventually.append_left LaceImage.code model (by decide +kernel)
+  rw [prefix_eq]
+  exact h
+
+/-- For a standalone engine ending at lasso_edge, an arbitrary model can
+be linked immediately after it. The prefix retains its layout. Both the
+plug-in contract and the conclusion use Kraken on the *whole* program. -/
+theorem verified_extension (model : Program) [layout : Kraken.WellFormedLayout (LaceImage.code ++ model)]
+    {edges : Edges}
+    (prefix_eq : (letI := layout.take LaceImage.code; LaceImage.code.toExecutable) =
+      LaceImage.code.toExecutable)
+    (h : Provides (step1 (LaceImage.code ++ model).toExecutable) edges) (orig : MachineData) :
+    Implements (cpuFor (step1 (LaceImage.code ++ model).toExecutable) orig) edges program :=
+  verifiedFor _ (extend model prefix_eq) orig edges h
+
+end GenericLasso.Packed.X64

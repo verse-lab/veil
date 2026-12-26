@@ -8,17 +8,13 @@ described in [DSL-Reference.md](DSL-Reference.md), and the model checking of
 temporal properties with `#temporal_check` in
 [TemporalChecker-Guide.md](TemporalChecker-Guide.md).
 
-Two native experiments run separately from `#model_check`. The
-[generic Lace experiment](../Benchmarks/GenericLace/README.md) proves a
-sequential FIFO checker with interchangeable model code under Kraken's
-x86-64 and ARM64 semantics. It accepts Veil's ordered list of initial
-states, including duplicates or an empty list. For every 64-bit fuel
-budget, the [linked theorems](../Benchmarks/GenericLace/LinkedFifo.lean.in)
-relate the return register to [sequential Lace's result](../Benchmarks/GenericLace/Specification.lean)
-for the example models. The parallel C benchmark has separate proof coverage.
-The [Paxos experiment](../Benchmarks/Paxos/README.md) also specializes the
-search itself, compares every transition with Veil and checks a safety
-certificate in Lean.
+Use [`#model_check assembly`](#generating-an-assembly-proof-task) to
+run the [generic sequential Lace checker](../Benchmarks/GenericLace/README.md)
+in assembly with Veil's compiled actions. It also prints a prompt for an
+agent to replace the actions with verified x86-64 or ARM64 assembly.
+The [parallel C benchmark](../Benchmarks/GenericLace/README.md#a-matched-comparison-of-the-c-implementations)
+and [specialized Paxos experiment](../Benchmarks/Paxos/README.md) run
+separately and have different proof coverage.
 
 ## Running the Checker
 
@@ -115,6 +111,155 @@ Append `assumptions_hold_by <tactic>` to also prove them at elaboration time.
 The checker tests only the instance and theory you provide. It does not
 enumerate other theories or type-class instances, so a passing run is a test,
 not a proof.
+
+## Generating an assembly proof task
+
+Inside a Veil module, put the following after `#gen_spec`. Substitute your
+instantiation and theory as for a regular safety check.
+
+```lean
+#model_check assembly { node := Fin 3 } { leader := 0 }
+```
+
+This experimental command runs a native check and exports `assemblyModel`
+in the module's namespace. Use a Lean file starting with `module` and
+`public import Veil`, as for compiled checks. The usual compiler emits C
+for the model, including its initial states, transitions, state constraints,
+safety checks, assertions and deadlock policy. A small adapter interns
+fingerprints as they are discovered. The assembly FIFO owns traversal,
+duplicate detection and the discovery log. On failure, compiled Veil code
+uses the logged indices to recover the trace and picks.
+
+The command also prints a correctness theorem and a prompt to generate a
+model-specific plug-in. The default C bridge is outside the Kraken proof.
+The run requires no assembly submission or Kraken installation. Use
+`set_option veil.assembly.proofOnly true` to capture a target and print the
+prompt without running the native checker. The plug-in verification tools
+use this mode automatically when re-elaborating the model. For several
+configurations, give each one a name.
+
+```lean
+#model_check assembly { node := Fin 3 } { leader := 0 } as threeNodes
+#model_check assembly { node := Fin 4 } { leader := 0 } as fourNodes
+```
+
+Start with [Flip](../Benchmarks/GenericLace/Assembly/Example/Flip.lean) for
+an example without parameters or a theory. From the Veil repository root,
+you can try the complete workflow with the supplied solution.
+
+```sh
+tool=Benchmarks/GenericLace/Assembly/lace.py
+example=Benchmarks/GenericLace/Assembly/Example
+model="$example/Flip.lean"
+task=assembly/Flip.assemblyModel
+python3 "$tool" init "$model" Flip.assemblyModel
+
+# For this worked example only, supply the completed files.
+cp "$example/Common.lean" "$task/"
+for isa in X64 Arm64; do
+  cp "$example/$isa/Actions.s" "$example/$isa/Proof.lean" "$task/$isa/"
+done
+
+python3 "$tool" check "$model" Flip.assemblyModel --arch x86_64
+python3 "$tool" check "$model" Flip.assemblyModel --arch arm64
+```
+
+For your own model, copy the `init` command from Lean and give your agent
+the generated `AGENT.md`. The task includes the model name, exact commands,
+register conventions, proof obligations and a worked example. You can
+start with one architecture. A suggested prompt follows.
+
+> Read AGENT.md in the task directory. Implement the x86-64 action code
+> and prove the generated theorem. Leave the owner model, correctness
+> statement and search loop unchanged. Compute successors on demand.
+> Run the full check and report the ELF path, theorem and axioms.
+
+The default location is `assembly/<qualified declaration>`. The helper
+refuses to overwrite existing work. Pass the same `--out directory` to
+`init` and `check` to choose another location. In a project using Veil as
+a Lake dependency the usual helper path starts with `.lake/packages/veil/`.
+Use Python 3.10 or later, Git, Clang and LLD on Linux. Run the commands
+in the project root. The first check builds the pinned Kraken and the
+generic proof library under `.lake/`. Each full check elaborates the model
+file again, so remove expensive unrelated commands from the file if needed.
+
+### What the agent proves
+
+The owner fixes the declaration and initial states. The agent supplies
+`Common.lean` with the representation and ordered successor specification,
+then `Actions.s` and `Proof.lean` for each selected architecture. In the
+example, the generated statement, with namespaces shortened, is
+
+```lean
+theorem linked_correct :
+    letI := LaceImage.layout
+    let initial := LaceTarget.roots.map Submission.pack
+    encoding (prog LaceImage.code) = some LaceImage.bytes ∧
+    MatchesLace Flip.assemblyModel initial.length
+      (Returns (prog LaceImage.code) Submission.keys initial)
+```
+
+The first conjunct ties the assembly, including the generic FIFO, to the
+entire linked `lace` symbol. The second requires a legal call and the exact
+same decoded result as sequential Lace for every 64-bit fuel value and
+legal placement of the buffers. The equality includes the counterexample
+and picks. See [the full contract](../Benchmarks/GenericLace/Specification.lean)
+and [the proof obligations](../Benchmarks/GenericLace/README.md#model-and-memory-obligations).
+The ordered initial list may be empty or contain duplicates.
+
+The model's captured safety predicates determine when the assembly
+returns a failure marker. The proof must also account for assertion
+failures, termination and deadlocks. In [Flip](../Benchmarks/GenericLace/Assembly/Example/Common.lean),
+the key 16 represents `bit = true`. The row tests that key before
+executing `toggle`, which implements the property `clear`. On failure the
+Lean decoder uses the first-discovery log to reconstruct the path and
+identify the reason. It only re-executes transitions along that path.
+
+### Optimizing the search algorithm
+
+The generated task preserves the exact sequential algorithm. For a
+different traversal use the [semantic safety contract](../Benchmarks/GenericLace/Assembly/Fast/Semantic.lean).
+An implementation chooses its result representation, decoder and a
+sufficient budget. For every legal call the decoded result must satisfy
+Veil's `ResultSound` on the constrained system. In particular a returned
+trace must follow real transitions and exhibit the reported violation.
+A safe answer must rule out every reachable violation and require valid
+assumptions. Only budgets below the promised bound may be inconclusive.
+There is no requirement to match the first trace, picks, count or search
+order of Lean.
+
+[ReferenceSound](../Benchmarks/GenericLace/Assembly/Fast/ReferenceSound.lean)
+proves that Lean and the generic FIFO satisfy the same safety guarantee
+for models meeting the ordered-row and storage hypotheses. Each complete
+`lace.py check` also derives and audits the
+[`reference_and_fifo` theorem](../Benchmarks/GenericLace/Assembly/Fast/Compare.lean.in)
+automatically for the selected safety model and linked function.
+The [register-based Flip example](../Benchmarks/GenericLace/Assembly/Fast/README.md)
+uses this independent target. Its decoder reads the two returned state
+keys. A separate optional proof shows exact agreement for this particular
+example.
+
+```sh
+python3 Benchmarks/GenericLace/Assembly/Fast/test.py --proof-only
+python3 Benchmarks/GenericLace/Assembly/Fast/test.py --exact
+```
+
+### Checking linked code
+
+Only the full `check` verifies the final theorem and audits its axioms.
+The intermediate checks `--until target`, `--until common` and
+`--until image` help debug individual stages. The default ELF contains
+a callable function without process startup code. Pass `--elf path` to
+check the function in an unstripped application binary after linking it.
+The ELF reader, the instruction encoders, the loader and the host code
+that prepares memory remain outside the Kraken proof. Review agent-written
+Lean as code before running it.
+
+The task uses the sequential fail-fast policy with Nat fingerprints and no
+depth cutoff. A model must satisfy its assumptions. The two ISA encoders
+currently support a subset of instructions. This command does not run the
+resulting assembly as the backend of a regular `#model_check`. For
+labelled actions in Lasso, use [`#temporal_check assembly`](TemporalChecker-Guide.md#generating-an-assembly-proof-task).
 
 ## Reading the Result
 

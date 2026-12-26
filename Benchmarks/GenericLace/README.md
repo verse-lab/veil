@@ -6,61 +6,156 @@ frontiers, the visited bitmap, the stopping policy, counters and replay.
 Every search starts from initialization at runtime. There is no stored
 graph, answer, fuel threshold or table of local Paxos transitions.
 
-There are two generic implementations, both separate from `#model_check`.
-Kraken verifies the **sequential assembly checker** described below. The
-parallel C benchmark uses a different memory layout and scheduler. Its
-timings in the next section apply only to that C implementation.
+Use [`#model_check assembly`](../../docs/ModelChecker-Guide.md#generating-an-assembly-proof-task)
+to capture a Veil model and prepare a proof task. [Flip](Assembly/Example)
+provides a complete solution for both architectures. Run
+`python3 Benchmarks/GenericLace/Assembly/test.py` from the repository root
+to check both solutions and exercise rejected submissions.
+
+Kraken verifies the **sequential assembly checker** described below.
+The parallel C benchmark uses a different memory layout and scheduler.
+
+## Comparing the three versions of each checker
+
+| Checker | Compiled Lean reference | Same search algorithm | Alternative with a semantic proof |
+| --- | --- | --- | --- |
+| [Lace on Flip](Assembly/Fast/README.md) | Sequential bounded search | [Assembly FIFO](Assembly/Example) with a discovery log | [Register walk](Assembly/Fast/Walk.lean) with a one-edge trace |
+| [Lasso on Rotor](Assembly/Temporal/Compare/README.md) | Interned DFS and Streett fairness | [Hybrid DFS](Assembly/Temporal/Interned/EndToEnd.lean) with assembly control, actions, predicates and mask merging | [Generic assembly FIFO and cycle monitor](Assembly/Temporal/Cycle/Packed/README.md) |
+
+Run the comparisons from the repository root on Linux. Each command
+builds the example and checks the linked functions before timing them.
+
+```sh
+python3 Benchmarks/GenericLace/Assembly/Fast/test.py
+python3 Benchmarks/GenericLace/Assembly/Temporal/Compare/run.py
+```
+
+The same-algorithm versions preserve the complete result,
+including the exact witness, counts and, for Lace, picks. The Lasso
+implementation is a hybrid. Lean still performs interning, stack and
+component operations, pruning and reconstruction.
+
+The last column uses [Lace's safety contract](Assembly/Fast/Semantic.lean)
+and [Lasso's temporal contract](Assembly/Temporal/Cycle/TemporalResult.lean).
+A successful result must establish the property and a failure must exhibit
+a real violation. Each implementation supplies a sufficient budget. Neither
+contract fixes a traversal, an explored count or a particular witness.
+[ReferenceSound](Assembly/Fast/ReferenceSound.lean) and
+[`interned_sound`](Assembly/Temporal/Cycle/TemporalResult.lean) connect
+the reference checkers to those specifications. All searches compute
+successors on demand. The microbenchmarks compare these implementations
+on the two examples. Speed on other models can differ.
+
+The [temporal guide](../../docs/TemporalChecker-Guide.md#generating-an-assembly-proof-task)
+explains how to generate Lasso tasks for a new model. The generic
+cycle search needs only one machine operation from a plug-in, an indexed
+product edge. [Rotor](Assembly/Temporal/Cycle/Packed/Example) and
+[Branch](Assembly/Temporal/Cycle/Packed/Branch) use identical checker bytes.
+Their different plug-ins implement the actions and property tests.
+With `--scc`, the [linear-space Tarjan engine](Assembly/Temporal/SCC/README.md)
+uses those same plug-ins. It checks a rank certificate or a walk and has
+separate kernel proofs of completion for small instances.
+The [Paxos benchmark](Assembly/Temporal/SCC/Paxos/README.md) compares its
+search and validation times with compiled Lean Tarjan.
+The Flip register walk and the optional `--custom-monitor` example are
+model-specific experiments.
+
+To check the linked proofs and rejection cases on both architectures, run
+
+```sh
+python3 Benchmarks/GenericLace/Assembly/Temporal/Interned/test.py
+python3 Benchmarks/GenericLace/Assembly/Temporal/SCC/test.py
+python3 Benchmarks/GenericLace/Assembly/Temporal/Cycle/Packed/test.py
+python3 Benchmarks/GenericLace/Assembly/Temporal/Cycle/test.py
+```
 
 ## Verified sequential checker
 
-For every 64-bit fuel budget, what does the machine return when Veil runs
-the same model with the same budget? [Specification.lean](Specification.lean)
-compares the return word directly with [`m.check`](../ActionCodegen/LaceSpec.lean),
-which calls sequential Lace's `Search.boundedResult`.
+The assembly performs one breadth-first search. It returns a verdict, a
+failing key, and the first-discovery log in the caller's marker array.
+On a violation Lean walks that log and re-executes the model along the
+counterexample path. It never searches the state space a second time.
+
+[Specification.lean](Specification.lean) compares the decoded output to
+[`m.check`](../ActionCodegen/LaceSpec.lean), which calls sequential
+Lace's `Search.boundedResult`. The equality covers the complete result,
+including the trace, failing step and optional picks. The three
+equivalences independently specify the verdict register.
 
 ```lean
-def MatchesLace {ρ σ κ : Type} (m : Model ρ σ κ) (returns : Word → Nat → Prop) : Prop :=
-  ∀ fuel : Word, ∃ code : Nat,
-    returns fuel code ∧
-    (code = 0 ↔ m.check fuel.toNat = none) ∧
-    (code = 1 ↔ ∃ key reason trace picks,
+def MatchesLace (m : Model ρ σ κ) (count : Nat) (returns : Word → Output → Prop) : Prop :=
+  ∀ fuel : Word, ∃ out : Output,
+    returns fuel out ∧
+    decode m count out = m.check fuel.toNat ∧
+    (out.code = 0 ↔ m.check fuel.toNat = none) ∧
+    (out.code = 1 ↔ ∃ key reason trace picks,
       m.check fuel.toNat = some (.foundViolation key reason (some trace) picks)) ∧
-    (∀ n, code = n + 2 ↔
+    (∀ n, out.code = n + 2 ↔
       m.check fuel.toNat = some (.noViolationFound n .exploredAllReachableStates))
 ```
 
 The [linked theorems](LinkedFifo.lean.in) make two claims about the **same
 program**. Its encoding equals the bytes of the entire `lace` function
 extracted from the ELF, and calling it under Kraken satisfies `MatchesLace`.
-For example, the x86-64 build with the failing safety check gives
+Here is the x86-64 build for the three-step failure.
 
 ```lean
-theorem linked_fault :
-    letI := faultLayout 0x202418
+theorem linked_deep :
+    letI := faultLayout 0x202aa8
+    let initial := Deep.roots.map Deep.pack
     encoding (prog faultCode) = some faultBytes ∧
-    MatchesLace Example.faultModel
-      (Returns (prog faultCode) Example.keys (Example.roots.map Example.pack)) := by
-  letI := faultLayout 0x202418
-  exact ⟨by decide +kernel,
-    faultCorrect.matchesLace Example.faultImplements (legalEntry _ Example.small)⟩
+    MatchesLace Deep.model initial.length (Returns (prog faultCode) Example.keys initial) := by
+  letI := faultLayout 0x202aa8
+  have call := implements_lace faultCode Example.faultValid Deep.member Deep.fits
+    Deep.implements faultProvider
+  exact ⟨by decide +kernel, call.matchesLace (legalEntry _ Deep.small)⟩
 ```
 
-The address and `faultBytes` come from the particular build. Inspect
-`Returns` for [x86-64](CallX64.lean) or [ARM64](CallArm64.lean). It requires
-that legal inputs exist and **every** legal call to
-`lace(fuel, boundary, markers, roots, count)` executes through `ret` with
-the same `code` in `rax` or `x0`. The call respects the ABI and preserves
-the initial array and the caller's disjoint memory.
+The address and `faultBytes` come from this build. Inspect `Returns` for
+[x86-64](CallX64.lean) or [ARM64](CallArm64.lean). Legal inputs exist and
+every legal invocation of `lace(fuel, boundary, markers, roots, count)`
+executes through `ret` with the same result. The call respects the ABI
+and preserves the initial array and the caller's disjoint memory.
 
-| Return word | Meaning | Host work |
+| Verdict (`rax` / `x0`) | Key (`rdx` / `x1`) | Meaning |
 | --- | --- | --- |
-| 0 | Exhausted fuel, including at the final empty-queue check | Return `none` |
-| 1 | Lace found a violation with a trace | Run Lace again to recover the trace, reason and picks |
-| n + 2 | All reachable states explored, n distinct discoveries | Return the safe result with count n |
+| 0 | 0 | Exhausted fuel, including at the final empty-queue check |
+| 1 | Failing key | Lace found a violation with a counterexample |
+| n + 2 | 0 | All reachable states explored, n distinct discoveries |
 
-The assembly returns one word. Replay recovers the violation details.
-[Refine.lean](Refine.lean) proves `replay_iff_violation` and `replay_sound`,
-including validity of the trace and the reported failing step.
+### Recovering a counterexample
+
+The visited array still uses one 64-bit word per key. Zero means unseen.
+Each first discovery writes exactly once. A duplicate leaves the word
+unchanged, even when it came from a different pick or action.
+
+| First discovery | High 40 bits | Low 24 bits |
+| --- | --- | --- |
+| Initial state at zero-based index `i` | 0 | `count - i` |
+| Child of a previously dequeued state | Parent key | Zero-based index among the parent's successful transitions |
+
+Both indices refer to the enumeration **after** applying state constraints.
+Initial entries count backwards because the seed loop already holds the
+remaining input length. A row index counts all successes, including
+duplicates. It can distinguish two different choices of the same action.
+
+[Recovery.lean](Recovery.lean) supplies a lookup function over these words
+to Lace's [`retrace`](../../Veil/Core/Tools/ModelChecker/Concrete/TraceRecovery.lean).
+Starting from the failing key it reads one marker per state on the path.
+The forward pass reconstructs the selected initial state, each label and
+successor, and any failing assertion step. It uses Lace's pick helpers,
+which distinguish a missing pick list from a known empty list. This work
+includes enumerating initial states and transitions at path states. The
+decoder needs neither an inverse to the state encoding nor a collision-free
+fingerprint assumption.
+
+[History.lean](History.lean) relates each recorded path to the original
+Lace log. [Correspondence.lean](Correspondence.lean) proves that each
+pending state has such a path and that the reported key identifies the
+same violation. [Decode.lean](Decode.lean) proves exact equality to Lace
+for all input budgets. In particular, the backwards walk terminates on
+every failure log produced by the verified checker. The decoder assumes
+such a log. Arbitrary external words could contain a cycle.
 
 ### Reusing the loop proof
 
@@ -72,7 +167,7 @@ prove this theorem.
 ```lean
 theorem implements_lace {m : Model ρ σ κ} {pack : σ → W} {rows : Rows} {roots : List σ}
     {keys : List W} (valid : Valid keys rows) (member : roots.map pack ⊆ keys)
-    (small : (roots.map pack).length < 2^64)
+    (small : (roots.map pack).length < 2^24)
     (impl : ImplementsRows m pack rows roots)
     (model : ∀ t, Provider (driver provider t) keys rows) :
     LaceCall provider keys (roots.map pack) m
@@ -113,9 +208,9 @@ than distinct keys.
   reports a violation or lists every constrained successor key in order,
   including duplicates. A terminating state can have an empty row.
 * [Valid](Protocol.lean) requires a finite closed domain of distinct keys
-  with fewer than 2⁶⁰ elements, no key equal to 0 or 1, and each row shorter
-  than 2⁶⁴. These lists specify the semantics. The executable never reads a
-  graph or a precomputed successor table.
+  below 2⁴⁰, excluding 0 and 1. Each successful row and the initial list
+  must have fewer than 2²⁴ entries. These bounds ensure that parent keys
+  and indices fit in a word. The executable computes successors on demand.
 * Supply one zeroed marker word at `markers + key` in **bytes** for every
   key. All input, queue and marker words are 64 bits and must be
   disjoint. [Arena.lean](Arena.lean) accounts for every load and store.
@@ -149,6 +244,11 @@ instance discovers 16 states and finishes with fuel 17. With the check
 enabled, the first expansion finds a violation at key 152. A third
 instance has no initial states and uses the same binary as the safe one.
 
+[Deep.lean](Deep.lean) runs the failing binary with two identical roots
+produced by different Boolean picks. At fuel 3 the search exhausts its
+budget. At fuel 4 it finds `128 → 136 → 144 → 152` via toggle, rotate,
+toggle. The recovered pick is the first one, `a = true`.
+
 ```sh
 g=Benchmarks/GenericLace
 d=.lake/generic-lace
@@ -168,6 +268,13 @@ the Veil enumeration and three 49-entry lists. Each list runs with fuel
 every valid input list. The theorems about `m.check` use the lists
 generated by their respective Veil models.
 
+When the executable can run, `fifo-build.py` also invokes `fault --deep`.
+This mode calls the assembly once and prints the two result words and
+the markers to `deep.words`. The verification script runs the Lean
+[decoder test](ReadTrace.lean) on that output, checking the precise
+state and action sequence, the safety clause and the picks. This is a
+runtime test separate from the proofs over all fuel budgets.
+
 For each supplied directory, [fifo-linked.py](fifo-linked.py) extracts the
 entire `lace` function from the executable load segment of each ELF.
 [LinkedFifo.lean.in](LinkedFifo.lean.in) checks the literal bytes against
@@ -177,6 +284,63 @@ the correspondence of the [x86-64](EncodingX64.lean) and
 [ARM64](EncodingArm64.lean) encoders to hardware remain trusted. The Lean
 proof uses Kraken instruction semantics. It does not verify the OS loader,
 the C harness or a general binary decoder.
+
+## A 100-million-state sequential benchmark
+
+[ToggleRotate100](Scale/ToggleRotate100.lean.in) starts at zero. It can
+toggle the low bit of a 27-bit word or rotate it left one bit when the
+result is below 100,000,000. The safety property checks this bound.
+Every number in range is reachable. To construct a positive target
+`x`, first reach `x / 2` rounded down. Rotating that value doubles it
+without wrapping, then a toggle supplies the low bit when `x` is odd.
+Neither action leaves the range. There are exactly 100,000,000 toggles
+and 82,891,136 enabled rotations.
+
+Run on x86-64 Linux with Clang and GNU binutils. Pick an available CPU.
+Allow about 8 GiB for the compiled Lace process, plus system headroom.
+
+```sh
+lake build +Veil
+taskset -c 5 python3 Benchmarks/GenericLace/Scale/run.py
+```
+
+[The runner](Scale/run.py) builds two executables from the same model.
+One uses `#model_check compiled` with sequential search. The other
+[enumerates and packs initial states in Lean](Scale/Main.lean.in),
+calls the x86-64 FIFO through a [C bridge](Scale/bridge.c), and runs
+the same Lean `decode` as the proof. Each invocation starts a fresh
+process, generates successors as it visits states, and writes a JSON
+verdict. The runner checks both verdicts and reports launch-to-exit wall
+time and peak resident memory. Builds and action tests are outside the
+timer. Use `--native-only` to skip the stock checker or `--build-only`
+to skip execution. Outputs go to `.lake/generic-lace/scale/`.
+
+On one pinned CPU of a 16-vCPU x86-64 Linux VM with Lean 4.36.0, both
+executables reported 100,000,000 states and no violation. The ratio of
+median wall times was 54.7×. Each sample started a new process.
+
+| Executable | Runs | Median | Range | Peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| Sequential `#model_check compiled` | 2 | 183.94 s | 181.63–186.25 s | 7.14 GiB |
+| Compiled Lean calling x86-64 Lace | 5 | 3.36 s | 3.16–4.43 s | 1.55 GiB |
+
+The generic loop comes from [CodeX64](CodeX64.lean). The
+[27-bit actions](Scale/actions.s) and the C bridge remain unproved.
+Before timing, [an independent test](Scale/check.c) compares the model
+code against integer arithmetic on all 27-bit inputs. It checks every
+legal state's ordered successors and row terminator, plus the safety
+failure for each out-of-range word. The runner checks that the action
+bytes in the test and measured executable are identical. The test
+passes no data to either checker.
+
+This model has cheap actions and a dense key space. The native run
+reserves eight bytes each for a queue slot and a marker per state.
+The stock checker uses its usual hash map and queue. Both searches
+finish safely, so this benchmark measures no counterexample recovery.
+
+The [experimental compact loop](Scale/Compact/README.md) tests smaller
+queue and marker entries for models with bounded branching. It has a
+different ABI and remains outside the assembly proof workflow.
 
 ## A matched comparison of the C implementations
 

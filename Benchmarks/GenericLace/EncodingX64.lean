@@ -1,9 +1,9 @@
 module
 
-public import ExampleX64
+public import CodeX64
 
 /-!
-Trusted AT&T x86-64 encoding for the linked examples. Only the addressing
+Trusted AT&T x86-64 encoding for linked Lace routines. Only the addressing
 modes, immediate ranges and branch sizes below are accepted. Each instruction
 is checked against the size used by Kraken. Labels consume no bytes.
 -/
@@ -12,7 +12,6 @@ is checked against the size used by Kraken. Labels consume no bytes.
 
 namespace GenericLace.Native.X64
 
-open Kraken (WellFormedLayout)
 open Kraken.X64
 
 set_option maxHeartbeats 4000000
@@ -29,7 +28,7 @@ def reg : Reg64 → Nat
 def le32 (x : Nat) : List UInt8 :=
   [x.toUInt8, (x >>> 8).toUInt8, (x >>> 16).toUInt8, (x >>> 24).toUInt8]
 
-/-- REX.W, opcode, ModR/M and optional SIB for our displacement-free operands. -/
+/-- REX.W, opcode, ModR/M, optional SIB and optional positive disp8. -/
 def modRM (op : UInt8) (r : Nat) (dst : RegOrMem .W64) : Option (List UInt8) := do
   let rex := 0x48 + (r / 8) * 4
   let middle := (r % 8) * 8
@@ -39,18 +38,24 @@ def modRM (op : UInt8) (r : Nat) (dst : RegOrMem .W64) : Option (List UInt8) := 
     return [(rex + d / 8).toUInt8, op, (0xc0 + middle + d % 8).toUInt8]
   | .mem ⟨some (.reg base), idx, .int64 disp⟩ =>
     let b := reg base
-    guard (disp == 0 && b % 8 != 5)
+    let d := disp.toBitVec.toNat
+    guard (d < 128 && (d != 0 || b % 8 != 5))
+    let middle := if d == 0 then middle else middle + 0x40
+    let suffix := if d == 0 then [] else [d.toUInt8]
     let rex := rex + b / 8
     match idx with
     | none =>
       guard (b % 8 != 4)
-      return [rex.toUInt8, op, (middle + b % 8).toUInt8]
-    | some ⟨index, .W8⟩ =>
+      return [rex.toUInt8, op, (middle + b % 8).toUInt8] ++ suffix
+    | some ⟨index, scale⟩ =>
       let i := reg index
       guard (i != 4)
+      let scaleBits ← match scale with
+        | .W8 => some 0
+        | .W64 => some 192
+        | _ => none
       return [(rex + 2 * (i / 8)).toUInt8, op, (middle + 4).toUInt8,
-        (8 * (i % 8) + b % 8).toUInt8]
-    | _ => none
+        (scaleBits + 8 * (i % 8) + b % 8).toUInt8] ++ suffix
   | _ => none
 
 def alu (opcode : UInt8) (ext : Nat) (dst : RegOrMem .W64) (src : Operand .W64) :
@@ -61,8 +66,8 @@ def alu (opcode : UInt8) (ext : Nat) (dst : RegOrMem .W64) (src : Operand .W64) 
     let n := x.toBitVec.toNat
     if n < 128 then return (← modRM 0x83 ext dst) ++ [n.toUInt8]
     guard (n < 2^31)
-    let .reg (.low .rax _) := dst | none
-    return 0x48 :: (opcode + 4) :: le32 n
+    if let .reg (.low .rax _) := dst then return 0x48 :: (opcode + 4) :: le32 n
+    return (← modRM 0x81 ext dst) ++ le32 n
   | _ => none
 
 def branch (op : UInt8) (label : String) (labels : List (String × Nat))
@@ -72,9 +77,13 @@ def branch (op : UInt8) (label : String) (labels : List (String × Nat))
   if width == 2 then
     guard (-128 ≤ offset ∧ offset < 128)
     return [op, (offset % 256).toNat.toUInt8]
-  guard (op == 0xeb && width == 5)
   guard (-2^31 ≤ offset ∧ offset < 2^31)
-  return 0xe9 :: le32 (offset % 2^32).toNat
+  let rel32 := le32 (offset % 2^32).toNat
+  if op == 0xeb then
+    guard (width == 5)
+    return 0xe9 :: rel32
+  guard (width == 6)
+  return 0x0f :: (op + 0x10) :: rel32
 
 def instruction (labels : List (String × Nat)) (endPC width : Nat) :
     Operation .W64 → Option (List UInt8)
@@ -90,11 +99,16 @@ def instruction (labels : List (String × Nat)) (endPC width : Nat) :
   | .sub dst src => alu 0x29 5 dst src
   | .xor dst src => alu 0x31 6 dst src
   | .cmp dst src => alu 0x39 7 dst src
+  | .shl dst (.imm8 (.int64 x)) => do
+    guard (x.toBitVec.toNat < 256)
+    return (← modRM 0xc1 4 dst) ++ [x.toBitVec.toNat.toUInt8]
   | .shr dst (.imm8 (.int64 x)) => do
+    if x.toBitVec.toNat == 1 then return ← modRM 0xd1 5 dst
     guard (x.toBitVec.toNat < 256)
     return (← modRM 0xc1 5 dst) ++ [x.toBitVec.toNat.toUInt8]
   | .jcc .z l => branch 0x74 l labels endPC width
   | .jcc .nz l => branch 0x75 l labels endPC width
+  | .jcc .s l => branch 0x78 l labels endPC width
   | .jmp (.rel (.sub (.label l) .after_current_instruction)) => branch 0xeb l labels endPC width
   | _ => none
 
@@ -114,35 +128,9 @@ def encode (labels : List (String × Nat)) (sizes : Nat → Nat) :
     return bytes ++ (← encode labels sizes ds (i+1) (pc + width))
   | _ :: _, _, _ => none
 
-def widths (fault : Bool) : List Nat :=
-  [0,3,3,3,7, 0,4,2,3,4,4,2,8,4,3,4, 0,4,4,2,
-    0,7,4,2,3,3,2,4,3,4,7,2, 0,4,2,4,2,4,4,2,8,3,4,4, 0,4,2, 0,1, 0] ++
-    (if fault then [3,4,4,2,7,2] else []) ++
-    [0,4,2,4,2,7,2, 0,3,4,2, 0,3,3,4,3,4,4,3,6, if fault then 5 else 2]
-
-def width (fault : Bool) (i : Nat) := max 1 ((widths fault)[i]?.getD 0)
-
 end Encoding
 
 def encoding (p : Program) [l : Kraken.Layout p] : Option (List UInt8) :=
   Encoding.encode (Encoding.positions l.instrSize p 0 0) l.instrSize p 0 0
-
-@[instance_reducible] def safeLayout (address : Int64) : WellFormedLayout (prog exampleCode) where
-  start := address
-  instrSize := Encoding.width false
-  instrSize_pos i := Nat.le_max_left _ _
-  no_overflow := by
-    change @Kraken.Program.size _ _ (prog exampleCode) ⟨0, Encoding.width false, fun _ => Nat.le_max_left _ _⟩ < 2^64
-    decide +kernel
-  unique_labels := by decide +kernel
-
-@[instance_reducible] def faultLayout (address : Int64) : WellFormedLayout (prog faultCode) where
-  start := address
-  instrSize := Encoding.width true
-  instrSize_pos i := Nat.le_max_left _ _
-  no_overflow := by
-    change @Kraken.Program.size _ _ (prog faultCode) ⟨0, Encoding.width true, fun _ => Nat.le_max_left _ _⟩ < 2^64
-    decide +kernel
-  unique_labels := by decide +kernel
 
 end GenericLace.Native.X64

@@ -1,0 +1,59 @@
+# Plug model @MODEL@ into the verified Lasso search
+
+Read `@SOURCE@` and `LassoTarget.lean`. Edit only `Common.lean`, and
+`Actions.s` and `Proof.lean` for the target architectures. Veil supplies
+the FIFO, cycle detection, acceptance, discovery log and witness decoder.
+Leave the generated `Witness.lean`, `Check.lean` and verifier unchanged.
+See the two worked plug-ins at `@CYCLE@/Packed/Example` and
+`@CYCLE@/Packed/Branch`.
+
+@SPEC@
+
+## Supply a single edge
+
+Encode each vertex as an integer from 1 to 4095. The register value for
+a vertex is its ID times eight. Reserve zero for the end of the row.
+`view` recovers the Veil state from this aligned value. Two properties
+may share vertex codes only when they agree on the decoded state and
+outgoing edges. Use the same binary for all selected properties.
+
+For a zero-based edge index return zero past the end, otherwise return
+`word target 0 missingMarks`. Bits 3–14 hold the target vertex ID.
+Bits 27–30 hold the mask of required marks absent from this edge.
+All other bits are zero. Compute each edge on demand. Do not precompute
+a graph, a reachable set, an answer or a witness. The list `next` is a
+proof specification. Runtime setup evaluates only the initial keys.
+
+Your instructions follow `lasso_edge`. Jump to `lasso_resume` with
+the answer. Leave memory and all live registers unchanged.
+
+| Target | Vertex and answer | Index | Scratch registers including inputs |
+| --- | --- | --- | --- |
+| x86-64 | rax | r11 | rax, r11, arithmetic flags |
+| ARM64 | x7 | x8 | x7–x17, flags |
+
+Use one instruction or label per line, AT&T syntax on x86-64, no directives
+or external symbols. See `@GENERIC@/EncodingX64.lean` and
+`@GENERIC@/EncodingArm64.lean` for supported instruction forms. Prove
+`edge_provider` for arbitrary input words with Kraken. No new axioms,
+`sorry` or `native_decide`.
+
+## Check from the project root
+
+Use Python 3.10+, Clang and LLD. Substitute arm64 for x86_64 on AArch64.
+
+```sh
+@CHECK@ --arch x86_64 --until target
+@CHECK@ --arch x86_64 --until common
+@CHECK@ --arch x86_64 --until image
+@CHECK@ --arch x86_64
+```
+
+The final command proves `linked_correct` and audits its axioms. On the
+Linux host use `--run` to check and execute the linked function, or use
+`--elf FILE` to check an existing unstripped ELF containing `lace`.
+A pass means every labelled run satisfies the property. A failure supplies
+a stem and loop describing a violating run at every position. See
+`@CYCLE@/TemporalResult.lean`. The loader, initial-key export, C transfer
+of marker words and reporting runtime remain trusted. Report the commands,
+ELF path, theorem and audit outcome.

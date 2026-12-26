@@ -82,8 +82,8 @@ private theorem seedRead {s v p n k m value} (hs : (driver provider orig).seed v
   refine .done _ ⟨rfl, rfl, fr, hr, hp, hn, ?_, ?_⟩
   all_goals simp (config := { zetaDelta := true }) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
 
-private theorem seedDuplicate {s v p n k m} (hs : (driver provider orig).seed v p n m s)
-    (h : n ≠ 0) (hkey : Cell p k m) (hcell : Cell (v.base + k) 1 m) :
+private theorem seedDuplicate {s v p n k m value} (hs : (driver provider orig).seed v p n m s)
+    (h : n ≠ 0) (hkey : Cell p k m) (hcell : Cell (v.base + k) value m) (hne : value ≠ 0) :
     Eventually (driver provider orig).step
       ((driver provider orig).seed v (p + 8) (n - 1) m) s := by
   refine eventually_trans _ _ _ _ (seedRead provider orig hs h hkey hcell) ?_
@@ -93,17 +93,17 @@ private theorem seedDuplicate {s v p n k m} (hs : (driver provider orig).seed v 
   dsimp only [driver]
   sym => kstep 1; tactic =>
   rename_i a
-  rw [ite_eq_left (show (a != 0) = true by simp (config := { zetaDelta := true }) [hv])]
+  rw [ite_eq_left (show (a != 0) = true by simp (config := { zetaDelta := true }) [hv]; exact hne)]
   sym => kstep 3; tactic =>
   refine .done _ ⟨rfl, rfl, fr, hr, ?_, ?_⟩
   all_goals simp (config := { zetaDelta := true }) [hp, hn]
 
 private theorem seedFresh {s v p n k m} (hs : (driver provider orig).seed v p n m s)
     (h : n ≠ 0) (hkey : Cell p k m) (hcell : Cell (v.base + k) 0 m)
-    (hslot : Cell (v.head - 8) 0 (mark m v.base k)) :
+    (hslot : Cell (v.head - 8) 0 (mark m v.base k n)) :
     Eventually (driver provider orig).step
       ((driver provider orig).seed v.prepend (p + 8) (n - 1)
-        (write (mark m v.base k) (v.head - 8) k)) s := by
+        (write (mark m v.base k n) (v.head - 8) k)) s := by
   refine eventually_trans _ _ _ _ (seedRead provider orig hs h hkey hcell) ?_
   rintro ⟨t, pc⟩ ⟨hpc, hm, fr, ⟨hf, hh, hb, ht, hc⟩, hp, hn, hk, hv⟩
   dsimp only at hpc hm hp hn hv hk hb hh hc
@@ -124,7 +124,7 @@ private theorem seedFresh {s v p n k m} (hs : (driver provider orig).seed v p n 
   kstep
   case h_mem =>
     tactic =>
-      simp (config := { zetaDelta := true }) [hh, hb, hk]
+      simp (config := { zetaDelta := true }) [hh, hb, hk, hn]
       exact hslot
   case h_len => exact Int.toBytes_length _ _
   kstep 4
@@ -133,7 +133,7 @@ private theorem seedFresh {s v p n k m} (hs : (driver provider orig).seed v p n 
   all_goals simp (config := { zetaDelta := true }) [hh, hb, hk, hp, hn, hc, V.prepend]
 
 private theorem exhausted {s v m} (hs : (driver provider orig).loop v m s) (h : v.fuel = 0) :
-    Eventually (driver provider orig).step ((driver provider orig).exit 0 m) s := by
+    Eventually (driver provider orig).step ((driver provider orig).exit 0 0 m) s := by
   rcases s with ⟨t, pc⟩
   rcases hs with ⟨hpc, hm, fr, hf, hh, hb, ht, hc⟩
   dsimp only at hpc hm hf
@@ -143,11 +143,12 @@ private theorem exhausted {s v m} (hs : (driver provider orig).loop v m s) (h : 
   sym => kstep 1; tactic =>
   rename_i a
   rw [ite_eq_left (show (a == 0) = true by simp (config := { zetaDelta := true }) [hz])]
-  exact .done _ ⟨rfl, rfl, fr, hz⟩
+  sym => kstep 1; tactic =>
+  exact .done _ ⟨rfl, rfl, fr, hz, rfl⟩
 
 private theorem empty {s v m} (hs : (driver provider orig).loop v m s)
     (h : v.fuel ≠ 0) (e : v.head = v.tail) :
-    Eventually (driver provider orig).step ((driver provider orig).exit v.count m) s := by
+    Eventually (driver provider orig).step ((driver provider orig).exit v.count 0 m) s := by
   rcases s with ⟨t, pc⟩
   rcases hs with ⟨hpc, hm, fr, hf, hh, hb, ht, hc⟩
   dsimp only at hpc hm hf hh ht hc
@@ -160,7 +161,7 @@ private theorem empty {s v m} (hs : (driver provider orig).loop v m s)
   rename_i b
   rw [ite_eq_left (show (b == 0) = true by simp (config := { zetaDelta := true }) [hh, ht, e])]
   sym => kstep 2; tactic =>
-  refine .done _ ⟨rfl, rfl, fr, ?_⟩
+  refine .done _ ⟨rfl, rfl, fr, ?_, rfl⟩
   simp (config := { zetaDelta := true }) [hc]
 
 private theorem pop {s v m k} (hs : (driver provider orig).loop v m s)
@@ -203,10 +204,10 @@ private theorem finish {s v k i m} (hs : (driver provider orig).accept v k i 0 m
   exact .done _ ⟨rfl, rfl, fr, regs⟩
 
 private theorem fail {s v k i m} (hs : (driver provider orig).accept v k i 1 m s) :
-    Eventually (driver provider orig).step ((driver provider orig).exit 1 m) s := by
+    Eventually (driver provider orig).step ((driver provider orig).exit 1 k m) s := by
   rcases s with ⟨t, pc⟩
-  rcases hs with ⟨hpc, hm, fr, regs, _, _, hx⟩
-  dsimp only at hpc hm hx
+  rcases hs with ⟨hpc, hm, fr, regs, hk, _, hx⟩
+  dsimp only at hpc hm hk hx
   subst pc m
   dsimp only [driver]
   sym => kstep 1; tactic =>
@@ -215,12 +216,13 @@ private theorem fail {s v k i m} (hs : (driver provider orig).accept v k i 1 m s
   sym => kstep 2; tactic =>
   rename_i b
   rw [ite_eq_left (show (b == 0) = true by simp (config := { zetaDelta := true }) [hx])]
-  sym => kstep 1; tactic =>
-  exact .done _ ⟨rfl, rfl, fr, rfl⟩
+  sym => kstep 3; tactic =>
+  refine .done _ ⟨rfl, rfl, fr, rfl, ?_⟩
+  simp (config := { zetaDelta := true }) [hk]
 
 /-- After loading the marker, before branching on it at `cbnz x8, lace_skip`. -/
 private def tested (v : V) (k i x value : W) (m : Mem 64) (s : MachineState) : Prop :=
-  s.pc = (prog provider).toExecutable.addrOf 36 ∧
+  s.pc = (prog provider).toExecutable.addrOf 38 ∧
   s.data.dmem = m ∧ frame orig s.data ∧ regs v s.data ∧
   s.data.regs.X5.toBitVec = k ∧ s.data.regs.X6.toBitVec = i ∧
   s.data.regs.X7.toBitVec = x ∧ s.data.regs.X8.toBitVec = value
@@ -253,8 +255,8 @@ private theorem readFlag {s v k i x m value} (hs : (driver provider orig).accept
   refine .done _ ⟨rfl, rfl, fr, hr, hk, hi, hx, ?_⟩
   simp (config := { zetaDelta := true }) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
 
-private theorem duplicate {s v k i x m} (hs : (driver provider orig).accept v k i x m s)
-    (hz : x ≠ 0) (ho : x ≠ 1) (hcell : Cell (v.base + x) 1 m) :
+private theorem duplicate {s v k i x m value} (hs : (driver provider orig).accept v k i x m s)
+    (hz : x ≠ 0) (ho : x ≠ 1) (hcell : Cell (v.base + x) value m) (hne : value ≠ 0) :
     Eventually (driver provider orig).step ((driver provider orig).ask v k (i + 1) m) s := by
   refine eventually_trans _ _ _ _ (readFlag provider orig hs hz ho hcell) ?_
   rintro ⟨t, pc⟩ ⟨hpc, hm, fr, hr, hk, hi, _, hv⟩
@@ -263,20 +265,20 @@ private theorem duplicate {s v k i x m} (hs : (driver provider orig).accept v k 
   dsimp only [driver]
   sym => kstep 1; tactic =>
   rename_i a
-  rw [ite_eq_left (show (a != 0) = true by simp (config := { zetaDelta := true }) [hv])]
+  rw [ite_eq_left (show (a != 0) = true by simp (config := { zetaDelta := true }) [hv]; exact hne)]
   sym => kstep 2; tactic =>
   refine .done _ ⟨rfl, rfl, fr, hr, hk, ?_⟩
   simp (config := { zetaDelta := true }) [hi]
 
 private theorem fresh {s v k i x m} (hs : (driver provider orig).accept v k i x m s)
     (hz : x ≠ 0) (ho : x ≠ 1) (hcell : Cell (v.base + x) 0 m)
-    (hslot : Cell v.tail 0 (mark m v.base x)) :
+    (hslot : Cell v.tail 0 (mark m v.base x (stepWord k i))) :
     Eventually (driver provider orig).step
-      ((driver provider orig).ask v.push k (i + 1) (write (mark m v.base x) v.tail x)) s := by
+      ((driver provider orig).ask v.push k (i + 1) (write (mark m v.base x (stepWord k i)) v.tail x)) s := by
   refine eventually_trans _ _ _ _ (readFlag provider orig hs hz ho hcell) ?_
   rintro ⟨t, pc⟩ ⟨hpc, hm, fr, hf', hk, hi, hx, hv⟩
   rcases hf' with ⟨hf, hh, hb, ht, hc⟩
-  dsimp only at hpc hm hi hv hx hb ht hc
+  dsimp only at hpc hm hk hi hv hx hb ht hc
   subst pc m
   rcases hcell with ⟨_, hcell⟩
   rcases hslot with ⟨_, hslot⟩
@@ -294,13 +296,15 @@ private theorem fresh {s v k i x m} (hs : (driver provider orig).accept v k i x 
   kstep
   case h_mem =>
     tactic =>
-      simp (config := { zetaDelta := true }) [ht, hb, hx]
+      simp (config := { zetaDelta := true }) [ht, hb, hx, hk, hi]
+      simp [stepWord, BitVec.add_comm (k <<< 24)] at hslot
       exact hslot
   case h_len => exact Int.toBytes_length _ _
   kstep 4
   tactic =>
   refine .done _ ⟨rfl, ?_, fr, ⟨hf, hh, hb, ?_, ?_⟩, hk, ?_⟩
-  all_goals simp (config := { zetaDelta := true }) [ht, hb, hx, hi, hc, V.push]
+  all_goals simp (config := { zetaDelta := true })
+    [ht, hb, hx, hk, hi, hc, V.push, stepWord, BitVec.add_comm (k <<< 24)]
 
 /-- All driver paths hold independently of the instructions after `lace_next`. -/
 theorem blocks : Blocks (driver provider orig) where
@@ -316,20 +320,35 @@ theorem blocks : Blocks (driver provider orig) where
   duplicate := duplicate provider orig
   fresh := fresh provider orig
 
-/-- Calling convention for the whole checker. The return value exactly equals
-the result of the pure FIFO search and the caller recovers its frame. -/
+/-- The two return registers and all first-discovery words match the
+logged FIFO search. The caller also recovers its disjoint frame. -/
 @[expose] def Checks (keys : List W) (rows : Rows) : Prop :=
-  ∀ (roots : List W), roots ⊆ keys → roots.length < 2^64 →
+  ∀ (roots : List W), roots ⊆ keys → roots.length < 2^24 →
     ∀ (fuel head base ptr : W) (R : Mem 64 → Prop) (ra : Int64),
     CallSpec (prog provider) "lace" ra
       (Inputs keys roots fuel head base ptr R ra)
-      (fun t u => ∃ (h : W) (n : Nat) (seen q : List W),
-        AAPCS64.Ret 0 (arena base h n keys seen q (wordsAt ptr roots ⋆ R)) ra t u ∧
-        RetU64 u (BitVec.ofNat 64 (search rows fuel.toNat (start roots)))) (by exact .head _)
+      (fun t u => let out := logged rows fuel.toNat roots
+        ∃ (h : W) (n : Nat) (q : List W),
+          AAPCS64.Ret 0 (arena base h n keys out.marks q (wordsAt ptr roots ⋆ R)) ra t u ∧
+          RetU64 u (BitVec.ofNat 64 out.code) ∧ u.regs.X1.toBitVec = out.bad) (by exact .head _)
+
+/-- The provider owns a disjoint region described by the same invariant
+before and after the call. It may depend on the entry stack pointer. -/
+@[expose] def ChecksWithPrivate (keys : List W) (rows : Rows) (I : MachineData → Mem 64 → Prop) : Prop :=
+  ∀ (roots : List W), roots ⊆ keys → roots.length < 2^24 →
+    ∀ (fuel head base ptr : W) (R : Mem 64 → Prop) (ra : Int64),
+    CallSpec (prog provider) "lace" ra
+      (fun t => Inputs keys roots fuel head base ptr (I t ⋆ R) ra t)
+      (fun t u => let out := logged rows fuel.toNat roots
+        ∃ (h : W) (n : Nat) (q : List W),
+          AAPCS64.Ret 0 (arena base h n keys out.marks q (wordsAt ptr roots ⋆ (I t ⋆ R))) ra t u ∧
+          RetU64 u (BitVec.ofNat 64 out.code) ∧ u.regs.X1.toBitVec = out.bad) (by exact .head _)
 
 /-- Execute the final `ret` using the saved link register. -/
-theorem checks_of_runs {keys : List W} {rows : Rows}
-    (run : ∀ t, Runs (driver provider t) keys rows) : Checks provider keys rows := by
+theorem checks_of_runs_with_private {keys : List W} {rows : Rows}
+    {I : MachineData → Mem 64 → Prop}
+    (run : ∀ t, RunsWithPrivate (driver provider t) keys rows (I t)) :
+    ChecksWithPrivate provider keys rows I := by
   intro roots hk small fuel head base ptr R ra
   erw [CallSpec, Kraken.CallSpec.eq_of_findIdx? (k := 0) rfl]
   rintro t ⟨⟨-, hlr, hmem⟩, hf, hh, hb, hp, hn⟩
@@ -337,16 +356,29 @@ theorem checks_of_runs {keys : List W} {rows : Rows}
   have hframe : frame t t := by simp [frame, SavedRegs]
   refine eventually_trans _ _ _ _ (run t roots hk small fuel head base ptr R t.dmem
     ⟨t, (prog provider).toExecutable.addrOf 0⟩ ⟨rfl, rfl, hframe, hf, hh, hb, hp, hn⟩ hmem) ?_
-  rintro ⟨u, pc⟩ ⟨m, h, n, seen, q, ⟨hpc, hm, ⟨hsp, h30, hregs⟩, hv⟩, ha⟩
-  dsimp only at hpc hm hsp h30 hregs hv
+  rintro ⟨u, pc⟩ ⟨m, h, n, q, ⟨hpc, hm, ⟨hsp, h30, hregs⟩, hv, hbad⟩, ha⟩
+  dsimp only at hpc hm hsp h30 hregs hv hbad
   subst pc m
   sym => kstep 1; tactic =>
-  refine .done _ ⟨?_, h, n, seen, q, ⟨?_, hregs, ?_⟩, hv⟩
+  refine .done _ ⟨?_, h, n, q, ⟨?_, hregs, ?_⟩, hv, hbad⟩
   · simp (config := { zetaDelta := true }) only [BitVec.extractLsb'_eq_self, h30, hlr]
     exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])
   · exact congrArg UInt64.toBitVec hsp
   · simp only [Owned.zero, emp_sep]
     exact ha
+
+theorem checks_with_private {keys : List W} {rows : Rows} {I : MachineData → Mem 64 → Prop}
+    (valid : Valid keys rows) (model : ∀ t, ProviderWithPrivate (driver provider t) keys rows (I t)) :
+    ChecksWithPrivate provider keys rows I :=
+  checks_of_runs_with_private provider (I := I) fun t =>
+    (blocks provider t).runsWithPrivate valid (model t)
+
+theorem checks_of_runs {keys : List W} {rows : Rows}
+    (run : ∀ t, Runs (driver provider t) keys rows) : Checks provider keys rows := by
+  have h : ∀ t, RunsWithPrivate (driver provider t) keys rows emp := by
+    simpa only [RunsWithPrivate, Runs, emp_sep] using run
+  simpa only [ChecksWithPrivate, Checks, emp_sep] using
+    checks_of_runs_with_private provider (I := fun _ => emp) h
 
 theorem checks {keys : List W} {rows : Rows} (valid : Valid keys rows)
     (model : ∀ t, Provider (driver provider t) keys rows) : Checks provider keys rows :=

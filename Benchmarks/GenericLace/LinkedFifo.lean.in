@@ -1,5 +1,6 @@
-import Encoding@ISA@
+import ExampleLayout@ISA@
 import Legal@ISA@
+import Deep
 
 namespace GenericLace.Native.@ISA@
 
@@ -21,33 +22,41 @@ private theorem legalEntry (roots : List W) (small : roots.length < 2^40) (fuel 
 
 theorem linked_safe :
     letI := safeLayout @SAFE_PC@
+    let initial := Example.roots.map Example.pack
     encoding (prog exampleCode) = some safeBytes ∧
-    MatchesLace Example.model
-      (Returns (prog exampleCode) Example.keys (Example.roots.map Example.pack)) := by
+    MatchesLace Example.model initial.length (Returns (prog exampleCode) Example.keys initial) := by
   letI := safeLayout @SAFE_PC@
-  exact ⟨by decide +kernel,
-    exampleCorrect.matchesLace Example.implements (legalEntry _ Example.small)⟩
+  exact ⟨by decide +kernel, exampleCorrect.matchesLace (legalEntry _ Example.small)⟩
 
 theorem linked_empty :
     letI := safeLayout @SAFE_PC@
     encoding (prog exampleCode) = some safeBytes ∧
-    MatchesLace Example.emptyModel (Returns (prog exampleCode) Example.keys []) := by
+    MatchesLace Example.emptyModel 0 (Returns (prog exampleCode) Example.keys []) := by
   letI := safeLayout @SAFE_PC@
-  exact ⟨by decide +kernel, LaceCall.matchesLace emptyCorrect
-    Example.emptyImplements (legalEntry [] (by decide))⟩
+  exact ⟨by decide +kernel, emptyCorrect.matchesLace (legalEntry [] (by decide))⟩
 
 theorem linked_fault :
     letI := faultLayout @FAULT_PC@
+    let initial := Example.roots.map Example.pack
     encoding (prog faultCode) = some faultBytes ∧
-    MatchesLace Example.faultModel
-      (Returns (prog faultCode) Example.keys (Example.roots.map Example.pack)) := by
+    MatchesLace Example.faultModel initial.length (Returns (prog faultCode) Example.keys initial) := by
   letI := faultLayout @FAULT_PC@
-  exact ⟨by decide +kernel,
-    faultCorrect.matchesLace Example.faultImplements (legalEntry _ Example.small)⟩
+  exact ⟨by decide +kernel, faultCorrect.matchesLace (legalEntry _ Example.small)⟩
+
+/-- Identical executable, different initialization, three transitions to failure. -/
+theorem linked_deep :
+    letI := faultLayout @FAULT_PC@
+    let initial := Deep.roots.map Deep.pack
+    encoding (prog faultCode) = some faultBytes ∧
+    MatchesLace Deep.model initial.length (Returns (prog faultCode) Example.keys initial) := by
+  letI := faultLayout @FAULT_PC@
+  have call := implements_lace faultCode Example.faultValid Deep.member Deep.fits
+    Deep.implements faultProvider
+  exact ⟨by decide +kernel, call.matchesLace (legalEntry _ Deep.small)⟩
 
 open Lean in
 run_meta do
-  for decl in [``linked_safe, ``linked_empty, ``linked_fault] do
+  for decl in [``linked_safe, ``linked_empty, ``linked_fault, ``linked_deep] do
     let used ← collectAxioms decl
     IO.println s!"{decl} uses {used}"
     unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do

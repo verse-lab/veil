@@ -1,0 +1,59 @@
+module
+public import Veil
+public meta import Veil.Frontend.DSL.Module.Elaborators.Core
+meta import Veil.Frontend.DSL.Module.Util.ForModelChecker
+import all Veil.Frontend.DSL.Module.Elaborators.Core
+import all Veil.Core.Tools.ModelChecker.Concrete.Sequential
+import all Veil.Core.Tools.ModelChecker.Concrete.Checker
+
+-- INSERT DECODER
+
+run_meta do
+  let some path ← IO.getEnv "SCALE_IMPORTS" | throwError "expected SCALE_IMPORTS"
+  let imports ← Veil.ModelChecker.Compilation.executionImports (← Lean.getEnv)
+  IO.FS.writeFile path (Lean.toJson imports).compress
+
+-- INSERT MODEL
+
+@[expose] public section
+
+namespace Scale
+open GenericLace GenericLace.Native LaceSpec
+
+#lace_spec generated := ToggleRotate100 {} {}
+
+def pack (s : generated.State) : UInt64 :=
+  8 * (s.word.toNat.toUInt64 + 1)
+
+@[extern "scale_call"] opaque call (fuel : UInt64) (roots : @& Array UInt64) : IO ByteArray
+@[extern "scale_word"] opaque word (bytes : @& ByteArray) (i : USize) : UInt64
+
+@[noinline] def run {ρ σ κ : Type} (m : Model ρ σ κ) (encode : σ → UInt64) (fuel : UInt64) :
+    IO m.Result := do
+  let init := (reference m).initial ()
+  unless init.assumptions.isEmpty do throw <| IO.userError "unexpected assumption failure"
+  let roots := (init.states.map encode).toArray
+  let bytes ← call fuel roots
+  return decode m roots.size {
+    code := (word bytes 0).toNat
+    bad := (word bytes 1).toBitVec
+    marks := fun k =>
+      if k.toNat % 8 == 0 && k.toNat ≥ 8 && k.toNat ≤ 800000000 then
+        (word bytes ((k.toNat / 8 + 1).toUSize)).toBitVec
+      else 0
+  }
+
+end Scale
+
+def main : IO Unit := do
+  let start ← IO.monoNanosNow
+  let r ← Scale.run Scale.generated Scale.pack 100000001
+  let elapsed := (← IO.monoNanosNow) - start
+  let some (.noViolationFound n .exploredAllReachableStates) := r
+    | throw <| IO.userError "unexpected verdict"
+  unless n == 100000000 do throw <| IO.userError s!"incorrect count {n}"
+  IO.eprintln s!"{elapsed} ns"
+  IO.println <| Lean.Json.compress <| Lean.Json.mkObj [
+    ("termination_reason", Lean.Json.mkObj [("kind", .str "explored_all_reachable_states")]),
+    ("result", .str "no_violation_found"),
+    ("explored_states", Lean.toJson n)]

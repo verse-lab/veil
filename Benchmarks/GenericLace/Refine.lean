@@ -7,9 +7,9 @@ import all Veil.Core.Tools.ModelChecker.Concrete.Sequential
 import all Veil.Core.Tools.ModelChecker.Concrete.Checker
 
 /-!
-The compact FIFO retains just the ordered pending keys and the visited set.
-The counterexample path and picks remain available by replaying the original
-checker when the native result requests replay.
+The verdict and discovery count depend only on the pending keys and
+the visited set. Correspondence.lean proves the additional invariant
+that each pending item has the same discovery path in both logs.
 -/
 
 @[expose] public section
@@ -27,7 +27,7 @@ def rowKeys (pack : σ → W) (r : Row σ κ) : Option (List W) :=
   then none else some (r.successes.map fun e => pack e.2)
 
 /-- A tag is defined only for outcomes the compact search can produce.
-In particular, replay always has a counterexample trace. -/
+A violation must have a counterexample trace. -/
 def checkedTag : Option (ModelCheckingResult ρ σ κ Nat) → Option Nat
   | none => some 0
   | some (.noViolationFound n .exploredAllReachableStates) => some (n + 2)
@@ -35,12 +35,13 @@ def checkedTag : Option (ModelCheckingResult ρ σ κ Nat) → Option Nat
   | _ => none
 
 /-- The internal tag encoding is sufficient for all three equivalences. -/
-theorem matchesLace_of_checkedTag {m : Model ρ σ κ} {returns : W → Nat → Prop}
-    (h : ∀ fuel : W, ∃ code, returns fuel code ∧ some code = checkedTag (m.check fuel.toNat)) :
-    MatchesLace m returns := by
+theorem matchesLace_of_checkedTag {m : Model ρ σ κ} {count : Nat} {returns : W → Output → Prop}
+    (h : ∀ fuel : W, ∃ out, returns fuel out ∧ decode m count out = m.check fuel.toNat ∧
+      some out.code = checkedTag (m.check fuel.toNat)) :
+    MatchesLace m count returns := by
   intro fuel
-  obtain ⟨code, call, tag⟩ := h fuel
-  refine ⟨code, call, ?_⟩
+  obtain ⟨out, call, decoded, tag⟩ := h fuel
+  refine ⟨out, call, decoded, ?_⟩
   generalize m.check fuel.toNat = result at tag ⊢
   cases result with
   | none => simp [checkedTag] at tag; simp [tag]
@@ -297,8 +298,8 @@ theorem search_eq (m : Model ρ σ κ) (pack : σ → W) (rows : Rows)
   rfl
 
 /-- Returning one is equivalent to finding a genuine violation with a trace.
-Fuel exhaustion, cancellation and depth cutoffs cannot trigger replay. -/
-theorem replay_iff_violation (m : Model ρ σ κ) (pack : σ → W) (rows : Rows)
+Fuel exhaustion, cancellation and depth cutoffs cannot trigger recovery. -/
+theorem violation_iff (m : Model ρ σ κ) (pack : σ → W) (rows : Rows)
     (roots : List σ) (h : ImplementsRows m pack rows roots) (fuel : Nat) :
     search rows fuel (start (roots.map pack)) = 1 ↔
       ∃ k reason trace picks, m.check fuel = some (.foundViolation k reason (some trace) picks) := by
@@ -311,8 +312,8 @@ theorem replay_iff_violation (m : Model ρ σ κ) (pack : σ → W) (rows : Rows
     | foundViolation k reason trace picks => cases trace <;> simp [checkedTag]
     | cancelled => simp [checkedTag]
 
-/-- The replayed trace follows legal transitions and exhibits the reported violation. -/
-theorem replay_sound (m : Model ρ σ κ) (pack : σ → W) (rows : Rows)
+/-- The Lace trace follows legal transitions and exhibits the reported violation. -/
+theorem violation_sound (m : Model ρ σ κ) (pack : σ → W) (rows : Rows)
     (roots : List σ) (h : ImplementsRows m pack rows roots) (fuel : Nat)
     (signal : search rows fuel (start (roots.map pack)) = 1) :
     ∃ k reason trace picks,
@@ -321,7 +322,7 @@ theorem replay_sound (m : Model ρ σ κ) (pack : σ → W) (rows : Rows)
       ExhibitsViolation (system m) m.params trace.lastState reason ∧
       FailingStepSound (system m) trace reason := by
   obtain ⟨k, reason, trace, picks, answer⟩ :=
-    (replay_iff_violation m pack rows roots h fuel).mp signal
+    (violation_iff m pack rows roots h fuel).mp signal
   refine ⟨k, reason, trace, picks, answer, ?_⟩
   letI := m.fingerprint
   letI := m.labels
@@ -334,28 +335,8 @@ theorem replay_sound (m : Model ρ σ κ) (pack : σ → W) (rows : Rows)
       apply searchResult_sound
     · contradiction
 
-/-- Reconstruct the full Lace result. Only the replay tag reruns the reference
-checker to recover the violation, trace and picks omitted from compact storage. -/
-def restore (m : Model ρ σ κ) (fuel : Nat) (code : Nat) : m.Result :=
-  if code = 0 then none
-  else if code = 1 then m.check fuel
-  else some (.noViolationFound (code - 2) .exploredAllReachableStates)
-
-theorem restore_search_eq (m : Model ρ σ κ) (pack : σ → W) (rows : Rows)
-    (roots : List σ) (h : ImplementsRows m pack rows roots) (fuel : Nat) :
-    restore m fuel (search rows fuel (start (roots.map pack))) = m.check fuel := by
-  rw [search_eq m pack rows roots h, restore]
-  cases m.check fuel with
-  | none => rfl
-  | some result =>
-    cases result with
-    | noViolationFound n reason => cases reason <;> simp [resultTag, checkedTag]
-    | foundViolation k reason trace picks => cases trace <;> rfl
-    | cancelled => rfl
-
 end GenericLace.Native
 
 #print axioms GenericLace.Native.search_eq
-#print axioms GenericLace.Native.restore_search_eq
-#print axioms GenericLace.Native.replay_iff_violation
-#print axioms GenericLace.Native.replay_sound
+#print axioms GenericLace.Native.violation_iff
+#print axioms GenericLace.Native.violation_sound

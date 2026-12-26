@@ -13,8 +13,9 @@ open Kraken.AArch64 Kraken.AArch64.Parser
 namespace GenericLace.Native.Arm64
 
 /-- AAPCS64 arguments are fuel, queue boundary, marker table, initial-key
-array and its length. Prepending first occurrences matches Lace's initial
-queue order. The root scan leaves the search fuel unchanged.
+array and its length. Store the remaining count for each new root and
+the parent key with the success index for each newly discovered child.
+Return the verdict in x0 and the failing key (zero otherwise) in x1.
 The provider is appended at lace_next. Its two inputs are x5 and x6.
 It jumps back to lace_accept with its output in x7. -/
 def fixed : Program := ⸨prog|
@@ -28,8 +29,7 @@ lace_seed:
   ldr x7, [x5]
   ldr x8, [x2, x7]
   cbnz x8, lace_advance
-  mov x8, #1
-  str x8, [x2, x7]
+  str x6, [x2, x7]
   sub x1, x1, #8
   str x7, [x1]
   add x4, x4, #1
@@ -48,14 +48,17 @@ lace_loop:
   b lace_next
 lace_empty:
   mov x0, x4
-  b lace_done
+lace_done:
+  mov x1, #0
+lace_return:
+  ret
 lace_accept:
   cbz x7, lace_loop
   eor x8, x7, #1
   cbz x8, lace_failed
   ldr x8, [x2, x7]
   cbnz x8, lace_skip
-  mov x8, #1
+  add x8, x6, x5, lsl #24
   str x8, [x2, x7]
   str x7, [x3]
   add x3, x3, #8
@@ -65,8 +68,8 @@ lace_skip:
   b lace_next
 lace_failed:
   mov x0, #1
-lace_done:
-  ret
+  mov x1, x5
+  b lace_return
 lace_next:⸩
 
 def prog (provider : Program) := fixed ++ provider
@@ -99,15 +102,16 @@ def driver (orig : MachineData) : Driver (Kraken.MachineState MachineData) where
   seed v p n m s := s.pc = (prog provider).toExecutable.addrOf 5 ∧
     s.data.dmem = m ∧ frame orig s.data ∧ regs v s.data ∧
     s.data.regs.X5.toBitVec = p ∧ s.data.regs.X6.toBitVec = n
-  loop v m s := s.pc = (prog provider).toExecutable.addrOf 19 ∧
+  loop v m s := s.pc = (prog provider).toExecutable.addrOf 18 ∧
     s.data.dmem = m ∧ frame orig s.data ∧ regs v s.data
-  ask v k i m s := s.pc = (prog provider).toExecutable.addrOf 49 ∧
+  ask v k i m s := s.pc = (prog provider).toExecutable.addrOf 51 ∧
     s.data.dmem = m ∧ frame orig s.data ∧ regs v s.data ∧
     s.data.regs.X5.toBitVec = k ∧ s.data.regs.X6.toBitVec = i
-  accept v k i x m s := s.pc = (prog provider).toExecutable.addrOf 31 ∧
+  accept v k i x m s := s.pc = (prog provider).toExecutable.addrOf 33 ∧
     s.data.dmem = m ∧ frame orig s.data ∧ regs v s.data ∧
     s.data.regs.X5.toBitVec = k ∧ s.data.regs.X6.toBitVec = i ∧ s.data.regs.X7.toBitVec = x
-  exit x m s := s.pc = (prog provider).toExecutable.addrOf 47 ∧
-    s.data.dmem = m ∧ frame orig s.data ∧ s.data.regs.X0.toBitVec = x
+  exit x bad m s := s.pc = (prog provider).toExecutable.addrOf 31 ∧
+    s.data.dmem = m ∧ frame orig s.data ∧
+    s.data.regs.X0.toBitVec = x ∧ s.data.regs.X1.toBitVec = bad
 
 end GenericLace.Native.Arm64

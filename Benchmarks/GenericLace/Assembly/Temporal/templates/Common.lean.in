@@ -1,0 +1,15 @@
+import LassoTarget
+
+open LassoTarget GenericLasso
+
+namespace Submission
+
+def pack (s : model.State) : Word := by exact ?_
+def unpack (w : Word) : Option (model.Label × model.State) := by exact ?_
+def next (k i : Word) : Word := by exact ?_
+
+theorem implements : Implements model pack unpack next := by
+  intro s
+  refine ⟨?_, ?_⟩
+
+end Submission

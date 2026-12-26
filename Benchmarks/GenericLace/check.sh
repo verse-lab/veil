@@ -16,7 +16,8 @@ compile() {
 for mod in Search Result LaceSpec Contract; do compile "$actions" "$mod"; done
 for mod in Engine Bitmap Compact Link Mark; do compile "$src" "$mod"; done
 lean "$src/Instances.lean"
-for mod in Specification Fifo Arena Seeds ArenaInit Driver Protocol Explore Refine Example; do
+for mod in Fifo History Recovery Specification Arena Seeds ArenaInit Driver Protocol Explore \
+    Refine Correspondence Decode Example Deep; do
   compile "$src" "$mod"
 done
 
@@ -25,26 +26,54 @@ import Lean
 import Link
 import Mark
 import Compact
-import Example
+import Deep
+import Correspondence
+import Decode
 import Explore
 open Lean
 open GenericLace.Native
 
--- The first violating representative must retain its two initial picks.
+-- Recover a root and a nontrivial path from the assembly's output format.
+-- The two equal roots in Deep have different picks. The first must survive.
 open GenericLace.Native.Example in
-#guard match faultModel.check 1 with
-  | some (.foundViolation k _ (some tr) picks) =>
-    k == 152 && pack tr.initialState == 152 && tr.steps.isEmpty &&
-      picks.initialState.map List.length == some 2
+#guard match decode faultModel roots.length (logged faultRows 1 (roots.map pack)) with
+  | some (.foundViolation k (.safetyFailure names) (some tr) picks) =>
+    k == 152 && names == [`noPair] && pack tr.initialState == 152 && tr.steps.isEmpty &&
+    tr.failingStep.isNone && picks.steps.isEmpty && picks.failingStep.isNone &&
+    (match picks.initialState with
+     | some [a, b] => a.name == some "a" && a.value == .bool false &&
+                      b.name == some "b" && b.value == .bool true
+     | _ => false)
+  | _ => false
+
+open GenericLace.Native.Deep in
+#guard (decode model roots.length (logged Example.faultRows 3 (roots.map pack))).isNone
+
+open GenericLace.Native.Deep in
+#guard expected (decode model roots.length (logged Example.faultRows 4 (roots.map pack)))
+
+open GenericLace.Native.Example in
+#guard (decode model roots.length (logged rows 16 (roots.map pack))).isNone
+
+open GenericLace.Native.Example in
+#guard match decode model roots.length (logged rows 17 (roots.map pack)) with
+  | some (.noViolationFound 16 .exploredAllReachableStates) => true
+  | _ => false
+
+open GenericLace.Native.Example in
+#guard match decode emptyModel 0 (logged rows 1 []) with
+  | some (.noViolationFound 0 .exploredAllReachableStates) => true
   | _ => false
 
 run_meta do
   for decl in [``GenericLace.run_eq, ``GenericLace.check_eq, ``GenericLace.Bitmap.discover,
                ``GenericLace.Bitmap.duplicate, ``GenericLace.Bitmap.compact_eq, ``GenericLace.Bitmap.marksKey,
                ``GenericLace.replay_iff, ``GenericLace.Binary.link,
-               ``matchesLace_of_checkedTag, ``Blocks.runs, ``search_bound, ``search_tag, ``restore_search_eq,
-               ``replay_iff_violation, ``replay_sound, ``Example.queueOrder, ``Example.emptyCompletes,
-               ``Example.completes, ``Example.detects, ``Example.counterexample] do
+               ``matchesLace_of_checkedTag, ``Blocks.runs, ``search_bound, ``search_tag,
+               ``violation_iff, ``violation_sound, ``Example.queueOrder, ``Example.emptyCompletes,
+               ``Example.completes, ``Example.detects, ``Example.counterexample,
+               ``logged_code, ``logged_outside, ``Discovery.failure, ``recover_eq, ``decode_logged,
+               ``Deep.implements, ``Deep.records] do
     let used ← collectAxioms decl
     IO.println s!"{decl} uses {used}"
     unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
@@ -54,11 +83,11 @@ LEAN
 # Kraken's two parsers must be loaded in separate Lean processes.
 fifo_proofs() {
   local isa=$1 mod
-  for mod in Code Legal Driver Call Example Encoding; do
+  for mod in Code Legal Driver Call Encoding Example ExampleLayout; do
     compile "$src" "$mod$isa"
   done
   lean --stdin <<LEAN
-import Encoding$isa
+import ExampleLayout$isa
 import Legal$isa
 open Lean GenericLace.Native.$isa
 run_meta do
@@ -87,6 +116,9 @@ while [[ ${1:-} == --fifo ]]; do
   dest=$(mktemp -d "$out/fifo.XXXXXXXX")
   python3 "$src/fifo-linked.py" "${2:?expected directory containing safe and fault}" "$dest/LinkedFifo.lean"
   lean "$dest/LinkedFifo.lean"
+  if [[ -f $2/deep.words ]]; then
+    lean --run "$src/ReadTrace.lean" "$2/deep.words"
+  fi
   shift 2
 done
 

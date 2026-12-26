@@ -26,6 +26,8 @@ def quotation(path, name):
 
 def build(isa, out):
     out.mkdir(parents=True, exist_ok=True)
+    trace = out / "deep.words"
+    trace.unlink(missing_ok=True)
     arch, machine = TARGETS[isa]
     target = f"{arch}-linux-gnu"
     cc = ["clang", f"--target={target}", "-fuse-ld=lld",
@@ -60,6 +62,8 @@ def build(isa, out):
         print(f"{isa} {name} lace at {address:#x}, {len(linked)} bytes", flush=True)
         if runner is not None:
             subprocess.run([*runner, exe], check=True, timeout=30)
+            if fault:
+                trace.write_bytes(subprocess.check_output([*runner, exe, "--deep"], timeout=30))
 
 
 if __name__ == "__main__":

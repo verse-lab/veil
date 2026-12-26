@@ -1,7 +1,7 @@
 module
 
 public import Veil
-public import Refine
+public import Decode
 public import Protocol
 
 /-!
@@ -85,7 +85,7 @@ theorem member : roots.map pack ⊆ keys := by
   decide
 
 theorem small : (roots.map pack).length < 2^40 := by rw [initial]; decide
-theorem fits : (roots.map pack).length < 2^64 := by rw [initial]; decide
+theorem fits : (roots.map pack).length < 2^24 := by rw [initial]; decide
 
 theorem queueOrder : (start (roots.map pack)).queue = [152, 136, 128] := by
   rw [initial]
@@ -113,9 +113,10 @@ theorem valid : Valid keys rows := by
         128 ||| ((k <<< 1) &&& 112) ||| ((k >>> 3) &&& 8) ∈ keys)) = true := by decide
     simp [List.cons_subset]
     exact of_decide_eq_true (List.all_eq_true.mp closed k hk)
+  · exact fun k hk => (bounds k hk).2
 
 theorem faultValid : Valid keys faultRows := by
-  refine ⟨valid.nodup, valid.size, valid.codes, ?_⟩
+  refine ⟨valid.nodup, valid.size, valid.codes, ?_, valid.bounds⟩
   intro k hk xs h
   unfold faultRows at h
   split at h
@@ -170,8 +171,8 @@ theorem emptyImplements : ImplementsRows emptyModel pack rows [] := by
 theorem emptyCompletes :
     emptyModel.check 0 = none ∧
     emptyModel.check 1 = some (.noViolationFound 0 .exploredAllReachableStates) := by
-  rw [← restore_search_eq emptyModel pack rows [] emptyImplements 0,
-    ← restore_search_eq emptyModel pack rows [] emptyImplements 1]
+  rw [← decode_logged valid (List.nil_subset _) (by decide) emptyImplements 0,
+    ← decode_logged valid (List.nil_subset _) (by decide) emptyImplements 1]
   exact ⟨rfl, rfl⟩
 
 /-- The seventeenth step observes an empty FIFO after sixteen expansions. -/
@@ -180,8 +181,9 @@ theorem completes :
     model.check 17 = some (.noViolationFound 16 .exploredAllReachableStates) := by
   have exhausted : search rows 16 (start (roots.map pack)) = 0 := by rw [initial]; decide +kernel
   have done : search rows 17 (start (roots.map pack)) = 18 := by rw [initial]; decide +kernel
-  rw [← restore_search_eq model pack rows roots implements 16,
-    ← restore_search_eq model pack rows roots implements 17, exhausted, done]
+  rw [← decode_logged valid member fits implements 16,
+    ← decode_logged valid member fits implements 17,
+    decode, logged_code, exhausted, decode, logged_code, done]
   exact ⟨rfl, rfl⟩
 
 /-- The first expansion must check key 152. Appending roots or retaining
@@ -195,7 +197,7 @@ theorem detects :
 theorem counterexample :
     ∃ k reason trace picks, faultModel.check 1 =
       some (.foundViolation k reason (some trace) picks) :=
-  (replay_iff_violation faultModel pack faultRows roots faultImplements 1).mp
+  (violation_iff faultModel pack faultRows roots faultImplements 1).mp
     ((search_eq faultModel pack faultRows roots faultImplements 1).trans detects.2)
 
 end GenericLace.Native.Example

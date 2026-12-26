@@ -1,0 +1,21 @@
+import Common
+import LassoImage
+import Return@ISA@
+import Kraken.Tactics
+
+open GenericLasso.@ISA@
+
+namespace Submission
+
+theorem provider :
+    letI := LassoImage.layout
+    ∀ k i, Returns LassoImage.code k i (next k i) := by
+  letI := LassoImage.layout
+  intro k i
+  have entry : "lasso_next" ∈ Kraken.Program.labels LassoImage.code := .head _
+  refine ⟨exists_call k i, entry, ?_⟩
+  intro R ra
+  -- Follow every branch through ret, including out-of-range cursors.
+  exact ?_
+
+end Submission

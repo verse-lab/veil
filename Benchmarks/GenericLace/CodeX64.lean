@@ -16,7 +16,10 @@ open Kraken.X64 Kraken.X64.Parser Kraken.X64.SysV
 array and array length. The queue pointer divides the initial-state
 prefix from the storage for newly discovered keys.
 The provider is appended at lace_next. Its two inputs are r9 and r10.
-It jumps back to lace_accept with its output in rax. -/
+It jumps back to lace_accept with its output in rax.
+On first discovery, record the remaining root count or the parent
+key and success position. Return the verdict in rax and the failing
+key in rdx (zero for every other outcome). -/
 def fixed : Program := ⸨prog|
 lace:
   movq %rcx, %r9
@@ -30,7 +33,7 @@ lace_seed:
   movq (%rdx,%rax), %r11
   cmpq $0, %r11
   jnz lace_advance
-  movq $1, (%rdx,%rax)
+  movq %r10, (%rdx,%rax)
   subq $8, %rsi
   movq %rax, (%rsi)
   addq $1, %r8
@@ -54,18 +57,26 @@ lace_accept:
   cmpq $0, %rax
   jz lace_loop
   cmpq $1, %rax
-  jz lace_done
+  jz lace_fail
   movq (%rdx,%rax), %r11
   cmpq $0, %r11
   jnz lace_skip
-  movq $1, (%rdx,%rax)
+  movq %r9, %r11
+  shlq $24, %r11
+  addq %r10, %r11
+  movq %r11, (%rdx,%rax)
   movq %rax, (%rcx)
   addq $8, %rcx
   addq $1, %r8
 lace_skip:
   addq $1, %r10
   jmp lace_next
+lace_fail:
+  movq %r9, %rdx
+  jmp lace_return
 lace_done:
+  xorq %rdx, %rdx
+lace_return:
   ret
 lace_next:⸩
 
@@ -100,13 +111,14 @@ def driver (orig : MachineData) : Driver (Kraken.MachineState MachineData) where
     s.data.regs.r9.toBitVec = p ∧ s.data.regs.r10.toBitVec = n
   loop v m s := s.pc = (prog provider).toExecutable.addrOf 20 ∧
     s.data.dmem = m ∧ frame orig s.data ∧ regs v s.data
-  ask v k i m s := s.pc = (prog provider).toExecutable.addrOf 49 ∧
+  ask v k i m s := s.pc = (prog provider).toExecutable.addrOf 57 ∧
     s.data.dmem = m ∧ frame orig s.data ∧ regs v s.data ∧
     s.data.regs.r9.toBitVec = k ∧ s.data.regs.r10.toBitVec = i
   accept v k i x m s := s.pc = (prog provider).toExecutable.addrOf 32 ∧
     s.data.dmem = m ∧ frame orig s.data ∧ regs v s.data ∧
     s.data.regs.r9.toBitVec = k ∧ s.data.regs.r10.toBitVec = i ∧ s.data.regs.rax.toBitVec = x
-  exit x m s := s.pc = (prog provider).toExecutable.addrOf 47 ∧
-    s.data.dmem = m ∧ frame orig s.data ∧ s.data.regs.rax.toBitVec = x
+  exit x bad m s := s.pc = (prog provider).toExecutable.addrOf 55 ∧
+    s.data.dmem = m ∧ frame orig s.data ∧ s.data.regs.rax.toBitVec = x ∧
+    s.data.regs.rdx.toBitVec = bad
 
 end GenericLace.Native.X64

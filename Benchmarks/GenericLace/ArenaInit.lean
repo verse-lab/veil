@@ -14,8 +14,6 @@ addresses as long as all of its separation requirements hold.
 namespace GenericLace.Native
 open Std.ExtHashMap
 
-local notation "W" => BitVec 64
-
 /-- A witness for a memory assertion whose bytes all satisfy the given
 address constraint. -/
 private def Fits (R : Mem 64 → Prop) (region : Nat → Prop) : Prop :=
@@ -58,7 +56,7 @@ private def tableRegion (keys : List W) (p : Nat) : Prop :=
 private theorem Fits.table {R : Mem 64 → Prop} (h : Fits R (· < 0x20000))
     {keys : List W} (nd : keys.Nodup)
     (bounds : ∀ k ∈ keys, k.toNat % 8 = 0 ∧ k.toNat < 2^40) :
-    Fits (visitedAt 0x20000 [] keys ⋆ R) (tableRegion keys) := by
+    Fits (visitedAt 0x20000 blank keys ⋆ R) (tableRegion keys) := by
   induction keys with
   | nil =>
     rw [visitedAt, emp_sep]

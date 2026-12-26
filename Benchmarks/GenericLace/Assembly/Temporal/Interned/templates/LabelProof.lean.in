@@ -1,0 +1,21 @@
+import Predicates
+import LabelImage
+import Return@ISA@
+import Kraken.Tactics
+
+open GenericLasso.@ISA@
+
+namespace Submission
+
+theorem label_provider :
+    letI := LabelImage.layout
+    ∀ k i, ReturnsAt "lasso_label" LabelImage.code k i (label k i) := by
+  letI := LabelImage.layout
+  intro k i
+  have entry : "lasso_label" ∈ Kraken.Program.labels LabelImage.code := .head _
+  refine ⟨exists_call k i, entry, ?_⟩
+  intro R ra
+  -- Follow every branch through ret, including unused queries.
+  exact ?_
+
+end Submission

@@ -2,7 +2,7 @@
 # Keep research dependencies out of Veil's Lake graph.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-project=${1:?expected KeptMarks, CachedMapShard, ActionCodegen, LaceSpec, GenericLace or Paxos}
+project=${1:?expected Kraken, KeptMarks, CachedMapShard, ActionCodegen, LaceSpec, GenericLace or Paxos}
 src=Benchmarks/$project
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
@@ -24,6 +24,7 @@ kraken=${KRAKEN_DIR:-$PWD/.lake/kept-marks/kraken}
 cc=${COMPCERT4LEAN_DIR:-$PWD/.lake/kept-marks/compcert4lean}
 checkout "$kraken" AeneasVerif/kraken f793705713f9de849ee92249018e55a7fe6f189d
 (cd "$kraken" && lake --log-level=error build +Kraken +KrakenAArch64 +Kraken.X64.SysV +Kraken.AArch64.AAPCS64)
+if [[ $project == Kraken ]]; then exit 0; fi
 if [[ $project == GenericLace ]]; then
   export LEAN_PATH="$out:$kraken/.lake/build/lib/lean"
   shift

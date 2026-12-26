@@ -1,0 +1,68 @@
+import FastProof
+import Common
+
+/-! Optional stronger comparison for Flip. The semantic contract and
+its linked proof do not depend on these FIFO or sequential results. -/
+
+namespace GenericLace.Fast.@ISA@
+open GenericLace.Native LaceTarget Veil.ModelChecker.Concrete Submission
+
+/-- Expose the returned keys as a conventional discovery log. -/
+def unpack (pair : W × W) : Output :=
+  let (parent, bad) := pair
+  if bad = 0 then ⟨0, 0, blank⟩
+  else ⟨1, bad, put (put blank parent 1) bad (stepWord parent 0)⟩
+
+/-- The direct decoder agrees with Lace's general path replay on the
+edge discovered by the register walker. -/
+theorem direct :
+    recoverEdge (8, 16) = decode Flip.assemblyModel 1 (unpack (8, 16)) := by
+  let marks := (unpack (8, 16)).marks
+  have retraced : retrace (compactLookup 1 marks) 16 [] =
+      some (0, [⟨16, (), 0⟩]) := by
+    have readBad : compactLookup 1 marks 16 = some (.step 8 () 0) := by
+      simp [compactLookup, marks, unpack, put, stepWord]
+    have readParent : compactLookup 1 marks 8 = some (.init 0) := rfl
+    rw [retrace, readBad]
+    change retrace _ 8 _ = _
+    rw [retrace, readParent]
+  change _ = recover Flip.assemblyModel 1 marks 16
+  rw [recover, retraced]
+  rfl
+
+private theorem agrees (fuel : Nat) :
+    let out := unpack (walk fuel 0 8)
+    decode model 1 out = model.check fuel ∧ some out.code = checkedTag (model.check fuel) := by
+  have eq := decode_logged valid member small implements fuel
+  have tag := search_tag model pack rows roots implements fuel
+  change decode model 1 (logged rows fuel [8]) = model.check fuel at eq
+  change some (search rows fuel (start [8])) = checkedTag (model.check fuel) at tag
+  dsimp only
+  rw [← tag, ← eq]
+  match fuel with
+  | 0 | 1 | _ + 2 => exact ⟨rfl, rfl⟩
+
+theorem linked_exact :
+    letI := FastImage.layout
+    GenericLace.Native.@ISA@.encoding FastImage.code = some FastImage.bytes ∧
+    MatchesLace Flip.assemblyModel 1
+      (fun fuel out => ∃ pair, Returns fuel pair ∧ out = unpack pair ∧
+        recoverEdge pair = decode Flip.assemblyModel 1 out) := by
+  letI := FastImage.layout
+  refine ⟨FastImage.encoded, ?_⟩
+  apply matchesLace_of_checkedTag
+  intro fuel
+  refine ⟨_, ⟨_, machine fuel, rfl, ?_⟩, agrees fuel.toNat⟩
+  generalize fuel.toNat = n
+  match n with
+  | 0 | 1 => rfl
+  | _ + 2 => exact direct
+
+open Lean in
+run_meta do
+  let used ← collectAxioms ``linked_exact
+  unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+    throwError "Unexpected axioms in linked_exact: {used}"
+  IO.println s!"GenericLace.Fast.@ISA@.linked_exact uses {used}"
+
+end GenericLace.Fast.@ISA@
