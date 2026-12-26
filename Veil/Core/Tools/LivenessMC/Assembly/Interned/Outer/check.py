@@ -71,13 +71,20 @@ def check(arch, out, cross, args, common, paths):
     verify_proofs(arch, out, search, body)
 
 
+def verify_cross(arch, out, search, body):
+    for name in ("CrossCycle", "CrossRead", "CrossRun", "CrossTransfer"):
+        library.compile_module(render(arch, out, name, body), out, search, quiet=True)
+
+
 def verify_proofs(arch, out, search, body):
     for name in ("Controller", "Branch", "Intern", "Stem", "StemReady"):
         library.compile_module(render(arch, out, name, body), out, search, quiet=True)
+    verify_cross(arch, out, search, body)
     audit = out / "AuditOuter.lean"
     audit.write_text(f"""import OuterVeil
 import OuterResult
 import OuterBranch
+import OuterCrossTransfer
 import OuterIntern
 import OuterStemReady
 open Lean GenericLasso.Interned.Outer GenericLasso.Interned.{arch}.Outer in
@@ -87,6 +94,8 @@ run_meta do
                ``Prepared.execute_candidate, ``Finish.of_verdict, ``checkSplit_of_search,
                ``Backend.Branches.exact, ``Backend.Check.exact, ``Backend.Check.count,
                ``Backend.FairRun.exact, ``Backend.Check.no_retry, ``Backend.FairRun.pruning,
+               ``Cross.Task.accepted, ``Cross.Task.empty, ``Cross.checkFair_of_cross,
+               ``Cross.Check.run, ``Cross.Issued.run, ``Cross.Returned.read, ``Cross.report, ``Cross.run_check,
                ``Run.exact, ``Run.empty_unsat, ``Run.nonEmpty_sat] do
     let used ← collectAxioms decl
     unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
@@ -119,7 +128,7 @@ def main():
     print(f"Build directory: {root}", flush=True)
     common = os.pathsep.join(map(str, (root, args.prune_root, args.path_root)))
     for module in ("OuterSearch", "OuterMap", "OuterPool", "OuterSplit", "OuterBranches",
-                   "OuterFair", "OuterVeil", "OuterWitness", "OuterHit", "OuterResult",
+                   "OuterFair", "OuterVeil", "OuterWitness", "OuterHit", "OuterResult", "OuterCross", "OuterDijkstra",
                    "Interner", "Branch", "../Prune/Pending/StemDomain",
                    "../Prune/Pending/StemSnapshot"):
         source = (HERE / f"{module}.lean").resolve()

@@ -52,7 +52,7 @@ variable (image t)
 continuation may inspect the memory returned for any cycle. -/
 def Reconstruct (aux : DijkstraAux σ) (anchor : σ) (stem : List σ)
     (k : EmptinessResult σ → MachineState → Prop) (s : MachineState) : Prop :=
-  ∃ (store : Task.Storage t aux) (inside : anchor ∈ (t.graph aux anchor).scc),
+  ∀ inside : anchor ∈ (t.graph aux anchor).scc, ∃ store : Task.Storage t aux,
     let d := store.network inside
     ∃ (w : Scratch σ) (slots : List W) (a : Activation) (permit : Activation → Prop),
       t.count ≤ 128 ∧ w.Fit d ∧ w.stamp + t.count + 3 < 2 ^ 64 ∧
@@ -60,7 +60,7 @@ def Reconstruct (aux : DijkstraAux σ) (anchor : σ) (stem : List σ)
       s = entry a.orig ∧ a.phase = 0 ∧
       a.Called d.p (layoutAt d (init (d.ptr d.g.anchor) d.base t.count) w (wordsAt d.base slots)) ∧
       Handler d permit image ∧ permit a ∧
-      ∀ loop z, Delivered d loop permit z →
+      ∀ loop z, loop.length < 2 ^ 60 → (∀ v ∈ loop, v ∈ d.g.scc) → Delivered d loop permit z →
         Eventually (step1 image) (k (.nonEmpty stem (anchor :: loop))) z
 
 variable (e)
@@ -86,11 +86,15 @@ theorem Check.run {k : EmptinessResult σ → MachineState → Prop}
     obtain ⟨anchor,stem⟩ := pair
     rw [(Task.accepted valid eq).2.2]
     refine eventually_trans _ _ _ _ work ?_
-    rintro u ⟨store,inside,w,slots,a,permit,fit,space,fresh,room,short,pc,phase,call,handler,init,rest⟩
+    intro u ready
+    have inside := (Task.accepted valid eq).1
+    obtain ⟨store,w,slots,a,permit,fit,space,fresh,room,short,pc,phase,call,handler,init,rest⟩ :=
+      ready inside
+    have facts := (store.network inside).loopFacts t.count fit (Nat.lt_of_le_of_lt room short)
     rw [pc]
     exact eventually_trans _ _ _ _
       (linked_reconstruct_with_handler (store.network inside) t.count fit w space fresh slots
-        room short a phase call image path permit handler init).2 (rest _)
+        room short a phase call image path permit handler init).2 (fun z => rest _ z facts.1 facts.2)
 
 variable (image) (sys : Engine (σ × Bool)) (prod : Engine ((σ × Nat) × Bool))
     (initial : List σ) (step : LSys.StepFn Nat σ) (d : Disjunct) (a : TGBA Nat)
