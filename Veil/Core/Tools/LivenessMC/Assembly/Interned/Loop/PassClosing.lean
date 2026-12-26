@@ -47,7 +47,7 @@ def extra (b : StreettAuxF σ) (f : Frame σ Nat) (fs : Frames σ) (bits : List 
   let p := c.frame fs.length
   wordAt (c.pass+40) (c.frame c.count) ⋆ (wordAt (c.pass+56) (c.slot c.count) ⋆
     (wordAt (c.pass+96) (.ofNat 64 (1 <<< c.cs.numMarks)) ⋆
-    (wordAt (c.pass+152) (.ofNat 64 (b.live.size+b.dead.size)) ⋆
+    (wordAt (c.pass+152) (.ofNat 64 (c.prior + (b.live.size+b.dead.size))) ⋆
     (wordAt (p+56) (.ofNat 64 f.val.acc) ⋆ (dfsAt c.dfs b.dstack.pop.toList ⋆
     (kept ⋆ (c.bounds (fs.length+1) b.live.size bits.length ⋆ R)))))))
 

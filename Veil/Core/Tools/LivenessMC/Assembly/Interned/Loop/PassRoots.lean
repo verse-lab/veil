@@ -37,7 +37,7 @@ theorem counted (h : Invariant c.d c.cs a [] bits) (old : W) (R : Region) :
     let b := c.start a bits.length x y roots base
     b.selected = none →
     ∃ tail, b.after (c.keep a [] bits old R) =
-      wordAt (c.pass+152) (.ofNat 64 (a.live.size+a.dead.size)) ⋆ (R ⋆ tail) := by
+      wordAt (c.pass+152) (.ofNat 64 (c.prior + (a.live.size+a.dead.size))) ⋆ (R ⋆ tail) := by
   intro b none'
   have room : b.room := c.room h x y roots base
   rw [Start.after,none']

@@ -84,6 +84,7 @@ theorem release (h : Invariant c.d c.cs a (f::fs) bits)
   have before : fs.length < c.count :=
     Nat.lt_trans (Nat.lt_succ_self _) h.sizes.2.2
   have slots : b.live.size ≤ c.count := by
+    have := c.d.room
     have := h.history.budget
     unfold count
     omega

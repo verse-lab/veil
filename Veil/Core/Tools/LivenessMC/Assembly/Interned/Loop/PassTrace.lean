@@ -32,8 +32,10 @@ structure Space (σ : Type u) where
   keys : List σ
   degree : Nat
   unique : keys.Nodup
-  vertices : (keys.length + 1) * 80 < 2^64
-  edges : (keys.length + 1) * degree < 2^60
+  limit : Nat
+  room : keys.length ≤ limit
+  vertices : (limit + 1) * 80 < 2^64
+  edges : (limit + 1) * degree < 2^60
 
 
 

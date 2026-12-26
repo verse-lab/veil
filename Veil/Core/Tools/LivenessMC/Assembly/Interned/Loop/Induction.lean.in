@@ -32,7 +32,7 @@ def Continue (a : StreettAuxF σ) (fs : Frames σ) :=
     c.run expand roots m a fs = some answer →
     Active t ra c.pass phase initial (c.cursorFrame fs)
       (c.loop a fs bits old (c.unread base roots ⋆ (R ⋆ external m a.pending))) s →
-    Execution c expand external answer m a.pending t ra ⟨s,loopPC fs⟩
+    Execution c expand external answer (c.rootArray base roots ⋆ R) m a.pending t ra ⟨s,loopPC fs⟩
 
 /-- Either discover a fresh key, or consume a successor or pop a frame
 without increasing the number of undiscovered keys. -/
@@ -62,7 +62,7 @@ theorem follow_need
            Returned t ra c.pass 1 p
              (c.request q p b.live.size bits.length ⋆
               (c.preserved b fs bits old (c.unread base roots ⋆ R) q ms ⋆ external m a.pending)) u) :
-    Execution c expand external answer m a.pending t ra u := by
+    Execution c expand external answer (c.rootArray base roots ⋆ R) m a.pending t ra u := by
   let b := Recorded.materialize a fs
   let p := c.frame b.dstack.size
   refine .need q hq p b.live.size bits.length _ ret ?_
@@ -84,13 +84,14 @@ theorem continue_roots
     Continue c expand external answer a [] := by
   intro bits roots m base old R t ra phase initial s h allowed short result inside
   rcases linked_roots_next c expand roots m base h allowed short inside with
-    ⟨eq,tail,run⟩ | ⟨q,rest,p,past,hq,fresh,keys,len,eq,run⟩
+    ⟨eq,current,stop,run⟩ | ⟨q,rest,p,past,hq,fresh,keys,len,split,eq,run⟩
   · rw [eq] at result
     refine Execution.chain run ?_
     intro z ret
-    rw [sep_assoc R,sep_comm_l R] at ret
-    exact .empty a (Option.some.inj result).symm rfl (c.countFits h) _ _ ret
+    rw [←sep_assoc (c.rootArray base roots)] at ret
+    exact .empty a (Option.some.inj result).symm rfl (c.countFits h) current stop old ret
   · rw [eq] at result
+    rw [split,sep_assoc,sep_comm_l past]
     rw [c.separate_root] at run
     refine Execution.chain run ?_
     exact fun _ ret => follow_need legal ih h keys len q hq fresh ∅

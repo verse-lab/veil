@@ -113,10 +113,11 @@ theorem size (h : Invariant d cs a stack bits) :
   (Recorded.preserved a _).2.2.2.2.1.trans h.history.sizes.1
 
 theorem extent (h : Invariant d cs a stack bits) :
-    bits.length + d.degree ≤ (d.keys.length + 1) * d.degree := by
+    bits.length + d.degree ≤ (d.limit + 1) * d.degree := by
   have le := h.aligned.allocation
   rw [h.size] at le
   have := h.history.budget
+  have := d.room
   rw [Nat.succ_mul]
   exact Nat.add_le_add (Nat.le_trans le (Nat.mul_le_mul_right _ (by omega))) (Nat.le_refl _)
 

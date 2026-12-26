@@ -37,36 +37,36 @@ requires an actual ABI return, carries the caller's separate storage, and
 must work for every fresh ABI entry satisfying the reply. Both terminal
 returns contain the exact exploration count. FOUND also gives a readback
 of the witness rows and the frame walk, in the order used by Lasso. -/
-inductive Execution (answer : Answer σ μ) :
+inductive Execution (answer : Answer σ μ) (owned : Loop.Region) :
     μ → Array (Candidate σ) → MachineData → Int64 → MachineState → Prop where
   | step {m ps t ra u} (post : MachineState → Prop)
       (run : step1 code.toExecutable u post)
-      (rest : ∀ z, post z → Execution answer m ps t ra z) :
-      Execution answer m ps t ra u
+      (rest : ∀ z, post z → Execution answer owned m ps t ra z) :
+      Execution answer owned m ps t ra u
   | empty {m ps t ra u} (a : StreettAuxF σ)
       (exactAnswer : answer = (none,a,m)) (pending : a.pending = ps)
-      (fits : a.live.size+a.dead.size < 2^64) (frame : W) (tail : Loop.Region)
-      (ret : Returned t ra c.pass 0 frame (wordAt (c.pass+152) (.ofNat 64 (a.live.size+a.dead.size))
-        ⋆ (external m ps ⋆ tail)) u) :
-      Execution answer m ps t ra u
+      (fits : c.prior+(a.live.size+a.dead.size) < 2^64) (current stop old : W)
+      (ret : Returned t ra c.pass 0 c.dfs (c.exhausted a current stop old
+        ⋆ (owned ⋆ external m ps)) u) :
+      Execution answer owned m ps t ra u
   | found {m ps t ra u} (a : StreettAuxF σ) (x : Component σ) (path : List σ)
       (samePass : x.pass = c.pass) (layout : x.l = c.l)
       (exactAnswer : answer = (some (x.step.state,(x.step.state::path).reverse),a,m))
       (pending : a.pending = ps)
-      (fits : a.live.size+a.dead.size < 2^64) (tail : Loop.Region)
-      (ret : Returned t ra c.pass 3 x.frame (wordAt (c.pass+152) (.ofNat 64 (a.live.size+a.dead.size))
+      (fits : c.prior+(a.live.size+a.dead.size) < 2^64) (tail : Loop.Region)
+      (ret : Returned t ra c.pass 3 x.frame (wordAt (c.pass+152) (.ofNat 64 (c.prior+(a.live.size+a.dead.size)))
         ⋆ (external m ps ⋆ tail)) u)
       (readback : Witness.Readback x a u.data.dmem)
       (stem : Witness.walk u.data.dmem c.ptr x.frame (x.step.state::path)) :
-      Execution answer m ps t ra u
+      Execution answer owned m ps t ra u
   | need {m ps t ra u} (q : σ) (known : q ∈ c.d.keys)
       (frame : W) (height n : Nat) (saved : Loop.Region)
       (ret : Returned t ra c.pass 1 frame
         (c.request q frame height n ⋆ (saved ⋆ external m ps)) u)
       (reply : ∀ t' ra', Called t' ra' c.pass 1 frame
           (c.response q frame height n (expand m q).1 ⋆ (saved ⋆ external (expand m q).2 ps)) →
-        Execution answer (expand m q).2 ps t' ra' (entry t')) :
-      Execution answer m ps t ra u
+        Execution answer owned (expand m q).2 ps t' ra' (entry t')) :
+      Execution answer owned m ps t ra u
   | pending {m ps t ra u} (x : Component σ)
       (samePass : x.pass = c.pass) (layout : x.l = c.l)
       (valid : x.Valid c.cs.numMarks)
@@ -81,15 +81,15 @@ inductive Execution (answer : Answer σ μ) :
       (reply : let next := (Close.resume c.committed x.a x.step mask status).1.pending
         ∀ t' ra', Called t' ra' c.pass 2 x.frame
           (x.pending.before (c.selection x mask saved) ⋆ external m next) →
-        Execution answer m next t' ra' (entry t')) :
-      Execution answer m ps t ra u
+        Execution answer owned m next t' ra' (entry t')) :
+      Execution answer owned m ps t ra u
 
 variable {c expand external}
 
-theorem Execution.chain {answer : Answer σ μ} {m ps t ra u} {post : MachineState → Prop}
+theorem Execution.chain {answer : Answer σ μ} {owned : Loop.Region} {m ps t ra u} {post : MachineState → Prop}
     (run : Eventually (step1 code.toExecutable) post u)
-    (after : ∀ z, post z → Execution c expand external answer m ps t ra z) :
-    Execution c expand external answer m ps t ra u := by
+    (after : ∀ z, post z → Execution c expand external answer owned m ps t ra z) :
+    Execution c expand external answer owned m ps t ra u := by
   induction run with
   | done z hit => exact after z hit
   | step z mid one _ ih => exact .step mid one ih

@@ -20,7 +20,7 @@ variable {σ : Type u} {L : Type w} [BEq σ] [Hashable σ] (c : Arena σ L)
 
 def fields (b : StreettAuxF σ) (n : Nat) (x : SpareFrame) : Fields :=
   ⟨c.frame c.count,c.slot b.live.size,c.slot c.count,.ofNat 64 b.live.size,
-    c.edge n,c.label n,c.free n,.ofNat 64 (b.live.size+b.dead.size),
+    c.edge n,c.label n,c.free n,.ofNat 64 (c.prior + (b.live.size+b.dead.size)),
     x.cursor,x.size,x.row,x.labels,x.slot,x.incoming,x.pos,x.free⟩
 
 def start (b : StreettAuxF σ) (n : Nat) (x : SpareFrame) (y : SpareLive)
@@ -49,6 +49,7 @@ theorem room (h : Invariant c.d c.cs a fs bits) (x : SpareFrame) (y : SpareLive)
     (roots : List σ := []) (base : W := 0) :
     (c.start (Recorded.materialize a fs) bits.length x y roots base).room := by
   obtain ⟨live,_,_,ds,_⟩ := Recorded.preserved a fs
+  have := c.d.room
   have size := h.history.budget
   have space : a.live.size < c.count := by unfold count; omega
   have depth : a.dstack.size < c.count := by rw [h.history.shape.depth];exact h.sizes.2.2
@@ -90,6 +91,7 @@ theorem claim (h : Invariant c.d c.cs a fs bits) (old : W) (R : Region) {m : Mem
   have size : b.live.size = a.live.size := by rw [(show b.live = _ from (Recorded.preserved a fs).1)]
   have fit : fs.length < c.count := h.sizes.2.2
   have left : b.live.size < c.count := by
+    have := c.d.room
     have := h.history.budget
     unfold count;omega
   let tail := stackAt c.l c.d.keys b ⋆ (c.ancestors b fs ⋆ (c.buffers b bits ⋆

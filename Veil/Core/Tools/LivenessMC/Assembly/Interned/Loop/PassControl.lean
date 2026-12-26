@@ -13,15 +13,16 @@ variable {σ : Type u} {L : Type w} {μ : Type x} [BEq σ] [Hashable σ] [Inhabi
     {d : Space σ} {cs : CompiledSpec σ L}
 
 theorem Invariant.sizes (h : Invariant d cs a fs bits) :
-    a.live.size < 2^63 ∧ a.live.size * 24 < 2^64 ∧ fs.length < d.keys.length + 1 := by
+    a.live.size < 2^63 ∧ a.live.size * 24 < 2^64 ∧ fs.length < d.limit + 1 := by
   have := h.history.budget
   have := h.history.depth
+  have := d.room
   have := d.vertices
   omega
 
 omit [BEq σ] [Hashable σ] [Inhabited σ] in
 theorem Legal.size_lt {out : Row σ} (h : Legal d cs out) : out.1.size < 2^60 := by
-  have bound : d.degree ≤ (d.keys.length+1) * d.degree :=
+  have bound : d.degree ≤ (d.limit+1) * d.degree :=
     Nat.le_mul_of_pos_left _ (Nat.succ_pos _)
   exact Nat.lt_of_le_of_lt (Nat.le_trans h.size bound) d.edges
 

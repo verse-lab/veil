@@ -44,7 +44,7 @@ theorem follow_pending
            Returned t ra c.pass 2 x.frame
              (x.pending.before (c.atSelection h mask selected kept
                (c.unread base roots ⋆ (R ⋆ external m a.pending)))) z) :
-    Execution c expand external answer m a.pending t ra z := by
+    Execution c expand external answer (c.rootArray base roots ⋆ R) m a.pending t ra z := by
   let x := c.closing a f fs bits mask
   obtain ⟨tail,separated⟩ := c.separate_pending h mask selected kept (c.unread base roots) R
   dsimp only at ret

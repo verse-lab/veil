@@ -180,6 +180,7 @@ def combined(arch, root, paths):
         ("Loop", "Session", "PassSession"), ("Loop", "Induction", "PassInduction"),
         ("Loop", "Release", "PassReleaseISA"), ("Loop", "Close", "PassClose"),
         ("Loop", "Verified", "PassVerified"),
+        ("Loop", "Compose", "PassCompose"),
     ]:
         src = out / f"{module}.lean"
         source = HERE / folder / arch / f"{name}.lean.in"
@@ -200,6 +201,7 @@ import PassAgain
 import PassFresh
 import PassBegin
 import PassVerified
+import PassCompose
 
 open Lean GenericLasso.Interned.{arch} in
 run_meta do
@@ -210,7 +212,7 @@ run_meta do
       ``linked_materialize, ``linked_expand_child, ``linked_packed_finish,
       ``linked_begin, ``linked_parent, ``linked_again, ``linked_up,
       ``linked_request, ``linked_receive, ``linked_roots_next,
-      ``continue_pass, ``linked_streettRunM] do
+      ``continue_pass, ``linked_streettRunM, ``linked_with_handlers] do
     let used ← collectAxioms decl
     unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
       throwError "Unexpected axioms in {{decl}}: {{used}}"
@@ -262,7 +264,8 @@ def main():
                      "Loop/PassArena", "Loop/PassControl", "Loop/PassEdgeMemory",
                      "Loop/PassLease", "Loop/PassChild", "Loop/PassDelivery", "Loop/PassAppend",
                      "Loop/PassRoots", "Loop/PassReclaim", "Loop/PassClosing",
-                     "Loop/PassRelease", "Loop/PassSelection", "Loop/PassFrame"):
+                     "Loop/PassRelease", "Loop/PassSelection", "Loop/PassFrame",
+                     "Loop/PassReuse", "Loop/PassCandidate"):
             # A common module shadowing an imported library can create a cycle
             # during .olean loading, before Lean has a chance to diagnose it.
             for path in shared.split(os.pathsep):

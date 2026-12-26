@@ -43,7 +43,7 @@ def waiting (b : StreettAuxF σ) (fs : Frames σ) (bits : List W)
   let p := c.frame b.dstack.size
   wordAt (c.pass+40) (c.frame c.count) ⋆ (wordAt (c.pass+48) (c.slot (b.live.size+1)) ⋆
     (wordAt (c.pass+56) (c.slot c.count) ⋆ (wordAt (c.pass+64) (.ofNat 64 (b.live.size+1)) ⋆
-    (wordAt (c.pass+152) (.ofNat 64 (b.live.size+1+b.dead.size)) ⋆
+    (wordAt (c.pass+152) (.ofNat 64 (c.prior + (b.live.size+1+b.dead.size))) ⋆
     (wordAt (p+56) (.ofNat 64 (marksToBitmask ms)) ⋆ (wordAt (p+72) (c.free bits.length) ⋆
     (wordAt (c.pass+24) c.dfs ⋆ (wordAt (c.pass+96) (.ofNat 64 (1 <<< c.cs.numMarks)) ⋆
     (c.policy old ⋆ (c.ancestors b fs ⋆ (c.buffers b bits ⋆

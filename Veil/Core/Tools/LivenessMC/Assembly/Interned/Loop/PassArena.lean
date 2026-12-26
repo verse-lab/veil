@@ -18,6 +18,8 @@ structure Arena (σ : Type u) (L : Type w) [BEq σ] [Hashable σ] where
   d : Space σ
   cs : CompiledSpec σ L
   committed : Nat
+  prior : Nat
+  counter : prior + d.keys.length < 2 ^ 64
   pass : W
   spec : W
   live : W
@@ -100,7 +102,7 @@ variable {σ : Type u} {L : Type w} [BEq σ] [Hashable σ] (c : Arena σ L)
 namespace Arena
 
 def l : Layout σ := ⟨c.live,c.dfs,c.ptr,fun _ _ _ _ => True,fun _ => trivial⟩
-def count := c.d.keys.length + 1
+def count := c.d.limit + 1
 def capacity := c.count * c.d.degree
 def frame (i : Nat) := endAt c.dfs i 80
 def slot (i : Nat) := endAt c.live i 24
@@ -139,7 +141,7 @@ def dynamic (height n explored : Nat) : Region :=
   wordAt (c.pass+40) (c.frame c.count) ⋆ (wordAt (c.pass+48) (c.slot height) ⋆
     (wordAt (c.pass+56) (c.slot c.count) ⋆ (wordAt (c.pass+64) (.ofNat 64 height) ⋆
     (wordAt (c.pass+72) (c.edge n) ⋆ (wordAt (c.pass+80) (c.label n) ⋆
-    (wordAt (c.pass+88) (c.free n) ⋆ wordAt (c.pass+152) (.ofNat 64 explored)))))))
+    (wordAt (c.pass+88) (c.free n) ⋆ wordAt (c.pass+152) (.ofNat 64 (c.prior + explored))))))))
 
 /-- The non-lowlink words of the frame directly above `depth` ancestors. -/
 def metadata (depth : Nat) (f : Frame σ Nat) (n : Nat) : Region :=

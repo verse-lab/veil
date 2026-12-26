@@ -1,6 +1,6 @@
 module
 
-public import PassRoots
+public import PassReuse
 public import PassFresh
 public import BoundaryStart
 import all Lasso.InternNat.Check
@@ -27,6 +27,15 @@ variable {σ : Type u} {L : Type w} {μ : Type x}
 def Returned (t : MachineData) (ra : Int64) (pass result frame : W) (after : Loop.Region)
     (u : MachineState) : Prop :=
   u.pc = ra ∧ @ABI@.Ret 32 (header pass result frame ⋆ after) ra t u.data ∧ RetU64 u.data result
+
+theorem Returned.weaken {pass result frame : W} {P Q : Loop.Region} {u : MachineState}
+    (ret : Returned t ra pass result frame P u) (imp : ∀ m, P m → Q m) :
+    Returned t ra pass result frame Q u := by
+  obtain ⟨pc,⟨sp,@DF@ regs,mem⟩,value⟩ := ret
+  refine ⟨pc,⟨sp,@DF@ regs,?_⟩,value⟩
+  repeat rw [←sep_assoc] at mem
+  repeat rw [←sep_assoc]
+  exact sep_mono (fun _ z => z) imp mem
 
 private theorem leave {pass top frame result : W} {after : Loop.Region} {u : MachineState}
     (out : Exit t ra pass phase top frame result after u) :
@@ -60,11 +69,12 @@ theorem linked_roots_next (base : W)
     let fr := c.frame a.dstack.size
     let atRoot : MachineState := ⟨s, code.toExecutable.addrOf @pc:pass_root@⟩
     (c.run expand roots m a [] = some (none,a,m) ∧
-      ∃ tail, Eventually (step1 code.toExecutable) (Returned t ra c.pass 0 fr
-        (wordAt (c.pass+152) (.ofNat 64 (a.live.size+a.dead.size)) ⋆ (R ⋆ tail))) atRoot)
+      ∃ current stop, Eventually (step1 code.toExecutable) (Returned t ra c.pass 0 c.dfs
+        (c.exhausted a current stop old ⋆ (c.rootArray base roots ⋆ R))) atRoot)
     ∨ ∃ (q : σ) (rest : List σ) (p : W) (extra : Loop.Region),
       q ∈ c.d.keys ∧ liveStatusOfP a.liveIndex a.dead q = .unknown ∧
       rest ⊆ c.d.keys ∧ rest.length < 2^61 ∧
+      c.rootArray base roots = extra ⋆ c.rootArray p rest ∧
       c.run expand roots m a [] =
         c.run expand rest (expand m q).2 (streettPushF a q ∅).1
           [newFrame q a.live.size ∅ (expand m q).1] ∧
@@ -87,10 +97,12 @@ theorem linked_roots_next (base : W)
   cases selected : b.selected with
   | none =>
     rw [selected] at eq
-    obtain ⟨tail,shape⟩ := c.counted h old R selected
+    have shape := c.return_empty h old R selected
     have result : b.result = 0 := by rw [Start.result,selected]
-    rw [result,shape] at returned
-    exact Or.inl ⟨eq,tail,returned⟩
+    have frame : fr = c.dfs := by simp [fr,ds,Arena.frame,GenericLasso.Interned.Stack.endAt]
+    rw [result,frame] at returned
+    refine Or.inl ⟨eq,b.advanced,b.stop,eventually_weaken _ _ _ _ ?_ returned⟩
+    exact fun _ ret => ret.weaken shape
   | some q =>
     rw [selected] at eq
     have shape := c.next_root h old R q v selected
@@ -99,7 +111,7 @@ theorem linked_roots_next (base : W)
     have subset : b.rest ⊆ roots := List.drop_subset _ _
     obtain ⟨known,fresh⟩ := b.selected_fresh v q selected
     refine Or.inr ⟨q,b.rest,b.advanced,b.past,known,fresh,
-      List.Subset.trans subset allowed,?_,eq,returned⟩
+      List.Subset.trans subset allowed,?_,(b.split_roots v).1,eq,returned⟩
     change b.rest.length < 2 ^ 61
     simp only [Start.rest,List.length_drop,show b.roots = roots from rfl]
     omega

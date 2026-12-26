@@ -64,7 +64,7 @@ theorem follow_release
               Active t ra c.pass phase initial x.pending.top
                 (x.pending.after (c.atSelection h mask selected kept
                   (c.unread base roots ⋆ (R ⋆ external m ps)))) z.data) :
-    Execution c expand external answer m ps t ra z := by
+    Execution c expand external answer (c.rootArray base roots ⋆ R) m ps t ra z := by
   rcases z with ⟨s,pc⟩
   obtain ⟨pcEq,inside⟩ := post
   dsimp only at pcEq inside

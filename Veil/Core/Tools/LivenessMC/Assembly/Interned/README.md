@@ -91,11 +91,22 @@ would produce. Both callbacks resume via the public ABI. EMPTY and FOUND
 return the same exploration count as Lean. FOUND also returns the anchor,
 stem, selected options and ordered successor rows.
 
-The theorem quantifies over every valid callback reply. Verification of
-the code that produces those replies is a separate obligation. The
-[arena](Loop/PassArena.lean) reserves one spare frame and live slot beyond
-the number of distinct keys, with enough edge storage for the degree bound
-at every slot. Those capacities rule out FULL during the proved pass.
+The theorem quantifies over every valid callback reply. The
+[composition theorem](Loop/Compose.lean.in) reduces the full program's
+Kraken execution proof to two handler obligations. A handler starts at
+the actual return PC and runs to the next ABI entry. The combined
+program must contain the same pass at the same address.
+
+An EMPTY return [restores the arena](Loop/PassReuse.lean), including
+the caller's whole root array, status words, stack and buffer cursors.
+The [next candidate](Loop/PassCandidate.lean) can reuse this storage
+with a smaller domain, new roots and new committed options. The counter
+starts at `prior` and adds the discoveries in this pass. Its sum with
+the size of the domain must fit in one word.
+
+The [arena](Loop/PassArena.lean) reserves one spare frame and live slot
+beyond the maximum domain size, with enough edge storage for the degree
+bound at every slot. Those capacities rule out FULL during the proved pass.
 The independent capacity lemmas below also cover smaller buffers.
 
 | Code path | Main lemmas and source |

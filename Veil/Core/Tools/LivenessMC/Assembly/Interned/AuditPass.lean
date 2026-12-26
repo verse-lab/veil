@@ -1,3 +1,4 @@
+import PassCandidate
 import PassSelection
 import PassInvariant
 import Stem
@@ -25,7 +26,8 @@ run_meta do
       ``Loop.Invariant.init, ``Loop.Invariant.push, ``Loop.Invariant.bump, ``Loop.Invariant.replace,
       ``Loop.Invariant.parent, ``Loop.Invariant.pop, ``Loop.Invariant.extent,
       ``Loop.Arena.closing_before, ``Loop.Arena.release, ``Loop.live_nodup, ``Loop.found_pop,
-      ``Loop.select_pop, ``Loop.Arena.drop_run, ``Loop.Arena.found_run] do
+      ``Loop.select_pop, ``Loop.Arena.drop_run, ``Loop.Arena.found_run,
+      ``Loop.Arena.initial, ``Loop.Arena.candidate_initial] do
     let used ← collectAxioms decl
     unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
       throwError "Unexpected axioms in {decl}: {used}"

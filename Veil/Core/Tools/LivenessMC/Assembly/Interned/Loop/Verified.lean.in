@@ -67,7 +67,7 @@ theorem linked_streettRunM (roots : List σ) (m : μ)
       ∀ (base old : W) (R : Loop.Region) (t : MachineData) (ra : Int64),
         Called t ra c.pass 0 c.dfs
           (c.loop streettInitAuxF [] [] old (c.unread base roots ⋆ (R ⋆ external m #[]))) →
-        Execution c expand external answer m #[] t ra (entry t) := by
+        Execution c expand external answer (c.rootArray base roots ⋆ R) m #[] t ra (entry t) := by
   obtain ⟨answer,result⟩ := Pass.streettRunM_total c.d.keys c.cs c.committed expand
     (fun m q hq => (legal m q hq).closed) roots m allowed
   refine ⟨encoded,answer,result,?_⟩
