@@ -1,0 +1,180 @@
+module
+
+public import PathBuilderReplies
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path.Build
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Stitch
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+def Start (k : Caller) (phase gen stamp queue : W) (R : Region) (s : MachineState) :=
+  k.At @pc:reconstruct_after_stitch+9@ phase R s ∧
+  s.data.regs.@{r8|X4}@.toBitVec = gen ∧ s.data.regs.@{r9|X5}@.toBitVec = stamp ∧
+  s.data.regs.@{r10|X10}@.toBitVec = queue
+
+def Seeding (k : Caller) (phase gen stamp : W) (R : Region) (s : MachineState) :=
+  k.At @pc:reconstruct_after_stitch+14@ phase R s ∧
+  s.data.regs.@{r8|X4}@.toBitVec = gen ∧ s.data.regs.@{r9|X5}@.toBitVec = stamp ∧
+  s.data.regs.@ALIVE@.toBitVec = 0
+
+def zero (q : W) : Cursor := ⟨q,q,q,0⟩
+
+theorem onDone (k : Caller) (phase : W) (R : Region) :
+    ∀ s, k.At @pc:reconstruct_after_stitch@ phase R s → RetU64 s.data 0 →
+      Eventually (step1 code.toExecutable) (k.At @pc:reconstruct_full@ phase R) s := by
+  rintro ⟨t,pc⟩ ⟨hpc,inside,mem⟩ r
+  dsimp only [RetU64] at hpc inside mem r
+  subst pc
+  sym only => kstep 2; tactic =>
+  rename_i v @FLAGS@
+  have done : (v == @ZERO@) = true := by
+    simp (config := {zetaDelta := true}) [r@BV@]
+  simp only [done,ite_true]
+  sym only => kstep 0; tactic =>
+  refine .done _ ⟨rfl,inside.frame ?_,mem⟩
+  simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+
+theorem advance (k : Caller) (phase next gen stamp queue : W) (nz : next ≠ 0) (R : Region) :
+    let body := fun w => tagged k gen w (wordAt (k.base+56) queue ⋆ R)
+    ∀ s, k.At @pc:reconstruct_after_stitch@ phase (body stamp) s → RetU64 s.data next →
+      Eventually (step1 code.toExecutable)
+        (Start k next gen (stamp+1) queue (body (stamp+1))) s := by
+  intro body
+  rintro ⟨t,pc⟩ ⟨hpc,inside,mem⟩ r
+  dsimp only [RetU64] at hpc inside mem r
+  subst pc
+  have hp := inside.ctx
+  unfold body tagged at mem
+  rw [sep_comm_l] at mem
+  have domain := mem
+  repeat rw [sep_comm_l _ (wordAt (k.base+48) _)] at mem
+  have upd := Mem.storeInt_sep _ 8 _ _ _ ⟨mem,Int.toBytes_length _ _⟩ (stamp+1).toInt
+  have access := upd
+  repeat rw [sep_comm_l _ (wordAt (k.base+56) _)] at access
+  sym only => kstep 2; tactic =>
+  rename_i v @FLAGS@
+  have done : (v == @ZERO@) = false := by
+    simp (config := {zetaDelta := true}) [r@BV@];exact nz
+  simp only [done,Bool.false_eq_true,ite_false]
+  sym only =>
+  kstep 2
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact domain
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact mem
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact mem
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hp,-BitVec.toInt_add,BitVec.ofInt_ofBytes_toBytes 64 8 rfl@{,-BitVec.toNat_add,BitVec.add_comm 1#64|}@]
+    exact access
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨⟨rfl,inside.reframe ?_ @{?_|}@ ?_ ?_,?_⟩,?_,?_,?_⟩
+  · rfl
+  @{· rfl|}@
+  · simp (config := {zetaDelta := true}) [SavedRegs]
+  · simp (config := {zetaDelta := true}) [r]
+  · unfold body tagged
+    rw [sep_comm_l]
+    repeat rw [sep_comm_l _ (wordAt (k.base+48) _)]
+    simp (config := {zetaDelta := true}) [hp,spill,-BitVec.toInt_add,BitVec.ofInt_ofBytes_toBytes 64 8 rfl@{,-BitVec.toNat_add,BitVec.add_comm 1#64|}@]
+    exact upd
+  all_goals simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl@{,-BitVec.toNat_add,BitVec.add_comm 1#64|}@]
+
+theorem reset (k : Caller) (phase gen stamp q : W) (x : Cursor) (R : Region) :
+    ∀ s, Start k phase gen stamp q (x.atMem (k.base+144) ⋆ R) s →
+      Eventually (step1 code.toExecutable)
+        (Seeding k phase gen stamp ((zero q).atMem (k.base+144) ⋆ R)) s := by
+  rintro ⟨t,pc⟩ ⟨⟨hpc,inside,mem⟩,g,d,a⟩
+  dsimp only at hpc inside mem g d a
+  subst pc
+  have hp := inside.ctx
+  rw [sep_comm_l] at mem
+  have h := Cursor.setHead q mem
+  have i := Cursor.setStop q h
+  have j := Cursor.setTail q i
+  have u := Cursor.setProbe 0 j
+  obtain ⟨_,head⟩ := (Cursor.read mem).1
+  obtain ⟨_,stop⟩ := (Cursor.read h).2.1
+  obtain ⟨_,tail⟩ := (Cursor.read i).2.2.1
+  obtain ⟨_,probe⟩ := (Cursor.read j).2.2.2
+  simp [BitVec.add_assoc] at stop tail probe
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact head
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp,a];exact stop
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp,a];exact tail
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp,a];exact probe
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨⟨rfl,inside.frame ?_,?_⟩,g,d,?_⟩
+  · simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+  · rw [sep_comm_l]
+    simp (config := {zetaDelta := true}) [hp,a,spill]
+    simp [BitVec.add_assoc,spill] at u
+    exact u
+  · simp (config := {zetaDelta := true})
+
+theorem linked_reconstruct_seed (k : Caller) (phase gen stamp roots : W) (n : Nat) (R : Region) :
+    let body := wordAt (k.base+72) roots ⋆ (wordAt (k.base+80) (.ofNat 64 n) ⋆ R)
+    ∀ s, Seeding k phase gen stamp body s →
+      Eventually (step1 code.toExecutable)
+        (BfsReady k phase (.row (if phase = 1 then roots else k.base+88)
+          (if phase = 1 then n else 1) gen stamp true) body) s := by
+  intro body
+  rintro ⟨t,pc⟩ ⟨⟨hpc,inside,mem⟩,g,d,a⟩
+  dsimp only at hpc inside mem g d a
+  subst pc
+  have hp := inside.ctx
+  have access := mem
+  unfold body at access
+  rw [sep_comm_l] at access
+  have row := access
+  repeat rw [sep_comm_l _ (wordAt (k.base+80) _)] at access
+  sym only => kstep 2; tactic =>
+  rename_i v @FLAGS@
+  have first : (v == @ZERO@) = true ↔ phase = 1 := by
+    simp (config := {zetaDelta := true}) [inside.top,BitVec.sub_eq_iff_eq_add@BV@]
+  by_cases any : phase = 1
+  · simp only [first,any,ite_true]
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact row
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact access
+    case h_len => exact Int.toBytes_length _ _
+    kstep 0
+    tactic =>
+    rw [any] at inside
+    refine .done _ ⟨⟨rfl,inside.frame ?_,mem⟩,?_,?_,a,g,d⟩
+    · simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+    all_goals simp (config := {zetaDelta := true}) [ArgU64,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  simp only [first,any,ite_false]
+  sym only => kstep 4; tactic =>
+  refine .done _ ⟨⟨rfl,inside.frame ?_,mem⟩,?_,?_,a,g,d⟩
+  · simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+  all_goals simp (config := {zetaDelta := true}) [ArgU64,hp@{,-BitVec.toNat_add,BitVec.add_comm 88#64|}@]
+
+end GenericLasso.Interned.@ARCH@.Path.Build

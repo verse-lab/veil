@@ -31,7 +31,9 @@ PROOFS = [*ROUTINES[:-2], ("Wrapper", "lasso_report_abi"), ("DriverShape", "lass
           ("BuilderProbe", "lasso_reconstruct_probe"),
           ("BuilderEmit", "lasso_reconstruct_emit"),
           ("BuilderDispatch", "lasso_reconstruct_dispatch"),
-          ("BuilderReplies", "lasso_reconstruct_replies")]
+          ("BuilderReplies", "lasso_reconstruct_replies"),
+          ("BuilderTest", "lasso_reconstruct_test"),
+          ("BuilderSeed", "lasso_reconstruct_seed")]
 
 
 def build(arch, out, cross):
