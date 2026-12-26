@@ -1,0 +1,60 @@
+module
+
+public import PathBuilderAppend
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path.Build
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Stitch
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+open GenericLasso.Interned.Stack (endAt)
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
+  (d : Network σ) (req : Request σ) (stamp : W) (x : Control)
+  (w : Scratch σ)
+
+/-- Link and return searches use the source as a singleton fallback.
+The empty and nonempty cases both call the same parent-chain emitter. -/
+theorem linked_reconstruct_connector (usable : w.Fit d)
+    (v dst : σ) (done : List σ) (slots : List W)
+    (source : x.src = d.ptr v) (pos : Position d.base done.length x)
+    (first : req.phase ≠ 1) (seek : req.phase ≠ 2) (r : Reply) (mode : r.phase.word = req.phase)
+    (edge : r.edge = 0) (empty : r.body = emp) (a : Activation) (s : MachineState) :
+    let ans := bfsFindPath d.g.scc d.g.succs [v] (· == dst)
+    let ys := ans.getD [v]
+    r.result = endAt d.base (done++ys).length 8 →
+    ys.length ≤ slots.length →
+    waitingFor d req x w ans (output d done slots) a s →
+    Eventually (step1 code.toExecutable)
+      (After d req x w r (output d (done++ys) (slots.drop ys.length)) a) s := by
+  intro ans ys top room endp
+  obtain ⟨c,b,src,selected,reuse,h⟩ := endp
+  have work := fun tip path (chain : Chain d.ptr b.pool tip path) (same : emitted v path = ys) =>
+    linked_reconstruct_append d req x w usable src selected c b reuse tip path chain v done ys
+      slots same room source pos r mode top (by rw [ite_eq_right seek,edge]) a ⟨_,by rw [empty,emp_sep]⟩
+  cases eq : ans with
+  | none =>
+    rw [eq] at h
+    refine eventually_trans _ _ _ _ (onEmpty (a.caller d.p) req.phase _ s h) ?_
+    intro u ready
+    rw [OnEmpty,ite_eq_right first,ite_eq_right seek] at ready
+    exact work 0 [] .root (by simp [ys,eq,emitted]) u ready
+  | some path =>
+    rw [eq] at h
+    obtain ⟨loc,chain,_⟩ := h
+    have ne := (bfsFindPath_sound _ _ _ _ _ eq).choose
+    refine eventually_trans _ _ _ _ (onFound (a.caller d.p) req.phase c _ s loc) ?_
+    intro u ready
+    simp only [OnFound,ite_eq_right first] at ready
+    exact work c.probe path.reverse chain (by simp [ys,eq,emitted,ne]) u ready
+
+end GenericLasso.Interned.@ARCH@.Path.Build
