@@ -1,0 +1,127 @@
+module
+
+public import PathSearch
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+namespace Bfs
+variable {σ : Type u} [BEq σ] [Hashable σ] (q : Query σ) (c : W) (b : Arena σ)
+  (admit : Region → MachineData → Int64 → Prop)
+
+def Observed (answer : Option (List σ)) (u : MachineState) : Prop :=
+  ∃ external t ra, ∃ (x : Cursor) (a : Buffer σ), admit external t ra ∧ b.Reusable q x.tail a ∧
+    match answer with
+    | none => Returned q c t ra (x,.empty) a external u
+    | some path => Returned q c t ra (x,.found) a external u ∧
+        Chain q.ptr a.pool x.probe path.reverse
+
+def Reentry (x : Cursor) (a : Buffer σ) (ext : Region) (args : MachineData → Prop)
+    (u : MachineState) :=
+  u = entry u.data ∧ ∃ ra, admit ext u.data ra ∧ Called q c u.data ra x a ext args
+
+/-- An expansion or target oracle must execute from the real return PC to
+the next loop entry under the semantics of the combined program. -/
+structure Handlers (image : Executable) : Prop where
+  probe : ∀ {external t ra u} {x : Cursor} {a : Buffer σ} (v : σ), v ∈ q.keys →
+    admit external t ra → b.Reusable q x.tail a →
+    Returned q c t ra (x,.probe) a external u →
+    Cell (c+24) x.probe u.data.dmem → Cell x.probe (q.ptr v) u.data.dmem →
+    Eventually (step1 image) (fun z => ∃ extra,
+      Reentry q c admit x a extra (fun t => replyArgs t c (q.target v)) z) u
+  expand : ∀ {external t ra u} {x : Cursor} {a : Buffer σ} (v : σ), v ∈ q.keys →
+    admit external t ra → b.Reusable q x.tail a →
+    Returned q c t ra (x,.expand) a external u →
+    Cell c x.head u.data.dmem → Cell x.head (q.ptr v) u.data.dmem →
+    Eventually (step1 image) (fun z => ∃ p marks extra,
+      Reentry q c admit x a (row q.ptr marks p (q.succs v).toList ⋆ extra)
+        (fun t => rowArgs t c p (q.succs v).toList.length q.gen q.stamp false) z) u
+
+variable {q c b admit}
+
+private theorem read {external t ra u} {x : Cursor} {a : Buffer σ} {ev : Event} {p v : W}
+    (ret : Returned q c t ra (x,ev) a external u)
+    (here : ∃ R, a.pool = wordAt p v ⋆ R) :
+    Cell c x.head u.data.dmem ∧ Cell (c+24) x.probe u.data.dmem ∧ Cell p v u.data.dmem := by
+  obtain ⟨_,⟨_,@DF@ _,mem⟩,_⟩ := ret
+  simp only [Owned.zero,emp_sep] at mem
+  @{rw [sep_comm_l _ (x.atMem c)] at mem|}@
+  obtain ⟨head,_,_,probe⟩ := Cursor.read (x := x) mem
+  refine ⟨head,probe,?_⟩
+  obtain ⟨R,eq⟩ := here
+  simp only [buffer,storage,eq,sep_assoc] at mem
+  repeat rw [sep_comm_l _ (wordAt p v)] at mem
+  exact ⟨_,mem⟩
+
+theorem Execution.compose {answer : Option (List σ)} {ext t ra u} {image : Executable}
+    (run : Execution q c b answer ext t ra u)
+    (handlers : Handlers q c b admit image)
+    (embedded : ∀ p z, Eventually (step1 code.toExecutable) p z → Eventually (step1 image) p z)
+    (caller : admit ext t ra) :
+    Eventually (step1 image) (Observed q c b admit answer) u := by
+  induction run with
+  | step p one _ ih =>
+    refine eventually_trans _ _ _ _ (embedded p _ (.step _ p one (fun z hz => .done z hz))) ?_
+    exact fun z hz => ih z hz caller
+  | empty same reuse ret =>
+    subst answer
+    exact .done _ ⟨_,_,_,_,_,caller,reuse,ret⟩
+  | found same chain reuse ret =>
+    subst answer
+    exact .done _ ⟨_,_,_,_,_,caller,reuse,ret,by simpa using chain⟩
+  | probe v known here reuse ret _ ih =>
+    obtain ⟨_,slot,key⟩ := read ret here
+    refine eventually_trans _ _ _ _ (handlers.probe v known caller reuse ret slot key) ?_
+    rintro z ⟨extra,hz,ra',next,call⟩
+    rw [hz]; exact ih z.data ra' extra call next
+  | expand v known here reuse ret _ ih =>
+    obtain ⟨slot,_,key⟩ := read ret here
+    refine eventually_trans _ _ _ _ (handlers.expand v known caller reuse ret slot key) ?_
+    rintro z ⟨p,marks,extra,hz,ra',next,call⟩
+    rw [hz]; exact ih z.data ra' p marks extra call next
+
+theorem embed (more : Program) [whole : Kraken.WellFormedLayout (code ++ more)]
+    (same : whole.take code = PathImage.layout) (post : MachineState → Prop) (u : MachineState)
+    (run : Eventually (step1 code.toExecutable) post u) :
+    Eventually (step1 (code ++ more).toExecutable) post u := by
+  apply Eventually.append_left code more (by decide +kernel)
+  rw [same]
+  exact run
+
+end Bfs
+open Bfs
+
+/-- The composed result uses ordinary Kraken eventuality. It returns
+the entire arena, with the exact path indicated by the final probe. -/
+theorem linked_bfs_with_handlers {σ : Type u} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
+    (q : Query σ) (c : W) (nz : c ≠ 0)
+    (starts : List σ) (covered : starts ⊆ q.keys)
+    (a : Buffer σ) (x : Cursor) (zero : x.head = x.tail)
+    (fresh : ∀ v, a.seen v ≠ q.stamp)
+    (room : starts.length + q.keys.length ≤ a.slots.length)
+    (fit : a.slots.length < 2 ^ 60)
+    (clear : Clear x.tail a.slots.length)
+    (more : Program) [whole : Kraken.WellFormedLayout (code ++ more)]
+    (same : whole.take code = PathImage.layout)
+    (admit : Region → MachineData → Int64 → Prop)
+    (handlers : Handlers q c ⟨x.tail,a⟩ admit (code ++ more).toExecutable) :
+    encoding code = some bytes ∧
+    ∀ t ra p marks extra, admit (row q.ptr marks p starts ⋆ extra) t ra →
+      Called q c t ra x a (row q.ptr marks p starts ⋆ extra)
+        (fun t => rowArgs t c p starts.length q.gen q.stamp true) →
+      Eventually (step1 (code ++ more).toExecutable)
+        (Observed q c ⟨x.tail,a⟩ admit (bfsFindPath q.domain q.succs starts q.target)) (entry t) := by
+  obtain ⟨enc,work⟩ := linked_bfsFindPath q c nz starts covered a x zero fresh room fit clear
+  exact ⟨enc,fun t ra p marks extra ok call =>
+    (work t ra p marks extra call).compose handlers (embed more same) ok⟩
+
+end GenericLasso.Interned.@ARCH@.Path

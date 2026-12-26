@@ -1,6 +1,6 @@
 module
 
-public import WitnessSearch
+public import WitnessReuse
 public import PathBfs
 public import PathRestore
 import Kraken.@CPU@.Sep
@@ -37,35 +37,39 @@ def Returned (t : MachineData) (ra : Int64) (out : Cursor × Event)
 /-- At each call the externally owned region may contain an ephemeral
 row. The return transfers the entire row and its frame back to the caller.
 Every admissible response continues the same terminating search. -/
-inductive Execution (answer : Option (List σ)) : MachineData → Int64 → MachineState → Prop
-  | step {t ra u} (post : MachineState → Prop)
+inductive Execution (b : Arena σ) (answer : Option (List σ)) : Region → MachineData → Int64 → MachineState → Prop
+  | step {t ra u external} (post : MachineState → Prop)
       (run : step1 code.toExecutable u post)
-      (rest : ∀ z, post z → Execution answer t ra z) : Execution answer t ra u
+      (rest : ∀ z, post z → Execution b answer external t ra z) : Execution b answer external t ra u
   | empty {t ra u x a external}
       (same : answer = none)
-      (ret : Returned q c t ra (x,.empty) a external u) : Execution answer t ra u
+      (reuse : b.Reusable q x.tail a)
+      (ret : Returned q c t ra (x,.empty) a external u) : Execution b answer external t ra u
   | found {t ra u x a external path}
       (same : answer = some path.reverse) (chain : Chain q.ptr a.pool x.probe path)
-      (ret : Returned q c t ra (x,.found) a external u) : Execution answer t ra u
+      (reuse : b.Reusable q x.tail a)
+      (ret : Returned q c t ra (x,.found) a external u) : Execution b answer external t ra u
   | probe {t ra u x a external} (v : σ) (known : v ∈ q.keys)
       (here : ∃ R, a.pool = wordAt x.probe (q.ptr v) ⋆ R)
+      (reuse : b.Reusable q x.tail a)
       (ret : Returned q c t ra (x,.probe) a external u)
       (reply : ∀ t' ra' extra, Called q c t' ra' x a extra
           (fun t => replyArgs t c (q.target v)) →
-        Execution answer t' ra' (entry t')) : Execution answer t ra u
+        Execution b answer extra t' ra' (entry t')) : Execution b answer external t ra u
   | expand {t ra u x a external} (v : σ) (known : v ∈ q.keys)
       (here : ∃ R, a.pool = wordAt x.head (q.ptr v) ⋆ R)
+      (reuse : b.Reusable q x.tail a)
       (ret : Returned q c t ra (x,.expand) a external u)
       (reply : ∀ t' ra' p marks extra, Called q c t' ra' x a
           (row q.ptr marks p (q.succs v).toList ⋆ extra)
           (fun t => rowArgs t c p (q.succs v).toList.length q.gen q.stamp false) →
-        Execution answer t' ra' (entry t')) : Execution answer t ra u
+        Execution b answer (row q.ptr marks p (q.succs v).toList ⋆ extra) t' ra' (entry t')) : Execution b answer external t ra u
 
-variable {q c} {t : MachineData} {ra : Int64}
+variable {q c} {b : Arena σ} {t : MachineData} {ra : Int64}
 
-theorem Execution.chain {answer : Option (List σ)} {u : MachineState} {post : MachineState → Prop}
+theorem Execution.chain {external : Region} {answer : Option (List σ)} {u : MachineState} {post : MachineState → Prop}
     (run : Eventually (step1 code.toExecutable) post u)
-    (rest : ∀ z, post z → Execution q c answer t ra z) : Execution q c answer t ra u := by
+    (rest : ∀ z, post z → Execution q c b answer external t ra z) : Execution q c b answer external t ra u := by
   induction run with
   | done z hit => exact rest z hit
   | step z mid one _ ih => exact .step mid one ih
@@ -96,39 +100,34 @@ private theorem append (q : Query σ) {x : Cursor} (seed : Bool)
   have step := row_step c nz x seed q.ptr q.keys q.nd q.domain q.gen q.stamp q.tag a.seen
     q.test marks xs a.slots cover short p (a.pool ⋆ extra) room
   apply invoke _ call
-  have tail : (x.after par (endAt x.tail r.2.length 16)).1.tail = endAt x.tail r.2.length 16 := by
-    unfold Cursor.after Cursor.start
-    dsimp only
-    repeat' first | rfl | split
   unfold buffer storage Query.update
-  rw [tail]
+  rw [Cursor.after_tail]
   refine Eq.mp ?_ step
   congr 1
   · unfold storage;ac_rfl
   · unfold storage;rw [queue_cells];dsimp only [r,par];ac_rfl
 
 theorem execute {a : Buffer σ} {out : Cursor × Event} {answer : Option (List σ)}
-    (nz : c ≠ 0) (plan : q.Remaining answer a out) {external : Region} {s : MachineState}
+    (nz : c ≠ 0) (plan : q.Remaining answer a out) (reuse : b.Reusable q out.1.tail a)
+    {external : Region} {s : MachineState}
     (ret : Returned q c t ra out a external s) :
-    Execution q c answer t ra s := by
+    Execution q c b answer external t ra s := by
   induction plan generalizing t ra external s with
-  | empty same => exact .empty same ret
-  | found same chain => exact .found same chain ret
+  | empty same => exact .empty same reuse ret
+  | found same chain => exact .found same chain reuse ret
   | @probe a x v known here rest ih =>
-    refine .probe v known here ret ?_
+    refine .probe v known here reuse ret ?_
     intro t' ra' extra call
-    have same : (x.answer (q.target v)).1.tail = x.tail := by
-      unfold Cursor.answer
-      repeat' first | rfl | split
     have step : Invoke c x (buffer q x a extra) (fun u => replyArgs u c (q.target v))
         (x.answer (q.target v)) (buffer q (x.answer (q.target v)).1 a extra) := by
-      unfold buffer; rw [same]; exact target_step _ _ _ _
-    exact Execution.chain (invoke step call) (fun _ h => ih h)
+      unfold buffer; rw [Cursor.answer_tail]; exact target_step _ _ _ _
+    exact Execution.chain (invoke step call) (fun _ h => ih (by rw [Cursor.answer_tail];exact reuse) h)
   | @expand a x v nonzero known here room rest ih =>
-    refine .expand v known here ret ?_
+    refine .expand v known here reuse ret ?_
     intro t' ra' p marks extra call
     have step := append q false nz (q.succs v).toList (q.covered _ known) (q.short _ known) call room
-    exact Execution.chain step (fun _ h => ih h)
+    exact Execution.chain step (fun _ h => ih (by
+      rw [Cursor.after_tail];exact reuse.append _ _ room) h)
 
 end Bfs
 open Bfs
@@ -148,11 +147,13 @@ theorem linked_bfsFindPath {σ : Type u} [BEq σ] [Hashable σ] [LawfulBEq σ] [
     encoding code = some bytes ∧
     ∀ t ra p marks extra, Called q c t ra x a (row q.ptr marks p starts ⋆ extra)
         (fun t => rowArgs t c p starts.length q.gen q.stamp true) →
-      Execution q c (bfsFindPath q.domain q.succs starts q.target) t ra (entry t) := by
+      Execution q c ⟨x.tail,a⟩ (bfsFindPath q.domain q.succs starts q.target)
+        (row q.ptr marks p starts ⋆ extra) t ra (entry t) := by
   refine ⟨encoded,?_⟩
   intro t ra p marks extra call
   obtain ⟨size,plan⟩ := q.complete starts covered a x zero fresh room fit clear
   have work := Bfs.append q true nz starts covered (by omega) call size
-  exact Execution.chain work (fun _ ret => execute nz plan ret)
+  exact Execution.chain work (fun _ ret => execute nz plan (by
+    rw [Cursor.after_tail];exact (Arena.initial_ok _ _).append starts 0 size) ret)
 
 end GenericLasso.Interned.@ARCH@.Path

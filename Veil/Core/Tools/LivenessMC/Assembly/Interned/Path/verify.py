@@ -17,8 +17,8 @@ from check import image, library
 ROUTINES = [("Pick", "lasso_pick"), ("Enqueue", "lasso_enqueue"), ("Restore", "lasso_restore"),
             ("Bfs", "lasso_bfs")]
 COMMON = ["WitnessPick", "WitnessQueue", "WitnessAppend", "WitnessRestore", "WitnessCursor",
-          "WitnessWindow", "WitnessSearch"]
-PROOFS = [*ROUTINES, ("Search", "lasso_bfsFindPath")]
+          "WitnessWindow", "WitnessSearch", "WitnessReuse"]
+PROOFS = [*ROUTINES, ("Search", "lasso_bfsFindPath"), ("Compose", "lasso_bfs_with_handlers")]
 
 
 def build(arch, out, cross):
