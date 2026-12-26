@@ -1,6 +1,6 @@
 module
 
-public import Trace
+public import PassTrace
 import all Counts
 import all Pass
 import all Lasso.InternNat.Check

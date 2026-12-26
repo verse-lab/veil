@@ -1,4 +1,4 @@
-import Invariant
+import PassInvariant
 import Stem
 import Witness
 import RootList

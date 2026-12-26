@@ -174,6 +174,7 @@ def combined(arch, root, paths):
         ("Boundary", "Child", "BoundaryChild"), ("Boundary", "Expand", "BoundaryExpand"),
         ("Dispatch", "Seen", "DispatchSeen"), ("Boundary", "Parent", "BoundaryParent"),
         ("Boundary", "Begin", "BoundaryBegin"), ("Flush", "Finish", "Finish"), ("Boundary", "Packed", "BoundaryPacked"),
+        ("Loop", "Again", "PassAgain"),
     ]:
         src = out / f"{module}.lean"
         source = HERE / folder / arch / f"{name}.lean.in"
@@ -190,6 +191,7 @@ import DispatchSeen
 import BoundaryPacked
 import BoundaryParent
 import BoundaryBegin
+import PassAgain
 
 open Lean GenericLasso.Interned.{arch} in
 run_meta do
@@ -198,7 +200,7 @@ run_meta do
       ``linked_nonroot, ``linked_push_body, ``linked_restart_body, ``linked_restart,
       ``linked_discard, ``linked_finish, ``linked_skip, ``linked_seen, ``linked_child,
       ``linked_materialize, ``linked_expand_child, ``linked_packed_finish,
-      ``linked_begin, ``linked_parent] do
+      ``linked_begin, ``linked_parent, ``linked_again, ``linked_up] do
     let used ← collectAxioms decl
     unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
       throwError "Unexpected axioms in {{decl}}: {{used}}"
@@ -246,7 +248,13 @@ def main():
                      "Boundary/ResumeMemory", "Boundary/Reuse", "Boundary/ChildMemory",
                      "Boundary/ExpansionMemory", "Flush/Component", "RecordedInv", "Boundary/Slices",
                      "Boundary/Cut", "Boundary/Witness", "Boundary/Stem", "Boundary/RootList", "Boundary/ParentMemory",
-                     "Loop/Trace", "Loop/History", "Loop/Buffer", "Loop/Invariant"):
+                     "Loop/PassTrace", "Loop/PassHistory", "Loop/PassBuffer", "Loop/PassInvariant",
+                     "Loop/PassArena", "Loop/PassControl", "Loop/PassEdgeMemory"):
+            # A common module shadowing an imported library can create a cycle
+            # during .olean loading, before Lean has a chance to diagnose it.
+            for path in shared.split(os.pathsep):
+                if (Path(path) / (Path(name).name + ".olean")).exists():
+                    raise ValueError(f"{name} shadows a compiled module in {path}")
             library.compile_module(HERE / f"{name}.lean", root, shared, quiet=True)
         library.compile_module(HERE / "AuditPass.lean", root, shared)
         jobs = [pool.submit(check, arch, f, root, paths[arch]) for f in PROOFS for arch in targets]

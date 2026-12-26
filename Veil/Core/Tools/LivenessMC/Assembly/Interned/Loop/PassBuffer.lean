@@ -1,6 +1,6 @@
 module
 
-public import History
+public import PassHistory
 import all ParentMemory
 import all Recorded
 import all Lasso.InternNat.Check

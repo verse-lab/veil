@@ -1,6 +1,6 @@
 module
 
-public import Buffer
+public import PassBuffer
 import all ParentMemory
 import all Recorded
 import all Lasso.InternNat.Check
