@@ -25,12 +25,14 @@ MODULES = [
     "Vote", "VoteModel", "Replicate", "ReplicateModel", "Commit", "CommitModel",
     "Receive", "ReceiveModel", "ReceiveEffects", "ReceiveDecode", "Actions",
     "InvariantWord", "InvariantModel", "Validate", "ValidateModel",
+    "Initialize", "InitializeModel",
 ]
 ROUTINES = [
     ("raft_local", "Rows"), ("raft_packets", "Packets"), ("raft_append", "Append"),
     ("raft_elect", "Elect"), ("raft_vote", "Vote"), ("raft_replicate", "Replicate"),
     ("raft_commit", "Commit"), ("raft_receive", "Receive"),
     ("raft_validate", "Validate"),
+    ("raft_init", "Initialize"),
 ]
 
 

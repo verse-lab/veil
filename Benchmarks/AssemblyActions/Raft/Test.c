@@ -10,6 +10,7 @@ extern void test_raft_replicate(size_t);
 extern void test_raft_commit(size_t);
 extern void test_raft_receive(size_t);
 extern void test_raft_validate(size_t);
+extern void test_raft_init(size_t);
 
 int main(int argc, char **argv) {
     assert(argc == 2);
@@ -23,4 +24,5 @@ int main(int argc, char **argv) {
     test_raft_commit(n);
     test_raft_receive(n);
     test_raft_validate(n);
+    test_raft_init(n);
 }
