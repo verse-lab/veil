@@ -65,6 +65,9 @@ inductive Execution (answer : Answer σ μ) (owned : Loop.Region) :
       (fits : c.prior+(a.live.size+a.dead.size) < 2^64) (tail : Loop.Region)
       (ret : Returned t ra c.pass 3 x.frame (wordAt (c.pass+152) (.ofNat 64 (c.prior+(a.live.size+a.dead.size)))
         ⋆ (external m ps ⋆ tail)) u)
+      (stable : ∀ F mem,
+        (wordAt (c.pass+152) (.ofNat 64 (c.prior+(a.live.size+a.dead.size))) ⋆ (F ⋆ tail)) mem →
+          Witness.Readback x a mem ∧ Witness.walk mem c.ptr x.frame (x.step.state::path))
       (readback : Witness.Readback x a u.data.dmem)
       (stem : Witness.walk u.data.dmem c.ptr x.frame (x.step.state::path)) :
       Execution answer owned external m ps t ra used u

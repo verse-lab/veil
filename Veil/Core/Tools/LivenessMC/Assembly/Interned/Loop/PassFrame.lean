@@ -58,19 +58,21 @@ theorem separate_pending (h : Invariant c.d c.cs a (f::fs) bits)
   ac_rfl
 
 theorem separate_found (h : Invariant c.d c.cs a (f::fs) bits)
-    (mask : Nat) (selected : W) (kept S R F : Region) :
+    (mask : Nat) (selected : W) (kept S R : Region) :
     let x := c.closing a f fs bits mask
-    ∃ tail, x.found (c.atSelection h mask selected kept (S ⋆ (R ⋆ F))) =
+    ∃ tail, ∀ F, x.found (c.atSelection h mask selected kept (S ⋆ (R ⋆ F))) =
       wordAt (c.pass+152) (.ofNat 64 (c.prior + (a.live.size+a.dead.size))) ⋆ (F ⋆ tail) := by
   intro x
   have size : (Recorded.materialize a (f::fs)).live.size = a.live.size :=
     congrArg Array.size (Recorded.preserved a _).1
   have count : (Recorded.materialize a (f::fs)).dead = a.dead := (Recorded.preserved a _).2.2.1
+  refine' ⟨_, ?_⟩
+  swap
+  intro F
   simp only [Component.found,atSelection,Component.fields,Cut.data,retainedFrame,extra,size,count]
   repeat rw [sep_comm_l _ (wordAt (c.pass+152) _)]
   rw [sep_comm _ F]
   repeat rw [sep_comm_l _ F]
-  exact ⟨_,sep_comm_l _ _ _⟩
 
 theorem countFits (h : Invariant c.d c.cs a fs bits) :
     c.prior + (a.live.size + a.dead.size) < 2 ^ 64 := by

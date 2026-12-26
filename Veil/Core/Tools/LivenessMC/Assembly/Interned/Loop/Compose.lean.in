@@ -88,7 +88,7 @@ theorem Execution.compose {answer : Answer σ μ} {owned : Loop.Region}
     subst answer
     rw [←pending] at caller ret
     exact .done _ ⟨fits,_,_,caller,current,stop,old,ret⟩
-  | found a x path pass l eq pending _ fits tail ret read stem =>
+  | found a x path pass l eq pending _ fits tail ret _ read stem =>
     subst answer
     rw [←pending] at caller ret
     exact .done _ ⟨fits,_,_,caller,x,path,tail,pass,l,rfl,rfl,ret,read,stem⟩

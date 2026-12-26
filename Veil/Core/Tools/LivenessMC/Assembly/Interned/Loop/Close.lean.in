@@ -104,12 +104,22 @@ theorem continue_component
     obtain ⟨hit,pending,count⟩ := found_pop c h top eq
     rw [c.found_run expand roots m done hit] at result
     obtain ⟨tail,shape⟩ := c.separate_found h mask selected kept (c.unread base roots)
-      R (external m a.pending)
+      R
     refine .found (streettPopF c.cs c.committed a f.val).1 x (fs.map (fun g : Frame σ Nat => g.val.state)) rfl rfl
       (Option.some.inj result).symm pending (by rw [count];exact Nat.le_add_left _ _) (by rw [count];exact c.countFits h)
-      tail ?_ read stem
-    rw [count,←shape]
-    exact ⟨pc,ret,value⟩
+      tail ?_ ?_ read stem
+    · rw [count,←shape]
+      exact ⟨pc,ret,value⟩
+    intro F mem region
+    rw [count,←shape] at region
+    have mem' : (x.found (c.atSelection h mask selected kept (c.unread base roots ⋆ (R ⋆ F))) ⋆ emp) mem := by
+      rw [sep_emp]
+      exact region
+    have actual := (Recorded.component x inv rfl v.valid.covers
+      (fun q _ => (legal q).closed)).1
+    exact ⟨Witness.readback c.cs c.committed (c.split h mask) v h.ranges.2 c.spec selected
+        _ fs (congrArg Prod.fst eq) mem',
+      Witness.stem c.cs c.committed (c.split h mask) v c.spec selected fs actual mem'⟩
   rw [ite_eq_right found] at out
   have pop := select_pop c top found eq
   by_cases none' : selected = 0
