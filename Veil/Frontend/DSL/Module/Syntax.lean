@@ -457,16 +457,16 @@ This will check all invariants and terminate early if a violation is found or
 the maximum depth is reached.
 
 `fingerprintType` picks the type of the state fingerprints that the checker
-stores (default `Nat`: the state's hash cut to 63 bits, `StateFingerprint.ofHashNat`).
-Any type works that has a `StateFingerprint` instance for the state, `Repr`,
-`Inhabited` and `ToJson` instances, and what the seen set needs (see `seenSet`).
+stores (default `Nat`: the state's hash cut to 63 bits, `Lace.StateFingerprint.ofHashNat`).
+Any type works that has a `Lace.StateFingerprint` instance for the state, `Inhabited`
+and `ToJson` instances, and what the seen set needs (see `seenSet`).
 `UInt64` keeps the full hash, but the checker stores each one as a separate heap
 object, so it uses more memory.
 
 `seenSet` picks the map type of the shards of the parallel search's seen set,
 which also records how the search first reached each state, to recover
 counterexample traces. It is a function of the fingerprint type, then of the type
-of the records: the checker uses `seenSet σₕ (LogEntry σₕ κ)` for fingerprints of
+of the records: the checker uses `seenSet σₕ (Lace.LogEntry σₕ κ)` for fingerprints of
 type `σₕ` and labels of type `κ`, which needs a `MapShard` instance. Choose it by
 how much memory the search can spare:
 * `TreeMapShard` (the default), a `Std.TreeMap`, usually takes the least memory. It needs

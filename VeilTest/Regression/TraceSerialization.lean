@@ -107,7 +107,7 @@ inductive Msg (client : Type) where
   | response (dat ses : Nat)
 
 immutable individual oneClient : client
-function chan : Node client → fQueue (Msg client)
+function chan : Node client → SizedQueue (Msg client)
 function inbox : client → Option (Msg client)
 individual message : Option (Msg client)
 function pc : Node client → String
@@ -120,8 +120,8 @@ veil_set_field_representation function Veil.ArrayAsFinmap
 veil_set_field_representation relation Veil.ArrayAsFinset
 
 after_init {
-  chan N := fQueue.empty
-  chan (.client oneClient) := fQueue.empty.enqueue (.response 7 2)
+  chan N := SizedQueue.empty
+  chan (.client oneClient) := SizedQueue.empty.enqueue (.response 7 2)
   inbox C := some (.response 7 2)
   message := some (.response 7 2)
   pc N := "CW"

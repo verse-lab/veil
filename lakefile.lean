@@ -109,6 +109,13 @@ target widgetJsAll pkg : Unit :=
 target widgetJsAllDev pkg : Unit :=
   widgetJsAllTarget pkg (isDev := true)
 
+/-- The verified explicit-state model checker that Veil runs. It must not import `Veil`. -/
+lean_lib «Lace» {
+  globs := #[`Lace, .submodules `Lace]
+  -- As for `Veil` below.
+  platformIndependent := some true
+}
+
 @[default_target]
 lean_lib «Veil» {
   globs := #[`Veil, .submodules `Veil]

@@ -7,13 +7,29 @@ Authors: George Pîrlea
 -/
 public import Lean.Data.Json
 public import Std.Data.HashMap
-public import Veil.Core.Tools.ModelChecker.Concrete.Core
+public import Lace.Core.Monitor
 public import Veil.Util.Histogram
+public import Veil.Util.ValueDisplay
 
 public section
 
 namespace Veil.ModelChecker.Concrete
 open Lean
+
+/-- Statistics for a single action (transition label), for display. -/
+structure ActionStatDisplay extends Lace.ActionStat where
+  /-- The transition label, as its `Display` shows it: for a module's labels, a constructor
+  (`ValueDisplay.ctorJson`), e.g. `send_msg(n=1, m=2)`. -/
+  label : Lean.Json
+  deriving Lean.ToJson, Lean.FromJson, Inhabited
+
+/-- The statistics in `stats`, with each label shown by its `Display`. -/
+def ActionStatDisplay.ofList [Display κ] (stats : List (κ × Lace.ActionStat)) : List ActionStatDisplay :=
+  stats.map fun (label, stat) => { stat with label := Display.display label }
+
+/-- The statistics of the labels in `stats`, with each label shown by its `Display`. -/
+def ActionStatDisplay.ofTable [Lace.LabelTable κ T] [Display κ] (stats : T Lace.ActionStat) : List ActionStatDisplay :=
+  ActionStatDisplay.ofList (Lace.LabelTable.toList (κ := κ) stats)
 
 /-- A single log line with timestamp and source. -/
 structure CompilationLogLine where
@@ -407,64 +423,14 @@ def resetProgressForHandoff (instanceId : Nat) : IO (Option IO.CancelToken) := d
   }
   return some newCancelToken
 
-section Utilities
-
-variable {σ κ σₕ : Type} [fp : StateFingerprint σ σₕ] [LabelTable κ T] [Display κ]
-  [Monad m] [MonadLiftT BaseIO m] [MonadLiftT IO m]
-  (progressInstanceId : Nat)
-
-/-- Report the progress of a search, with `actionStats` the statistics of each label. -/
-@[inline]
-def updateProgressDuringBFS (ctx : BaseSearchContext σ κ σₕ) (actionStats : T ActionStat) (qSize : Nat)
-    (distinctNumState : Nat) : m Unit := do
-  updateModelCheckProgress progressInstanceId
-    ctx.currentFrontierDepth ctx.statesFound distinctNumState qSize
-    (ActionStatDisplay.ofTable (κ := κ) actionStats)
-
--- NOTE: Any attempt to inline these functions might lead to **significant** performance
--- regression, due to certain reason
-
-/-- A thin wrapper around `setViolationFound`.
-    If we found a violation, mark it so handoff is prevented. -/
-def trySetViolationFound (ctx : BaseSearchContext σ κ σₕ) : m Unit := do
-  if let some (.earlyTermination cond) := ctx.finished then
-    if EarlyTerminationReason.isViolation cond then setViolationFound progressInstanceId
-
-def tryUpdateProgressWithNewFrontierDepth (oldFrontierDepth : Nat) (ctx : BaseSearchContext σ κ σₕ)
-    (actionStats : T ActionStat) (qSize distinctNumState : Nat) : m Unit := do
-  if ctx.currentFrontierDepth > oldFrontierDepth then
-    updateProgressDuringBFS progressInstanceId ctx actionStats qSize distinctNumState
-
-inductive SearchPeriodicProgressUpdate where
-  | searchCancelled
-  | noUpdate
-  | updateTime (newtime : Nat)
-
--- FIXME: Use `Option` to unify the two functions?
-def checkCancellationWithPeriodicUpdate (lastUpdateTime updateTimeInterval : Nat)
-  (cancelToken : IO.CancelToken) (ctx : BaseSearchContext σ κ σₕ) (actionStats : T ActionStat)
-  (qSize distinctNumState : Nat) : m SearchPeriodicProgressUpdate := do
-  let now ← IO.monoMsNow
-  if now - lastUpdateTime ≥ updateTimeInterval then
-    if ← shouldStop cancelToken progressInstanceId then
-      return .searchCancelled
-    else
-      updateProgressDuringBFS progressInstanceId ctx actionStats qSize distinctNumState
-      return .updateTime now
-  else
-    return .noUpdate
-
-def checkCancellationWithoutPeriodicUpdate (lastUpdateTime updateTimeInterval : Nat)
-  (cancelToken : IO.CancelToken) : m SearchPeriodicProgressUpdate := do
-  let now ← IO.monoMsNow
-  if now - lastUpdateTime ≥ updateTimeInterval then
-    if ← shouldStop cancelToken progressInstanceId then
-      return .searchCancelled
-    else
-      return .updateTime now
-  else
-    return .noUpdate
-
-end Utilities
+/-- The monitor of a search that runs as the progress instance `instanceId`: the instance shows the
+progress of the search, and the search stops when `cancelToken` is set or a handoff is requested. -/
+@[instance_reducible]
+def progressMonitor [Display κ] (instanceId : Nat) (cancelToken : IO.CancelToken) : Lace.Monitor κ where
+  onProgress diameter statesFound distinctStates queue actionStats :=
+    updateModelCheckProgress instanceId diameter statesFound distinctStates queue
+      (ActionStatDisplay.ofList actionStats)
+  onViolation := setViolationFound instanceId
+  shouldStop := Concrete.shouldStop cancelToken instanceId
 
 end Veil.ModelChecker.Concrete

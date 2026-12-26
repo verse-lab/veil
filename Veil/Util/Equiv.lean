@@ -22,8 +22,8 @@ namespace Veil
 namespace Function
 abbrev Injective (f : α → β) := ∀ ⦃a b⦄, f a = f b → a = b
 
-theorem InjectiveOn_of_Injective {f : α → β} (hf : Function.Injective f) (p : α → Prop) : Function.InjectiveOn f p := by
-  unfold Function.InjectiveOn Function.Injective at * ; grind
+theorem InjectiveOn_of_Injective {f : α → β} (hf : Function.Injective f) (p : α → Prop) : Lace.Function.InjectiveOn f p := by
+  unfold Lace.Function.InjectiveOn Function.Injective at * ; grind
 
 abbrev LeftInverse (g : β → α) (f : α → β) := ∀ a, g (f a) = a
 abbrev RightInverse (g : β → α) (f : α → β) := LeftInverse f g

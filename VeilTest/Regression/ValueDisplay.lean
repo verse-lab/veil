@@ -230,14 +230,14 @@ run_cmd do
 
 /-! A queue shows its FIFO contents, independently of how they are split between front and back. -/
 run_cmd do
-  let q := fQueue.empty.enqueue (1 : Nat) |>.enqueue 2 |>.enqueue 3
+  let q := SizedQueue.empty.enqueue (1 : Nat) |>.enqueue 2 |>.enqueue 3
   let (_, rest) := q.dequeueD
   let q' := rest.enqueue 4
   unless toJson q' == toJson ([2, 3, 4] : List Nat) && reprStr q' == "[2, 3, 4]" do
     throwError "queue display must preserve FIFO order"
-  unless toJson q' == toJson (fQueue.ofList [2, 3, 4]) do
+  unless toJson q' == toJson (SizedQueue.ofList [2, 3, 4]) do
     throwError "queue display must be independent of its front/back layout"
-  unless toJson (fQueue.empty : fQueue Nat) == Json.arr #[] do
+  unless toJson (SizedQueue.empty : SizedQueue Nat) == Json.arr #[] do
     throwError "empty queue must display as an empty sequence"
 
 /-! The text of traces renders the tags in set notation, nested anywhere; other JSON reads as `[…]`
