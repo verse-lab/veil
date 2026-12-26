@@ -28,7 +28,7 @@ def reg : Reg64 → Nat
 def le32 (x : Nat) : List UInt8 :=
   [x.toUInt8, (x >>> 8).toUInt8, (x >>> 16).toUInt8, (x >>> 24).toUInt8]
 
-/-- REX.W, opcode, ModR/M, optional SIB and optional positive disp8. -/
+/-- REX.W, opcode, ModR/M, optional SIB and optional positive disp8 or disp32. -/
 def modRM (op : UInt8) (r : Nat) (dst : RegOrMem .W64) : Option (List UInt8) := do
   let rex := 0x48 + (r / 8) * 4
   let middle := (r % 8) * 8
@@ -39,9 +39,9 @@ def modRM (op : UInt8) (r : Nat) (dst : RegOrMem .W64) : Option (List UInt8) := 
   | .mem ⟨some (.reg base), idx, .int64 disp⟩ =>
     let b := reg base
     let d := disp.toBitVec.toNat
-    guard (d < 128 && (d != 0 || b % 8 != 5))
-    let middle := if d == 0 then middle else middle + 0x40
-    let suffix := if d == 0 then [] else [d.toUInt8]
+    guard (d < 2^31 && (d != 0 || b % 8 != 5))
+    let middle := if d == 0 then middle else middle + (if d < 128 then 0x40 else 0x80)
+    let suffix := if d == 0 then [] else if d < 128 then [d.toUInt8] else le32 d
     let rex := rex + b / 8
     match idx with
     | none =>
