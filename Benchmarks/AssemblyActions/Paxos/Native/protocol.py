@@ -87,7 +87,9 @@ def prove(arch,root,paths,exe):
     dispatch.prove_embeddings(arch,model,routines,symbols,out,local)
     dispatch.prove_wrapper(arch,out,local)
     for module in ['Execution','Control','ControlABI','ControlCheck','ControlCache',
-                   'ControlApply','ControlFinish','ControlMemory']:
+                   'ControlApply','ControlFinish','ControlMemory','ControlDeliver',
+                   'ControlHeader','ControlExpand','ControlRefresh','ControlChoose',
+                   'ControlResponse']:
         source = out / (module+'.lean')
         source.write_text(fused.render(arch,module))
         fused.library.compile_module(source,out,local,quiet=module!='Execution')

@@ -1,0 +1,100 @@
+module
+
+public import ControlExpand
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Controller
+open GenericLace.Native GenericLace.Native.Snapshots GenericLace.Native.@ISA@
+open GenericLace.Native.Snapshots.@ISA@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Input Snapshot
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+structure Cache where
+  header : Header
+  stable : List Slot
+  stop : W
+  parent : W
+  spare : List Row
+
+def Cache.heap (c : Cache) (orig : MachineData) (d : Domain) (r : Runtime) (parent : W)
+    (ss : List Slot) (xs : List Row) (F : Input.Heap) :=
+  arena orig d r parent ss xs c.header c.stable c.stop c.parent c.spare F
+
+def Cache.updated (d : Domain) (parent : W) (ss : List Slot) (xs ys spare : List Row) : Cache :=
+  ⟨Controller.header parent ss xs, ss, endAt d.first ys, parent, overwritten spare ys⟩
+
+def good (ok safe : W) : Prop := ok ≠ 0 ∧ safe ≠ 0
+
+/-- A cache miss requires no information about the old parent. A hit
+points at the unchanged current snapshot whose two checks succeeded. -/
+def Cache.Agrees (c : Cache) (d : Domain) (parent : W) (ss : List Slot) (xs ys : List Row)
+    (ok safe : W) : Prop :=
+  c.parent = parent → good ok safe ∧ c = updated d parent ss xs ys c.spare
+
+variable (tail : Program) [Kraken.WellFormedLayout (prog (provider tail))]
+variable {orig : MachineData} {r : Runtime} {d : Domain} {parent ok safe : W}
+  {ss : List Slot} {xs ys : List Row} {c : Cache} {F : Input.Heap}
+  {m : Mem 64} {t : MachineState}
+
+def Expanded (orig : MachineData) (r : Runtime) (d : Domain) (parent : W)
+    (ss : List Slot) (xs ys spare : List Row) (F : Input.Heap) (t : MachineState) :=
+  ∃ m, Current tail orig r parent m @pc:paxos_cached@ t ∧
+    (Cache.updated d parent ss xs ys spare).heap orig d r parent ss xs F m
+
+def Failed (orig : MachineData) (r : Runtime) (d : Domain) (parent : W)
+    (ss : List Slot) (xs : List Row) (c : Cache) (F : Input.Heap) (t : MachineState) :=
+  ∃ m, At tail orig r m @pc:model_bad@ t ∧
+    arena orig d r parent ss xs (header parent ss xs) ss c.stop c.parent c.spare F m
+
+/-- At the actual model entry, check TypeOK and Consistency and fill
+the ordered change list. A subsequent call can reuse that same list
+without recomputing it. -/
+theorem refresh {qs : List Agreement.Members} {ls : List Action} {pars : Parameters}
+    (ready : CallReady orig) (ptrs : Pointers r parent F)
+    (fits : ss.length < 2 ^ 64) (len : c.stable.length = ss.length)
+    (votingValid : (voting d r parent ss xs qs).Valid)
+    (viewValid : (view d r parent ss xs pars).Valid ls)
+    (space : pars.capacity xs.length ls ≤ c.spare.length)
+    (copy : MapsABI (provider tail) Protocol.copy ss ss ok)
+    (check : ConsistencyABI (provider tail) xs qs safe)
+    (expand : ExpandABI (provider tail) ls pars xs ys)
+    (correct : c.Agrees d parent ss xs ys ok safe)
+    (mem : c.heap orig d r parent ss xs F m)
+    (start : Current tail orig r parent m @pc:model_next@ t) :
+    Run tail t (fun u =>
+      (good ok safe ∧ Expanded tail orig r d parent ss xs ys c.spare F u) ∨
+      (¬ good ok safe ∧ Failed tail orig r d parent ss xs c F u)) := by
+  have read := (reads ptrs mem).2.2.2
+  refine eventually_trans _ _ _ _ (cache tail read start) ?_
+  intro u loaded
+  by_cases hit : c.parent = parent
+  · rw [ite_eq_left hit] at loaded
+    refine .done _ (.inl ⟨(correct hit).1,_,loaded,?_⟩)
+    rw [← (correct hit).2]
+    exact mem
+  rw [ite_eq_right hit] at loaded
+  refine eventually_trans _ _ _ _ (copyCall tail ready fits len copy mem loaded) ?_
+  rintro a ⟨_,result,applied⟩
+  refine eventually_trans _ _ _ _ (typeOK tail (reads ptrs applied).1 result) ?_
+  intro b voted
+  by_cases invalid : ok = 0
+  · rw [ite_eq_left invalid] at voted
+    exact .done _ (.inr ⟨fun h => h.1 invalid,_,voted,applied⟩)
+  rw [ite_eq_right invalid] at voted
+  refine eventually_trans _ _ _ _ (voteCall tail ready votingValid check applied voted) ?_
+  rintro e ⟨_,cons,scanned⟩
+  obtain ⟨ctx,_,first,_⟩ := reads ptrs scanned
+  refine eventually_trans _ _ _ _ (consistency tail first ctx cons) ?_
+  intro b armed
+  by_cases violation : safe = 0
+  · rw [ite_eq_left violation] at armed
+    exact .done _ (.inr ⟨fun h => h.2 violation,_,armed,scanned⟩)
+  rw [ite_eq_right violation] at armed
+  exact eventually_weaken _ _ _ _ (fun _ done => .inl ⟨⟨invalid,violation⟩,done⟩)
+    (expandCall tail ready ptrs viewValid space expand scanned armed)
+
+end PaxosNative.@ISA@.Controller

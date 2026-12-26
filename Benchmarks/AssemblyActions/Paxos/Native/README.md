@@ -61,8 +61,17 @@ checks that each function has the same directives, labels, addresses
 and instruction sizes in that image as in its standalone proof. The theorem covers initialization, the two
 invariants, the ordered list of labeled successors and construction
 of each successor. The generic interner has its own `linked_table`
-theorem. The composition of those calls through the assembly controller
-and the C setup are still outside these proofs.
+theorem.
+
+[ControlResponse.lean.in](ControlResponse.lean.in) proves how the assembly
+controller uses these calls for one request. It checks both invariants on
+a new parent and expands its changes once. Subsequent requests read the
+same changes from scratch memory. The controller either reports a failed
+invariant, reports the end of the sequence, or writes a complete destination
+snapshot in the shared interner format. This proof assumes the four
+model function contracts and sufficient space for scratch and destination
+buffers. The C setup and the search over successive requests are outside
+this theorem.
 
 ## Full transition enumeration
 
