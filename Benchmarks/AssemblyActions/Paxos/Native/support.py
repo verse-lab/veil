@@ -11,7 +11,7 @@ import image
 import library
 
 
-def build(arch, out, cross, module):
+def build(arch, out, cross, module, protocol=None):
     name = "paxos_" + module.lower()
     src = HERE / arch / (module.lower()+".s")
     body = image._actions(src,arch)
@@ -24,13 +24,13 @@ def build(arch, out, cross, module):
         flags.extend(["--target=aarch64-linux-gnu", f"--sysroot={cross}",
                       f"--gcc-toolchain={cross / 'usr'}", "-static"])
     subprocess.run(["clang", *flags, asm, HERE / f"{module}Test.c", "-o", exe], check=True)
-    image.bind(arch, exe, out, name, body, src)
+    image.bind(arch, protocol or exe, out, name, body, src)
     source = out / 'LaceImage.lean'
     (out / (module+"Image.lean")).write_text(source.read_text().replace('LaceImage',module+"Image"))
     return exe
 
 
-def verify(arch, root, paths, cross, qemu):
+def verify(arch, root, paths, cross, qemu, protocol=None):
     out = root / (arch+'State')
     out.mkdir()
     paths = os.pathsep.join([str(out), str(root), paths])
@@ -40,7 +40,7 @@ def verify(arch, root, paths, cross, qemu):
         ('Consistent', ['ConsistentVote', 'ConsistentMembers', 'ConsistentQuorum',
                         'ConsistentScan', 'ConsistentLink']),
     ]:
-        exe = build(arch,out,cross,module)
+        exe = build(arch,out,cross,module,protocol)
         subprocess.run([*([qemu] if cross else []),exe],check=True)
         library.compile_module(out / f"{module}Image.lean", out, paths, quiet=True)
         for unit in units:

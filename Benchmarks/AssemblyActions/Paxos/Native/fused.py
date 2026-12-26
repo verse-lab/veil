@@ -48,7 +48,7 @@ def code(arch):
     return read('expand') + respond + request + vote
 
 
-def build(arch, out, cross):
+def build(arch, out, cross, protocol=None):
     asm, exe = out / 'expand.s', out / 'expand'
     body = code(arch)
     asm.write_text('.text\n.balign 4\n.globl paxos_expand\n.type paxos_expand,%function\n' +
@@ -59,7 +59,7 @@ def build(arch, out, cross):
         flags.extend(['--target=aarch64-linux-gnu', f'--sysroot={cross}',
                       f"--gcc-toolchain={cross / 'usr'}", '-static'])
     subprocess.run(['clang', *flags, asm, HERE / 'ExpandTest.c', '-o', exe], check=True)
-    image.bind(arch, exe, out, 'paxos_expand', body, asm)
+    image.bind(arch, protocol or exe, out, 'paxos_expand', body, asm)
     source = out / 'LaceImage.lean'
     (out / 'ExpandImage.lean').write_text(source.read_text().replace('LaceImage','ExpandImage'))
     return exe
@@ -122,11 +122,11 @@ def render(arch, module):
     return re.sub(r"@\{(.*?)\|(.*?)\}@", lambda m: m[1] if x else m[2], text, flags=re.DOTALL)
 
 
-def verify(arch, root, paths, cross, qemu):
+def verify(arch, root, paths, cross, qemu, protocol=None):
     out = root / (arch + 'Expand')
     out.mkdir()
     paths = os.pathsep.join([str(out), str(root), paths])
-    exe = build(arch, out, cross)
+    exe = build(arch, out, cross, protocol)
     subprocess.run([*([qemu] if cross else []), exe], check=True)
     library.compile_module(out / 'ExpandImage.lean', out, paths, quiet=True)
     for name in ('FusedResponses', 'FusedRequest', 'FusedReply', 'FusedAllowed', 'Carry', 'Single', 'Domain', 'Moves', 'Cases', 'Iterate', 'Enter', 'Exit', 'ExpandLink', 'FusedAudit'):

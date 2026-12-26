@@ -14,6 +14,7 @@ import image
 import library
 import fused
 import support
+import protocol
 
 ROUTINES = ["responses", "request", "allowed"]
 
@@ -96,10 +97,14 @@ def main():
     for name in ("Rows", "Responses", "Allowed", "PaxosRows", "Tally", "Quorum", "Batch", "Expand", "ExpandMemory", "ExpandStack",
                  "Maps", "MapsModel", "Insert", "InsertModel", "Consistent", "ConsistentModel"):
         library.compile_module(HERE / f"{name}.lean", root, common_paths, quiet=True)
+    protocol.prepare(root,common_paths)
+    counts = protocol.reference(common_paths)
     for isa, cross in targets.items():
         verify(isa, root, paths[isa], cross, args.qemu)
-        fused.verify(isa, root, paths[isa], cross, args.qemu)
-        support.verify(isa, root, paths[isa], cross, args.qemu)
+        exe = protocol.verify(isa,root,paths[isa],cross,args.qemu,counts)
+        fused.verify(isa, root, paths[isa], cross, args.qemu, exe)
+        support.verify(isa, root, paths[isa], cross, args.qemu, exe)
+        protocol.prove(isa,root,paths[isa],exe)
 
 
 if __name__ == "__main__":

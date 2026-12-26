@@ -29,6 +29,40 @@ against those bytes and proves the ABI calls in Kraken. The audit rejects
 dependencies beyond `propext`, `Classical.choice` and `Quot.sound`. The output
 prints the build directory containing the binaries and rendered proof files.
 
+## Running the linked checker
+
+The same driver also produces `X64Full/paxos` and `Arm64Full/paxos`
+under the printed build directory. The arguments specify the number of
+acceptors and values, the Veil `maxBallot` parameter, the state capacity
+and the arena size in MiB. For example, from that directory run
+
+```sh
+X64Full/paxos 3 2 1 10000 8
+```
+
+[Run.c](Run.c) allocates storage, enumerates the independent runtime
+parameter domains, initializes the first snapshot via `paxos_maps`
+and `lace_intern`, and calls Lace. The entire search runs in assembly.
+The model controller ([x86-64](X64/model.s), [ARM64](Arm64/model.s))
+checks the two invariants and expands each parent once. It then
+materializes one child at a time for the shared snapshot interner.
+Each snapshot contains the message count, all acceptor map entries and
+the ordered message array. The executable reports exhaustion separately
+from an invariant violation. The time it prints excludes setup.
+
+[Reference.lean](Reference.lean) independently enumerates the original
+model from its initial states. [protocol.py](protocol.py) compares the
+number of distinct states for four runtime configurations, including
+3,921 states for the command above. It also checks both forms of
+exhaustion. [Execution.lean.in](Execution.lean.in) proves `linked_model`
+for the actual function images extracted from the checker executable
+and checks the encoding of the complete assembly image, including the
+controller and FIFO. The theorem covers initialization, the two
+invariants, the ordered list of labeled successors and construction
+of each successor. The generic interner has its own `linked_table`
+theorem. The composition of those calls through the assembly controller
+and the C setup are still outside these proofs.
+
 ## Full transition enumeration
 
 The same driver also checks `paxos_expand` in the `X64Expand` and `Arm64Expand`
@@ -111,8 +145,8 @@ For the individual routines, [Quorum.lean](Quorum.lean) enumerates action labels
 choices of value, quorum and selected acceptor set. [PaxosRows.lean](PaxosRows.lean)
 describes the encoding of input arrays and decoding of successors. These
 operations are represented by Lean functions in the proof. The C tests invoke
-the individual functions directly. This benchmark does not yet link their
-calls into a native state-space search.
+the individual functions directly. The full executable uses the fused
+expansion routine described above.
 
 A message or successor row occupies five 64-bit words giving its tag, ballot,
 acceptor key, prior ballot and optional value key. Tags 1, 2, 3 and 4 stand for
