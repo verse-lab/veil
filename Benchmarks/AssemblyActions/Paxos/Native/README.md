@@ -29,7 +29,27 @@ against those bytes and proves the ABI calls in Kraken. The audit rejects
 dependencies beyond `propext`, `Classical.choice` and `Quot.sound`. The output
 prints the build directory containing the binaries and rendered proof files.
 
-## What runs in assembly
+## Full transition enumeration
+
+The same driver also checks `paxos_expand` in the `X64Expand` and `Arm64Expand`
+directories. This function takes a [model descriptor](Expand.h), selects
+labels, enumerates values, quorums and selected acceptor sets in nested
+loops, and writes the successor changes from all four actions. The domain
+lists are independent inputs. There is no precomputed Cartesian product,
+enabled-action list or table of transitions. Each label node stores its
+kind and a ballot or pointer to the current acceptor slot.
+
+[Expand.lean](Expand.lean) proves that decoding these rows, including
+the action labels read directly from the rows, gives exactly the ordered
+transitions of the original Veil model. [ExpandMemory.lean](ExpandMemory.lean)
+describes the read-only input and disjoint output storage. The linked-byte
+proofs for the three inner loops are checked against the combined image.
+The proof of their composition with the outer enumeration and procedure
+entry and exit is in progress. [ExpandTest.c](ExpandTest.c) compares the
+executable against an independent implementation of the original ballot
+condition for 8,192 randomized expansion requests.
+
+## Individual assembly routines
 
 | Function | Inputs | Result |
 | --- | --- | --- |
@@ -44,7 +64,7 @@ function for the candidate combinations.
 
 ## What remains in Lean
 
-[Quorum.lean](Quorum.lean) enumerates action labels and the outer Phase 2a
+For the individual routines, [Quorum.lean](Quorum.lean) enumerates action labels and the outer Phase 2a
 choices of value, quorum and selected acceptor set. [PaxosRows.lean](PaxosRows.lean)
 describes the encoding of input arrays and decoding of successors. These
 operations are represented by Lean functions in the proof. The C tests invoke

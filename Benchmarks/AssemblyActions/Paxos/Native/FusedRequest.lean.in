@@ -1,0 +1,31 @@
+theorem attempt (s : MachineData) (p tag b v dst : W)
+    (xs spare : List Row) (R : Mem 64 → Prop) (capacity : 1 ≤ spare.length)
+    (short : xs.length < 2 ^ 64) (read : ReadRows s.dmem p xs)
+    (hp : ArgU64 s p) (hn : s.regs.@R1@.toBitVec = .ofNat 64 xs.length)
+    (ht : s.regs.@R2@.toBitVec = tag) (hb : s.regs.@R3@.toBitVec = b)
+    (hv : s.regs.@R4@.toBitVec = v) (hd : s.regs.@R5@.toBitVec = dst)
+    (mem : (rowsAt dst spare ⋆ R) s.dmem) :
+    let ys := request tag b v xs
+    Eventually (step1 (Kraken.Layout.apply code layout.toLayout)) (fun t =>
+      t.pc = (Kraken.Layout.apply code layout.toLayout).addrOf @pc:request_end@ ∧
+        GenericLace.Native.@ISA@.frame s t.data ∧ t.data.regs.@R2@.toBitVec = tag ∧
+        t.data.regs.@R5@.toBitVec = endAt dst ys ∧
+        (rowsAt dst (ys ++ spare.drop ys.length) ⋆ R) t.data.dmem)
+      ⟨s, (Kraken.Layout.apply code layout.toLayout).addrOf @pc:paxos_request@⟩ := by
+  cases spare with
+  | nil => simp at capacity
+  | cons z zs =>
+    rw [rowsAt, sep_assoc] at mem
+    refine eventually_trans _ _ _ _ (beginScan s p tag b v dst xs short read hp hn ht hb hv hd) ?_
+    intro u start
+    refine eventually_trans _ _ _ _ (finish s tag b v dst z xs _ mem u start) ?_
+    rintro ⟨a,pc⟩ ⟨out, ⟨hpc, hm, fr, kind, _, _, value⟩, post⟩
+    dsimp only at hpc hm kind value
+    subst pc out
+    sym only => kstep 1; tactic =>
+    refine .done _ ⟨rfl, fr, kind, value, ?_⟩
+    unfold request at post ⊢
+    split <;> simp_all only [ite_true, ite_false, List.headD_nil, List.headD_cons, List.length_nil, List.length_cons,
+      List.drop_zero, List.drop_succ_cons, List.nil_append, List.cons_append, rowsAt, sep_assoc]
+
+end PaxosNative.@ISA@.Fused.Request

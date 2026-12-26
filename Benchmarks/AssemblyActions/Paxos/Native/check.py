@@ -12,6 +12,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[3] / "Veil/Core/Tools/Assembly"))
 import image
 import library
+import fused
 
 ROUTINES = ["responses", "request", "allowed"]
 
@@ -91,10 +92,11 @@ def main():
     for name in ("PaxosPrepare", "PaxosResponder", "PaxosPropose", "PaxosPrepareSpec",
                  "PaxosResponderSpec", "PaxosProposeSpec", "PaxosScan"):
         library.compile_module(HERE.parent / f"{name}.lean", root, common_paths, quiet=True)
-    for name in ("Rows", "Responses", "Allowed", "PaxosRows", "Tally", "Quorum"):
+    for name in ("Rows", "Responses", "Allowed", "PaxosRows", "Tally", "Quorum", "Expand", "ExpandMemory"):
         library.compile_module(HERE / f"{name}.lean", root, common_paths, quiet=True)
     for isa, cross in targets.items():
         verify(isa, root, paths[isa], cross, args.qemu)
+        fused.verify(isa, root, paths[isa], cross, args.qemu)
 
 
 if __name__ == "__main__":
