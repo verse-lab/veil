@@ -1,6 +1,7 @@
 module
 
 public import Veil.Core.Tools.LivenessMC.Runtime
+public import Veil.Core.Tools.LivenessMC.Assembly.Packed
 import Std.Data.DHashMap.Internal.Index
 
 /-!
@@ -16,7 +17,7 @@ open Lasso
 open Lasso.InternNat (IdTable Vertex)
 
 /-- Native entry point for one search or one dispatch by lasso_branches. -/
-abbrev Invoke := Array UInt64 → (Array UInt64 → IO (Array UInt64)) → IO (Array UInt64)
+abbrev Invoke := Array UInt64 → (Array UInt64 → IO ByteArray) → IO (Array UInt64)
 
 namespace Rows
 
@@ -73,14 +74,21 @@ private def Keys.read (keys : Keys V) (words : Words) (i : Nat) : IO V := do
       | throw <| IO.userError "Lasso assembly returned an unknown product vertex"
     return v
 
-private def Keys.write (keys : Keys V) (words : Words) (v : V) (skipUnknown := false) : IO Words := do
+@[inline] private def pushVertex (a : ByteArray) (v : Vertex) : ByteArray :=
+  pushWord (pushWord a v.1.toUInt64) v.2.toUInt64
+
+@[inline] private def pushEdge (a : ByteArray) (v : V) (options : Nat) (marks : Std.HashSet Nat) :=
+  let a := pushWord a (Std.DHashMap.Internal.scrambleHash (hash v))
+  pushWord (pushWord a options.toUInt64) (marksToBitmask marks).toUInt64
+
+private def Keys.write (keys : Keys V) (words : ByteArray) (v : V) (skipUnknown := false) : IO ByteArray := do
   match keys with
   | .pairs h =>
     let v := cast h v
     unless fits v do throw <| IO.userError tooLarge
-    return pushPair words v
+    return pushVertex words v
   | .numbered ids =>
-    if let some id := ids.ids[v]? then return words.push id.toUInt64
+    if let some id := ids.ids[v]? then return pushWord words id.toUInt64
     if skipUnknown then return words
     throw <| IO.userError "Lasso assembly lost a witness vertex"
 
@@ -111,36 +119,36 @@ private def config (task : Task V τ) (keys : Keys V) : IO (Words × Keys V) := 
 controller filters to the candidate after receiving this row. Dispatch on
 the representation once per expansion, outside the successor loop. -/
 private def expand (task : Task V τ) (request : Words) (db : Keys V × τ) :
-    Except String Words × (Keys V × τ) := Id.run do
+    Except String ByteArray × (Keys V × τ) := Id.run do
   let (keys, state) := db
   match keys with
   | .pairs h =>
     let source := (request[1]!.toNat, request[2]!.toNat)
     let ((targets, marks, options), state) := task.expand state (cast h.symm source) request[3]!.toNat
-    let mut words := Array.emptyWithCapacity (targets.size * 5)
+    let mut words := ByteArray.emptyWithCapacity (targets.size * 40)
     for dst in targets, ms in marks, i in [:targets.size] do
       let dst := cast h dst
       unless fits dst do return (.error tooLarge, .pairs h, state)
-      let head := pushHash (pushPair words dst) dst
-      words := (head.push (options.getD i 0).toUInt64).push (marksToBitmask ms).toUInt64
+      let head := pushVertex words dst
+      words := pushEdge head dst (options.getD i 0) ms
     return (.ok words, .pairs h, state)
   | .numbered vertices =>
     let some v := vertices.states[request[1]!.toNat]?
       | return (.error "Lasso assembly requested an unknown source", .numbered vertices, state)
     let ((targets, marks, options), state) := task.expand state v request[2]!.toNat
     let mut ids := vertices
-    let mut words := Array.emptyWithCapacity (targets.size * 4)
+    let mut words := ByteArray.emptyWithCapacity (targets.size * 32)
     for dst in targets, ms in marks, i in [:targets.size] do
       let (id, updated) := ids.intern dst
       ids := updated
-      let head := pushHash (words.push id.toUInt64) dst
-      words := (head.push (options.getD i 0).toUInt64).push (marksToBitmask ms).toUInt64
+      let head := pushWord words id.toUInt64
+      words := pushEdge head dst (options.getD i 0) ms
     return (.ok words, .numbered ids, state)
 
 /-- Freeze the graph at a hit. Streett and Dijkstra use different initial
 hash set capacities when materializing the SCC, which affects root order. -/
 private def prepare (task : Task V τ) (keys : Keys V) (state : τ) (request : Words) :
-    IO (Words × Snapshot V) := do
+    IO (ByteArray × Snapshot V) := do
   let width := keys.width
   let start := 3 + width -- tag, committed, selected and anchor
   let size := (request.size - start) / width
@@ -148,27 +156,28 @@ private def prepare (task : Task V τ) (keys : Keys V) (state : τ) (request : W
   for i in [:size] do
     component := component.insert (← keys.read request (start + width * i))
   let snapshot := task.snapshot state request[1]!.toNat request[2]!.toNat component.contains
-  let mut roots := #[snapshot.count.toUInt64]
+  let mut roots := pushWord (ByteArray.emptyWithCapacity (8 * (1 + width * size))) snapshot.count.toUInt64
   for v in component.toList do
     roots ← keys.write roots v
   return (roots, snapshot)
 
-private def path (keys : Keys V) (snapshot : Snapshot V) (request : Words) : IO Words := do
+private def path (keys : Keys V) (snapshot : Snapshot V) (request : Words) : IO ByteArray := do
   let source ← keys.read request 1
   match request[0]! with
   | 2 =>
-    let mut row := #[]
+    let mut row := ByteArray.empty
     for (dst, marks) in snapshot.cycle source do
-      row := ((← keys.write row dst).push marks.toUInt64).push (marks >>> 64).toUInt64
+      row := pushWord (pushWord (← keys.write row dst) marks.toUInt64) (marks >>> 64).toUInt64
     return row
   | 3 =>
-    let mut row := #[]
+    let mut row := ByteArray.empty
     for dst in snapshot.ambient source do
       row ← keys.write row dst (skipUnknown := true)
     return row
   | 4 =>
     let target ← keys.read request (1 + keys.width)
-    return snapshot.checkEdge source target (request[1 + 2 * keys.width]! == 1)
+    let result := snapshot.checkEdge source target (request[1 + 2 * keys.width]! == 1)
+    return result.foldl pushWord (ByteArray.emptyWithCapacity (8 * result.size))
   | _ => throw <| IO.userError "Lasso assembly sent an unknown witness query"
 
 private def search (invoke : Invoke) (task : Task V τ) (initial : τ)

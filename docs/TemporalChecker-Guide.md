@@ -59,7 +59,8 @@ Both use assembly to reconstruct a counterexample. Veil projects the
 result back to the original model states.
 
 The [compiled adapter](../Veil/Core/Tools/LivenessMC/Assembly/Interned/Compiled/README.md)
-grows storage during exploration. On the Streett route, each successor
+grows storage during exploration. Each expansion sends the search one
+packed row of successors. On the Streett route, each successor
 identifies both a model state and a state of the property automaton.
 The search uses those two numbers directly, so the model need not assign
 another ID to each pair. The crossing route still assigns IDs to its

@@ -2,6 +2,10 @@
    the machine code nor a callback retains a pointer into Lean's heap. */
 #include <lean/lean.h>
 
+#if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+#error "Lasso packed rows require a little-endian host"
+#endif
+
 typedef struct {
     lean_object *invoke, *error;
     Word *data;
@@ -29,7 +33,13 @@ static int veil_lasso_query(void *ctx, const Word *request, size_t n, const Word
         return 0;
     }
     lean_object *arr = lean_io_result_take_value(r);
-    size_t count = lean_array_size(arr);
+    size_t bytes = lean_sarray_size(arr);
+    if (bytes % sizeof(Word)) {
+        lean_dec(arr);
+        model->error = veil_lasso_error("Lasso assembly received an incomplete model word");
+        return 0;
+    }
+    size_t count = bytes / sizeof(Word);
     if (count > model->capacity) {
         Word *buf = count <= SIZE_MAX / sizeof(Word) ? realloc(model->data, count * sizeof(Word)) : NULL;
         if (!buf) {
@@ -40,8 +50,7 @@ static int veil_lasso_query(void *ctx, const Word *request, size_t n, const Word
         model->data = buf;
         model->capacity = count;
     }
-    for (size_t i = 0; i < count; ++i)
-        model->data[i] = lean_unbox_uint64(lean_array_get_core(arr, i));
+    if (bytes) memcpy(model->data, lean_sarray_cptr(arr), bytes);
     lean_dec(arr);
     *data = model->data;
     *len = count;

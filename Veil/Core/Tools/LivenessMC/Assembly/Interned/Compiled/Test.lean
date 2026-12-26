@@ -36,6 +36,23 @@ private def same : EmptinessResult (Nat × Nat) → EmptinessResult (Nat × Nat)
   | .nonEmpty s l, .nonEmpty t r => s == t && l == r
   | _, _ => false
 
+-- Exercise arbitrary bit patterns and verify that the bridge refuses a
+-- partial word before interpreting it as an empty successor row.
+private def checkPacking (invoke : Invoke) : IO Unit := do
+  let hash : UInt64 := 0x7ff0000000000001
+  let config := #[4, 1, 2, 0, 0, 0, 0, 0, 0, hash]
+  let row := #[0, 0, hash, 0, 0].foldl Rows.pushWord (ByteArray.emptyWithCapacity 40)
+  unless row.size == 40 && row.extract 16 24 == ⟨#[1,0,0,0,0,0,240,127]⟩ do
+    throw <| IO.userError "Lasso changed a 64-bit successor field"
+  let extended := Rows.pushWord row 0xffffffffffffffff
+  unless extended.size == 48 && extended.extract 0 40 == row &&
+      (extended.extract 40 48).toUInt64LE! == 0xffffffffffffffff do
+    throw <| IO.userError "Growing a shared Lasso row changed its contents"
+  let answer ← invoke config fun _ => pure row
+  unless answer == #[0, 1] do throw <| IO.userError "Lasso lost a packed successor"
+  if let .ok _ ← (invoke config fun _ => pure (row.push 0)).toBaseIO then
+    throw <| IO.userError "Lasso accepted a partial successor word"
+
 -- Each root stutters. State 0 gets system ID 256, on the second page.
 -- It violates X p and appears at three different automaton states in the stem.
 private def checkPairs : IO Unit := do
@@ -55,6 +72,7 @@ private def checkPairs : IO Unit := do
     throw <| IO.userError "Lasso lost a product state or changed the stuttering witness"
 
 def main : IO Unit := do
+  checkPacking native
   checkPairs
   let mut crossing := 0
   let rechecked ← IO.mkRef 0
