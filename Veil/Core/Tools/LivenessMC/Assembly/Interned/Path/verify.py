@@ -17,7 +17,8 @@ from check import image, library
 ROUTINES = [("Pick", "lasso_pick"), ("Enqueue", "lasso_enqueue"), ("Restore", "lasso_restore"),
             ("Bfs", "lasso_bfs"), ("Stitch", "lasso_stitch"), ("Probe", "lasso_probe"), ("Emit", "lasso_emit")]
 COMMON = ["WitnessPick", "WitnessQueue", "WitnessAppend", "WitnessRestore", "WitnessCursor",
-          "WitnessWindow", "WitnessSearch", "WitnessReuse", "WitnessStitch", "WitnessControl", "WitnessCapacity", "WitnessSteps", "WitnessProbe", "WitnessEmit"]
+          "WitnessWindow", "WitnessSearch", "WitnessReuse", "WitnessStitch", "WitnessControl", "WitnessCapacity", "WitnessSteps", "WitnessProbe", "WitnessEmit",
+          "WitnessResult", "WitnessFair", "WitnessValidate"]
 PROOFS = [*ROUTINES, ("Search", "lasso_bfsFindPath"), ("Compose", "lasso_bfs_with_handlers"),
           ("Route", "lasso_stitchCycleAt")]
 
@@ -60,12 +61,12 @@ def verify(arch, root, paths, cross, qemu):
     for stem, _ in PROOFS:
         library.compile_module(out / f"Path{stem}.lean", out, paths, quiet=True)
     names = ", ".join(f"``linked_{name.removeprefix('lasso_')}" for _, name in PROOFS)
-    imports = "".join(f"import Path{stem}\n" for stem, _ in PROOFS)
+    imports = "import WitnessValidate\n" + "".join(f"import Path{stem}\n" for stem, _ in PROOFS)
     src = out / "AuditPath.lean"
     src.write_text(imports + f"""
-open Lean GenericLasso.Interned.{arch}.Path in
+open Lean GenericLasso.Interned.{arch}.Path GenericLasso.Interned.Path in
 run_meta do
-  for decl in [{names}] do
+  for decl in [{names}, ``Stitch.Snapshot.result_eq, ``Validate.check_iff] do
     let used ← collectAxioms decl
     unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
       throwError "Unexpected axioms in {{decl}}: {{used}}"
@@ -91,6 +92,7 @@ def main():
     common = os.pathsep.join([str(root), paths[native]])
     library.compile_module(HERE.parent / "Scan/Scan.lean", root, common, quiet=True)
     library.compile_module(HERE.parent / "Stack/Stack.lean", root, common, quiet=True)
+    library.compile_module(HERE.parent / "Select/Select.lean", root, common, quiet=True)
     for module in COMMON:
         library.compile_module(HERE / f"{module}.lean", root, common)
     with ThreadPoolExecutor(max_workers=2) as pool:
