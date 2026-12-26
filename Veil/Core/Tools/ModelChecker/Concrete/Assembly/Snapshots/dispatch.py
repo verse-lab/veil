@@ -106,3 +106,12 @@ def prove_wrapper(isa, out, paths):
         source = out / (module + '.lean')
         source.write_text(render(isa, module))
         library.compile_module(source, out, paths, quiet=module not in {'DispatchLink','DispatchImage','DispatchQuery'})
+
+
+def prove_storage(isa, out, paths):
+    """Prove the FIFO theorem with a growing interner and model scratch."""
+    library.compile_module(HERE / 'Storage.lean', out, paths, quiet=True)
+    for module in ['DispatchStorage','DispatchOnline']:
+        source = out / (module + '.lean')
+        source.write_text(render(isa, module))
+        library.compile_module(source, out, paths, quiet=module != 'DispatchOnline')

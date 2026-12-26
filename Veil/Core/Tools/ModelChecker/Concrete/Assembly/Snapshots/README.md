@@ -87,3 +87,14 @@ other states in advance. A new key extends that list once. A duplicate or
 end marker preserves it. A failure moves to the terminal invariant. The
 ordinary `Blocks.runsWithPrivate` theorem follows with a constant memory
 invariant.
+
+[Storage.lean](Storage.lean) describes a growing table, remaining key
+slots and contiguous candidate storage. The logical catalog assigns
+keys in first-discovery order. It appears only in the proof.
+[DispatchOnline.lean.in](DispatchOnline.lean.in) proves `Model.search`
+for both architectures. A model must establish its single-request
+contract, including the private heap before and after the call, and
+the correspondence between catalog keys and payloads. The theorem
+then handles search, key assignment, storage consumption and duplicate
+snapshots for arbitrary fuel. The storage bound reserves one spare key
+slot and space for a worst-case candidate at each free slot.
