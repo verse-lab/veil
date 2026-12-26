@@ -24,7 +24,7 @@ def workspace (folder : System.FilePath) (decl : Name) (isTemporal : Bool)
     (manual : String) : CommandElabM String := do
   let dir := veil.assembly.workspaceDir.get (← getOptions)
   if dir.isEmpty then return manual
-  let task := System.FilePath.mk dir / (decl.toString ++ if isTemporal then "-product" else "")
+  let task := System.FilePath.mk dir / (decl.toString ++ if isTemporal then "-interned" else "")
   let args := #["-B", (folder / "workspace.py").toString, ← getFileName, decl.toString,
     "--out", task.toString] ++ (if isTemporal then #["--temporal"] else #[])
   try

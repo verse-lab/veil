@@ -10,8 +10,9 @@ The engines and their Lean proofs live with the corresponding model checker.
 After `#gen_spec`, either command runs the host assembly with a trusted
 [compiled model and C adapter](../ModelChecker/Concrete/Assembly/Compiled/README.md).
 Both commands create a task under `assembly/`. Give the task's `AGENT.md`
-to an agent to write and prove a faster model implementation. The temporal
-`--product` task uses a separate [FIFO monitor](../LivenessMC/Assembly/README.md#fifo-with-an-accepting-cycle-monitor).
+to an agent to write and prove a faster model implementation. The [temporal task](../LivenessMC/Assembly/Interned/Compiled/README.md)
+checks the combined program against the interned Lasso theorem.
+The optional `cycle.py --product` workflow uses a separate [FIFO monitor](../LivenessMC/Assembly/README.md#fifo-with-an-accepting-cycle-monitor).
 
 This directory contains shared tools. [workspace.py](workspace.py) prepares
 the task without overwriting existing work. [image.py](image.py) and

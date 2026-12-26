@@ -14,17 +14,15 @@ import lace
 from library import TEMPORAL, parse_task
 
 sys.path.insert(0, str(TEMPORAL))
-from Cycle import cycle
+from Interned.Compiled import task as interned
 
 
 def validate(task: Path, source: Path, model: str, temporal: bool) -> None:
     if task.is_symlink() or not task.is_dir():
         raise ValueError(f"{task} is not a proof task directory")
-    tool = cycle if temporal else lace
+    tool = interned if temporal else lace
     target = "LassoTarget.lean" if temporal else "LaceTarget.lean"
     fixed = {target: tool.owner(source, model)}
-    if temporal:
-        fixed["Witness.lean"] = cycle.decoder()
     for isa in lace.ARCH.values():
         fixed[f"{isa}/Check.lean"] = tool.theorem(model, isa)
     for name, expected in fixed.items():
@@ -50,7 +48,7 @@ def ensure(task: Path, source: Path, model: str, temporal: bool) -> None:
         with tempfile.TemporaryDirectory(dir=task.parent, prefix=".veil-") as tmp:
             staged = Path(tmp) / "task"
             with redirect_stdout(None):
-                tool = cycle if temporal else lace
+                tool = interned if temporal else lace
                 tool.init(source, model, staged)
             # init embeds the --out path in the verification commands.
             brief = staged / "AGENT.md"
@@ -68,13 +66,11 @@ def main() -> None:
     parser.add_argument("--temporal", action="store_true")
     parser.add_argument("--out", type=Path)
     args = parse_task(parser)
-    task = args.out or Path("assembly") / (args.model + ("-product" if args.temporal else ""))
+    task = args.out or Path("assembly") / (args.model + ("-interned" if args.temporal else ""))
     ensure(task, args.source, args.model, args.temporal)
-    script = cycle.__file__ if args.temporal else lace.__file__
+    script = interned.__file__ if args.temporal else lace.__file__
     cmd = ["python3", os.path.relpath(script), "check", os.path.relpath(args.source),
            args.model, "--out", str(task)]
-    if args.temporal:
-        cmd += ["--product"]
     print(f"Give the agent {task / 'AGENT.md'}")
     for arch in lace.ARCH:
         print(shlex.join([*cmd, "--arch", arch]))

@@ -114,9 +114,29 @@ temporal (only := check) [never] ◇ ⌜ bit ∧ ¬ bit ⌝
 #temporal_check assembly {}
 end AssemblyAlternating
 
+-- Stuttering makes the feasibility pass succeed. The edge atom in the
+-- fairness region then requires Dijkstra's product search.
+veil module AssemblyCross
+individual bit : Bool
+#gen_state
+after_init { bit := false }
+action toggle { bit := !bit }
+action idle { pure () }
+temporal (only := check) [infinitelyOften] 𝒲ℱ toggle → □ ◇ ⟨toggle⟩
+#gen_spec
+
+/-- explored 4 product states -/
+#guard_msgs (substring := true) in
+#temporal_check assembly {} as crossing
+#guard crossing.properties.all fun p => !Lasso.InternNat.pruneApplicableNat p.isEdgeAtom p.φ
+#guard match crossing.check with
+  | .ok [(_, .empty 4)] => true
+  | _ => false
+end AssemblyCross
+
 run_cmd do
   for (model, owner) in [("AssemblySmoke.assemblyModel", "LaceTarget.lean"),
-                          ("AssemblySmoke.temporalAssemblyModel-product", "LassoTarget.lean")] do
+                          ("AssemblySmoke.temporalAssemblyModel-interned", "LassoTarget.lean")] do
     let task := System.FilePath.mk ".lake/assembly-smoke" / model
     for file in ["AGENT.md", owner, "Common.lean", "X64/Check.lean", "Arm64/Check.lean",
                  "X64/Actions.s", "Arm64/Actions.s", "X64/Proof.lean", "Arm64/Proof.lean"] do

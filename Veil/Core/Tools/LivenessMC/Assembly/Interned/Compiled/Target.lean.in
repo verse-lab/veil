@@ -1,0 +1,57 @@
+import LassoTarget
+import OuterBinary
+import Veil.Core.Tools.LivenessMC.LivenessMC
+import Lean
+
+namespace LassoTarget
+open GenericLace.Native Lasso Veil Veil.LivenessMC
+open GenericLasso.Interned.@ARCH@ GenericLasso.Interned.@ARCH@.Complete
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@
+
+attribute [local instance] SingleImage.layout
+set_option maxHeartbeats 4000000
+set_option maxRecDepth 32768
+
+local instance : BEq m.State := m.stateBEq
+local instance : Hashable m.State := m.stateHash
+local instance : LawfulBEq m.State := m.lawful
+local instance : Inhabited m.State := m.stateDefault
+local instance : BEq m.Label := m.labelBEq
+local instance : Hashable m.Label := m.labelHash
+
+/-- Supply actual machine inputs for every property selected by the command.
+The same model program must implement all of the required callbacks. -/
+structure Implementation where
+  model : Program
+  layout : Kraken.WellFormedLayout (SingleImage.code ++ model)
+@WIDTH@  placed : letI := layout; Placement SingleImage.code model
+  entry : ∀ p ∈ m.properties, MachineState
+  report : ∀ p ∈ m.properties, Report p
+  ready : letI := layout; ∀ p h,
+    Start m.restricted p (report p h) (SingleImage.code ++ model).toExecutable (entry p h)
+  finite : ∀ p ∈ m.properties, FiniteReach m.restricted.initStates
+    (LSys.targets (sysStepsLabelled m.restricted (edgeLabelling p)))
+
+/-- Tie the entire program to its address and bytes in a linked ELF. -/
+def Matches (impl : Implementation) (address : Int64) (modelBytes : List UInt8) : Prop :=
+  letI := impl.layout
+  impl.layout.start = address ∧
+  encoding (SingleImage.code ++ impl.model) = some (SingleImage.bytes ++ modelBytes)
+
+/-- The selected properties use the same state constraints, exact results
+and run semantics as the ordinary temporal command. -/
+theorem linked_correct (impl : Implementation) (address : Int64) (modelBytes : List UInt8)
+    (bound : Matches impl address modelBytes) :
+    letI := impl.layout
+    impl.layout.start = address ∧
+    encoding (SingleImage.code ++ impl.model) = some (SingleImage.bytes ++ modelBytes) ∧
+    ∀ p h, Eventually (step1 (SingleImage.code ++ impl.model).toExecutable) (fun z =>
+      z.pc = exit (impl.report p h) ∧ ∃ answer, readResult (impl.report p h) z = some answer ∧
+        answer = checkFairInterned m.restricted p ∧ Native.Correct m.restricted p answer)
+      (impl.entry p h) := by
+  letI := impl.layout
+  refine ⟨bound.1, bound.2, fun p h => ?_⟩
+  exact (binary_veil m.restricted p (impl.report p h) (impl.entry p h) impl.model
+    impl.placed (impl.ready p h) (impl.finite p h)).2
+
+end LassoTarget

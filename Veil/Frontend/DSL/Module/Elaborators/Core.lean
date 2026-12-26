@@ -1055,19 +1055,18 @@ def elabTemporalCheckAssembly : CommandElab := fun stx => withStreamingInfo stx 
   let script ← assemblyScript
   let source := assemblyArg (← getFileName)
   let props := String.intercalate ", " (properties.map fun p => p.name.toString).toList
-  let cycle := script.replace "Assembly/lace.py" "LivenessMC/Assembly/Cycle/cycle.py"
+  let workspace := script.replace "Assembly/lace.py" "Assembly/workspace.py"
   let mode := if veil.assembly.proofOnly.get (← getOptions) then "Proof target only."
     else "Running the verified Lasso routines with a trusted compiled model and adapter."
   let folder := (System.FilePath.mk script).parent.get!
   let setup ← Assembly.workspace folder decl true
-    s!"python3 {cycle} init {source} {assemblyArg decl.toString} --product"
+    s!"python3 {workspace} {source} {assemblyArg decl.toString} --temporal"
   logInfo m!"Temporal assembly proof task for {decl}. {mode}\n\
     Properties in declaration order: {props}\nActions: {String.intercalate ", " em.actionLabels.toList}\n\n\
     {setup}\n\
-    The separate cycle proof task requires a decoded answer satisfying model.Sound for every selected property.\n\
-    Implement the indexed product edges on demand \
-    in optimized x86-64 or ARM64 assembly. Prove linked_correct against the selected Veil \
-    properties, including the acceptance marks. Keep the generic FIFO and cycle monitor unchanged."
+    For a verified model plug-in, implement the actions and property callbacks on demand. \
+    Supply LassoTarget.Implementation and prove the linked bytes match the Kraken program. \
+    See AGENT.md for the proof build and both architectures."
   Assembly.run mod stx em.actionLabels.toList folder
       (some properties.size) fun bridge => do
     mkExecutionCall em {} (← `(__veil_instantiation% $inst)) th

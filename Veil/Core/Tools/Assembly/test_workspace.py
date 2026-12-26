@@ -11,11 +11,11 @@ HERE = Path(__file__).resolve().parent
 
 
 def exercise(project: Path, temporal: bool) -> None:
-    source = Path("My project") / ("Witness.lean" if temporal else "Common.lean")
+    source = Path("My project") / ("Input.lean" if temporal else "Common.lean")
     (project / source).parent.mkdir(exist_ok=True)
     (project / source).write_text("module\npublic import Veil\n")
     model = "User.temporalAssemblyModel" if temporal else "User.safety'"
-    task = Path("assembly") / (model + ("-product" if temporal else ""))
+    task = Path("assembly") / (model + ("-interned" if temporal else ""))
     args = ["--temporal"] if temporal else []
 
     def run(*extra, owner=source, reject=None):
@@ -39,15 +39,17 @@ def exercise(project: Path, temporal: bool) -> None:
     for cmd, arch in zip(commands, ["x86_64", "arm64"], strict=True):
         python, script, *opts = shlex.split(cmd)
         assert python == "python3" and (project / script).is_file()
-        flags = ["--product"] if temporal else []
-        assert opts == ["check", str(source), model, "--out", str(task), *flags, "--arch", arch]
+        assert opts == ["check", str(source), model, "--out", str(task), "--arch", arch]
     assert commands[0] in brief and ".veil-" not in brief
     if temporal:
         for isa in ("X64", "Arm64"):
-            goal = (directory / isa / "Check.lean").read_text().split(":= by", 1)[0]
-            assert "∀ p ∈ m.properties, ∃ raw answer" in goal
-            assert "Returns program" in goal and "m.Sound p answer" in goal
-            assert "→" not in goal
+            goal = (directory / isa / "Check.lean").read_text()
+            assert ("layout.instrSize i = 4" in goal) == (isa == "Arm64")
+            assert "linked_correct" in goal and "Start m.restricted p" in goal
+            assert "encoding (SingleImage.code ++ impl.model)" in goal
+            assert "answer = checkFairInterned m.restricted p" in goal
+            assert "Native.Correct m.restricted p answer" in goal
+        assert "LASSO_BUILD" in brief and "Outer/README.md" in brief
 
     edits = ["Common.lean", "Arm64/Actions.s", "X64/Proof.lean"]
     for name in edits:
@@ -59,7 +61,7 @@ def exercise(project: Path, temporal: bool) -> None:
     (project / other).parent.mkdir(parents=True, exist_ok=True)
     (project / other).touch()
     run(owner=other, reject="AGENT.md")
-    for name in [target, "X64/Check.lean", "Arm64/Check.lean"] + (["Witness.lean"] if temporal else []):
+    for name in [target, "X64/Check.lean", "Arm64/Check.lean"]:
         file = directory / name
         original = file.read_text()
         file.write_text("changed")

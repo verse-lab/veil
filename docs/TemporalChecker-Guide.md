@@ -62,17 +62,18 @@ The [compiled adapter](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Compile
 grows storage during exploration. Each search can use up to 63 marks,
 including the latch mark where applicable. The Streett route can use
 up to 64 bits in total for fairness options and their marks. Exceeding
-a mask limit raises an error. The default run needs no agent or Kraken
-installation. Its compiled model, memory management, callbacks and
+a mask limit raises an error. The default run needs Python 3.10 or later and the usual
+Veil toolchain. It needs no agent or Kraken installation. Its compiled model, memory management, callbacks and
 result conversion are outside the assembly proof.
 
-The command generates `assembly/<qualified declaration>-product/`.
+The command generates `assembly/<qualified declaration>-interned/`.
 Give its `AGENT.md` to an agent to implement the model, property atoms
-and acceptance marks as an optimized assembly plug-in. The generated
-`Check.lean` in each architecture directory fixes the theorem for the
-selected properties. The commands printed by Lean verify this workspace
-with `--product`. Re-elaboration preserves edits. Use
-`set_option veil.assembly.workspaceDir "my-tasks"` to change the directory
+and acceptance marks in assembly. Each architecture gets a
+[fixed theorem](../Veil/Core/Tools/LivenessMC/Assembly/Interned/Compiled/Target.lean.in)
+in `Check.lean` and two editable files, `Actions.s` and `Proof.lean`.
+The theorem requires the same program for every selected property.
+Re-elaboration preserves edits. Older `-product` directories stay untouched.
+Use `set_option veil.assembly.workspaceDir "my-tasks"` to change the directory
 or `""` to suppress file generation.
 
 Use `set_option veil.assembly.proofOnly true` to generate the workspace
@@ -84,6 +85,18 @@ generation during model elaboration.
 For the interned checker, follow the [model interface](../Veil/Core/Tools/LivenessMC/Assembly/Interned/Outer/README.md).
 The proof must cover the code that supplies the initial states, expands
 the requested rows and transfers control between assembly routines.
+
+Build the generic proofs once with
+[`Linked/check.py`](../Veil/Core/Tools/LivenessMC/Assembly/Interned/Linked/check.py)
+and set `LASSO_BUILD` to its printed build directory. Use the commands
+in the generated `AGENT.md` for the intended architecture. With
+`--until target` they check the theorem for your Veil declaration.
+With `--until image` they also link the model after the checker and
+extract its bytes. The full command checks the model proof, the
+encoding of the combined program and the axioms used. A successful
+model proof is separate from the default compiled execution.
+
+### Other experimental search algorithms
 
 The separate `--product` workflow uses a FIFO with an accepting-cycle
 monitor. Its packed format supports 4,095 product IDs and four acceptance

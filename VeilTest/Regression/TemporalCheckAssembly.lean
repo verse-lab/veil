@@ -31,7 +31,7 @@ temporal [trivial] □ ⊤
 #temporal_check [eventual] [notEnabled] [steps] assembly { node := Fin 2 } { allowed := true }
 
 #guard temporalAssemblyModel.properties.map (·.name) == [`steps, `notEnabled, `eventual]
-/-- TemporalAssembly.cycleModel' --product -/
+/-- TemporalAssembly.cycleModel' --temporal -/
 #guard_msgs (substring := true) in
 #temporal_check [eventual] assembly { node := Fin 2 } { allowed := true } as cycleModel
 #guard cycleModel.properties.map (·.name) == [`eventual]
