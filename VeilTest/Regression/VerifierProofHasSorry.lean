@@ -38,14 +38,20 @@ warning: Proof of `initializer_zero` depends on `sorry`.
 open Lean Elab Command Veil in
 run_cmd do
   let mgr ← Verifier.readVCManager
+  let cache ← IO.mkRef ({} : ProofDependencyCache)
   for (name, expected) in [(`initializer_zero, true), (`keep_zero, false)] do
     let some vc := mgr.nodes.valuesArray.find? (·.name == name)
       | throwError "missing VC {name}"
     let axioms ← collectAxioms (`ReportSorry ++ name)
     unless axioms.contains ``sorryAx == expected do
       throwError "unexpected axioms for {name}: {axioms}"
-    let report ← liftCoreM <| mkVCResult mgr vc.uid false
+    let report ← liftCoreM <| mkVCResult mgr vc.uid false (some cache)
     unless report.status == some .proven && report.proofHasSorry == expected do
       throwError "{name}: proofHasSorry = {report.proofHasSorry}, axioms = {axioms}"
+    -- A second poll should reuse the witness even with an empty declaration cache.
+    cache.modify fun c => { c with declarations := {} }
+    let again ← liftCoreM <| mkVCResult mgr vc.uid false (some cache)
+    unless again.proofHasSorry == expected && (← cache.get).declarations.isEmpty do
+      throwError "{name}: did not reuse the cached proofHasSorry result"
 
 end ReportSorry

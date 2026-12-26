@@ -198,19 +198,29 @@ def VCManager.vcSuccessfulTime (mgr : VCManager VCMetaT ResultT) (vcId : VCId) :
 
 /-- Cache axiom checks only within one observation of a fixed Lean environment.
 Different proof checkpoints can give the same declaration name different bodies. -/
-abbrev ProofDependencyCache := IO.Ref (Std.HashMap Name Bool)
+structure ProofDependencyCache where
+  declarations : Std.HashMap Name Bool := {}
+  /-- Key by the selected proof itself since a VC's witness can be replaced. -/
+  witnesses : ExprMap Bool := {}
 
 /-- Check the entire witness for a dependency on `sorryAx`, including arguments
 inferred when Lean applied a theorem to the VC. -/
-def Witness.proofHasSorry (witness : Witness) (cache? : Option ProofDependencyCache := none) :
+def Witness.proofHasSorry (witness : Witness) (cache? : Option (IO.Ref ProofDependencyCache) := none) :
     CoreM Bool := do
+  if let some cache := cache? then
+    if let some found := (← cache.get).witnesses[witness]? then return found
   let names := witness.getUsedConstants
-  if names.contains ``sorryAx then return true
-  names.anyM fun name => do
+  let found ← if names.contains ``sorryAx then pure true else names.anyM checkDeclaration
+  if let some cache := cache? then
+    cache.modify fun c => { c with witnesses := c.witnesses.insert witness found }
+  return found
+where
+  checkDeclaration (name : Name) : CoreM Bool := do
     if let some cache := cache? then
-      if let some found := (← cache.get)[name]? then return found
+      if let some found := (← cache.get).declarations[name]? then return found
     let found := (← collectAxioms name).contains ``sorryAx
-    if let some cache := cache? then cache.modify (·.insert name found)
+    if let some cache := cache? then
+      cache.modify fun c => { c with declarations := c.declarations.insert name found }
     return found
 
 /-- Build `TimingData` for a specific VC. -/
@@ -244,7 +254,7 @@ the theorem statement is pretty-printed (needed for click-to-insert stubs);
 callers that render repeatedly while verification is running should pass
 `false`, since pretty-printing every VC is expensive. -/
 def mkVCResult [Monad m] [MonadError m] [MonadLiftT BaseIO m] [MonadLiftT CoreM m] (mgr : VCManager VCMetadata ResultT) (vcId : VCId) (includeTheoremText : Bool := true)
-    (cache? : Option ProofDependencyCache := none) : m (VCResult VCMetadata ResultT) := do
+    (cache? : Option (IO.Ref ProofDependencyCache) := none) : m (VCResult VCMetadata ResultT) := do
   let .some vc := mgr.nodes[vcId]? | throwError s!"mkVCResult: VC {vcId} not found in manager"
   let timing ← mkTimingData mgr vc
   let proofHasSorry ← match mgr.provenWitness? vcId with
@@ -267,7 +277,7 @@ def mkVCResult [Monad m] [MonadError m] [MonadLiftT BaseIO m] [MonadLiftT CoreM 
 `VCManager.matchingVCs`). -/
 def VCManager.toResultsOf [Monad m] [MonadError m] [MonadLiftT BaseIO m] [MonadLiftT CoreM m]
     (mgr : VCManager VCMetadata ResultT) (ids : Array VCId)
-    (includeTheoremText : Bool := true) (cache? : Option ProofDependencyCache := none)
+    (includeTheoremText : Bool := true) (cache? : Option (IO.Ref ProofDependencyCache) := none)
     : m (VerificationResults VCMetadata ResultT) := do
   let cache ← match cache? with
     | some cache => pure cache

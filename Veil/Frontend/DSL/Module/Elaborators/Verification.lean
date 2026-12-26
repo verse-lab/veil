@@ -269,7 +269,7 @@ private def captureInvariantResults (managerId : ManagerId) (filter : VCMetadata
   let owner ← Verifier.getVCManagerOwner
   let getManager ← Verifier.captureVCManager
   let cache ← IO.mkRef ({} : VCFilterCache)
-  let dependencies ← IO.mkRef ({} : Std.HashMap Name Bool)
+  let dependencies ← IO.mkRef ({} : ProofDependencyCache)
   return do
     -- CAREFUL: do not hold the lock to print
     let mgr ← getManager
