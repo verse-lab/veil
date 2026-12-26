@@ -53,9 +53,12 @@ private def expand (tgba : TGBA Nat) (step : LSys.StepFn Nat σ)
   for dst in succ, ms in marks do
     let (stage, mask) := advance tgba.numAcceptSets pending ms
     let (id, updated) := table.intern (dst, stage)
-    if id ≥ 0xffffff then return (.error overflow, updated)
     table := updated
     row := row.push (key id ||| mask)
+  -- Check before exposing the row to native code. Returning from inside
+  -- the loop keeps a reference to the pre-insertion table in the loop
+  -- state, so each new vertex would copy both the map and the state array.
+  if table.states.size > 0xffffff then return (.error overflow, table)
   return (.ok row, table)
 
 private def decode (t : Table σ) (keys : Array UInt64) : IO (List σ) := do
