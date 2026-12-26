@@ -21,8 +21,10 @@ header words.
 and next unused slot. [InternLink.lean.in](InternLink.lean.in) proves
 the ABI effect in Kraken on the linked bytes. Disjoint frame memory
 includes every other bucket, the previously assigned key slots and
-the checker. Model encoding, allocation and the calling search are
-separate obligations.
+the checker. [InternTableLink.lean.in](InternTableLink.lean.in) proves
+that the result equals a lookup over the entire history and that the
+updated table represents every bucket and the reverse index. Model
+encoding, allocation and the calling search are separate obligations.
 
 From the repository root on x86-64 Linux, run
 

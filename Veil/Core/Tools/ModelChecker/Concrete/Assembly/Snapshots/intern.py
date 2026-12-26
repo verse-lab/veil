@@ -56,10 +56,10 @@ def verify(isa, root, paths, exe, out):
     bind(isa,out,exe)
     path = os.pathsep.join([str(out),str(root),paths])
     library.compile_module(out / 'InternImage.lean',out,path,quiet=True)
-    for module in ['InternHash','InternCompare','InternProbe','InternUpdate','InternLink']:
+    for module in ['InternHash','InternCompare','InternProbe','InternUpdate','InternLink','InternTableLink']:
         src = out / (module+'.lean')
         src.write_text(render(isa,module))
-        library.compile_module(src,out,path,quiet=module!='InternLink')
+        library.compile_module(src,out,path,quiet=module!='InternTableLink')
 
 
 def main():
@@ -75,6 +75,7 @@ def main():
     root = Path(tempfile.mkdtemp(prefix='snapshots-',dir=library.CACHE))
     print(f'Build directory: {root}',flush=True)
     library.compile_module(HERE / "Intern.lean",root,paths[native],quiet=True)
+    library.compile_module(HERE / 'InternTable.lean',root,os.pathsep.join([str(root),paths[native]]),quiet=True)
     for isa,cross in targets.items():
         out = root/isa
         out.mkdir()
