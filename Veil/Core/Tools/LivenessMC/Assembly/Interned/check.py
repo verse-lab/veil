@@ -254,10 +254,10 @@ def main():
             if a != e:
                 raise ValueError(f"{arch} mismatch on trial {i}\nLean {e}\nAssembly {a}")
         print(f"{arch} matched streettRunM for {len(actual)} passes", flush=True)
-    verify_pass(root, targets, paths)
+    verify_pass(root, targets, paths, native)
 
 
-def verify_pass(root, targets, paths, *, quoted=False):
+def verify_pass(root, targets, paths, native, *, quoted=False):
     """Check all the pass proofs for the executable quoted in each target directory."""
     with ThreadPoolExecutor(max_workers=2) as pool:
         shared = os.pathsep.join([str(root), paths[native]])

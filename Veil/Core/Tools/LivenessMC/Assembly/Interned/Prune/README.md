@@ -12,8 +12,9 @@ batch or input row would exceed the supplied workspace.
 
 The [layout proof](Embedded.lean.in) places the DFS and queue images inside
 the linked search executable. The individual routine proofs lift through
-that layout. The controller's branch and call sequence still needs a
-behavioral proof against `pruneLoopM`.
+that layout. [Width.lean.in](Width.lean.in) verifies the controller's loop
+that computes the bucket count for capture. The other branches and the
+call sequence still need a behavioral proof against `pruneLoopM`.
 
 The [assembly](X64/Prune.s) and [ARM64 version](Arm64/Prune.s) implement
 candidate scheduling for the interned Streett search. Start each pass with
@@ -44,7 +45,8 @@ python3 -B Veil/Core/Tools/LivenessMC/Assembly/Interned/Prune/check.py --arm-sys
 ```
 
 Add `--with-pass` to check the DFS and restricted-pass proofs at their
-actual addresses in the same ELF. Omit the sysroot to check just the host. The test binary exercises nested
+actual addresses in the same ELF. Omit the sysroot to check just the host.
+The test binary exercises nested
 insertions, empty and exhausted batches, high bits and already committed
 options. Both scheduling functions are quoted together from the same ELF.
 
@@ -69,7 +71,10 @@ the closing component from the live stack in the exact order of
 from Lean’s hash table implementation, including the order of colliding
 keys. For a slice of length `k` the caller provides a root buffer with
 `k` slots and a zeroed bucket array with `(k * 4 / 3).nextPowerOfTwo`
-slots. Pass the bucket count minus one as the mask. Each non-null
+slots. [BucketSize.lean](BucketSize.lean) proves that three slots per
+vertex suffice for any nonempty slice. The machine proof assumes
+`k < 2^58` to keep the arithmetic in range. Pass the bucket count minus
+one as the mask. Each non-null
 vertex record holds its scrambled hash at byte 16 and a temporary link
 at byte 24. [CaptureMemory.lean](CaptureMemory.lean) proves that the
 live stack and hashes are preserved and that the bucket array and links

@@ -73,14 +73,17 @@ def build(arch, out, cross):
 
 
 def render(arch, out):
-    lines = (program(arch)).splitlines()
-    for module in ("Proof", "Linked", "Keep", "Restart", "Capture", "Embedded"):
+    lines = program(arch).splitlines()
+    drive = (out / "drive.s").read_text()
+    linked = (out / "pass.s").read_text().splitlines() + lines + drive.splitlines()
+    for module in ("Proof", "Linked", "Keep", "Restart", "Capture", "Embedded", "Width"):
         src = HERE / arch / f"{module}.lean.in"
         if not src.is_file():
             src = HERE / f"{module}.lean.in"
         text = re.sub(r"@\{(.*?)\|(.*?)\}@", lambda m: m[1] if arch == "X64" else m[2], src.read_text())
-        text = text.replace("@DRIVER@", (out / "drive.s").read_text())
-        (out / f"Prune{module}.lean").write_text(dfs.render(arch, text, lines))
+        text = text.replace("@DRIVER@", drive)
+        labels = linked if module == "Width" else lines
+        (out / f"Prune{module}.lean").write_text(dfs.render(arch, text, labels))
 
 
 def verify(arch, root, paths, cross, qemu, expected):
@@ -97,9 +100,9 @@ def verify(arch, root, paths, cross, qemu, expected):
     render(arch, out)
     paths = os.pathsep.join([str(root), str(out), paths])
     library.compile_module(HERE.parent / "Encoding" / f"PassEncoding{arch}.lean", out, paths, quiet=True)
-    for name in ("DriveImage", "PassImage", "PruneImage", "PruneEmbedded", "PruneProof",
+    for name in ("DriveImage", "PassImage", "PruneImage", "PruneEmbedded", "PruneWidth", "PruneProof",
                  "PruneKeep", "PruneRestart", "PruneCapture", "PruneLinked"):
-        library.compile_module(out / f"{name}.lean", out, paths, quiet=name not in ("PruneLinked",))
+        library.compile_module(out / f"{name}.lean", out, paths, quiet=name not in ("PruneLinked", "PruneWidth"))
 
 
 def main():
@@ -125,7 +128,7 @@ def main():
     for module in ("Scan/Scan", "Scan/ScanFrame", "Select/Select", "Close", "Pass",
                    "Stack/Stack", "Scan/Region", "Flush/Flush", "Flush/Restore", "Scan/Retained"):
         library.compile_module(HERE.parent / f"{module}.lean", root, common, quiet=True)
-    for name in ("Options", "Queue", "Schedule", "Drain", "Keep", "KeepMemory", "PruneStart", "Order", "CaptureMemory"):
+    for name in ("Options", "Queue", "Schedule", "Drain", "Keep", "KeepMemory", "PruneStart", "Order", "CaptureMemory", "BucketSize"):
         library.compile_module(HERE / f"{name}.lean", root, common)
     expected = subprocess.check_output(["lean", "--run", HERE / "Recheck.lean", str(args.trials)],
         env={**os.environ, "LEAN_PATH": common}, text=True).splitlines()
@@ -136,7 +139,7 @@ def main():
         for job in jobs:
             job.result()
     if args.with_pass:
-        dfs.verify_pass(root, targets, paths, quoted=True)
+        dfs.verify_pass(root, targets, paths, native, quoted=True)
 
 
 if __name__ == "__main__":
