@@ -17,18 +17,20 @@ from check import image, library
 ROUTINES = [("Pick", "lasso_pick"), ("Enqueue", "lasso_enqueue"), ("Restore", "lasso_restore"),
             ("Bfs", "lasso_bfs"), ("Stitch", "lasso_stitch"), ("Probe", "lasso_probe"), ("Emit", "lasso_emit"),
             ("Shape", "lasso_shape"), ("Select", "lasso_select"), ("Accept", "lasso_accept"),
-            ("Validate", "lasso_validate")]
+            ("Validate", "lasso_validate"), ("Driver", "lasso_report")]
 COMMON = ["WitnessPick", "WitnessQueue", "WitnessAppend", "WitnessRestore", "WitnessCursor",
           "WitnessWindow", "WitnessSearch", "WitnessReuse", "WitnessStitch", "WitnessControl", "WitnessCapacity", "WitnessSteps", "WitnessProbe", "WitnessEmit",
-          "WitnessResult", "WitnessFair", "WitnessValidate", "WitnessShape", "WitnessSummary", "WitnessWalker", "WitnessReport", "WitnessVerdict"]
-PROOFS = [*ROUTINES, ("Search", "lasso_bfsFindPath"), ("Compose", "lasso_bfs_with_handlers"),
-          ("Route", "lasso_stitchCycleAt"), ("Report", "lasso_validationWalk")]
+          "WitnessResult", "WitnessFair", "WitnessValidate", "WitnessShape", "WitnessSummary", "WitnessWalker", "WitnessReport", "WitnessVerdict", "WitnessDriver"]
+PROOFS = [*ROUTINES[:-1], ("Wrapper", "lasso_report_abi"), ("DriverShape", "lasso_report_shape"), ("Search", "lasso_bfsFindPath"), ("Compose", "lasso_bfs_with_handlers"),
+          ("Route", "lasso_stitchCycleAt"), ("Report", "lasso_validationWalk"),
+          ("DriverSend", "lasso_report_accept"), ("DriverStart", "lasso_report_start"), ("DriverRoute", "lasso_report_route")]
 
 
 def build(arch, out, cross):
     asm, exe = out / "path.s", out / "test"
     body = "".join(image._actions((HERE.parent / "Select" if stem == "Select" else HERE)
-                                  / arch / (stem + ".s"), arch) for stem, _ in ROUTINES)
+                                  / arch / (stem + ".s"), arch) for stem, _ in ROUTINES[:-1])
+    body += dfs.pass_asm.emit(arch, "Path/Driver.txt", "report")
     decls = "".join(f".globl {f}\n.type {f},%function\n" for _, f in ROUTINES)
     sizes = "".join(f".size {f},.-{f}\n" for _, f in ROUTINES)
     asm.write_text(".text\n.balign 4\n" + decls + body + sizes +
@@ -47,6 +49,21 @@ def build(arch, out, cross):
 
 def render(arch, out, body):
     for stem, _ in PROOFS:
+        if stem == "Wrapper":
+            # Instantiate the DFS prologue, dispatch and epilogue for the
+            # same ABI header at offsets 0 and 32. The body is a separate proof.
+            for src, dst in [("Proof", "Wrapper"), ("State", "State")]:
+                text = (HERE.parent / "Boundary" / arch / (src + ".lean.in")).read_text()
+                text = text.replace("PassImage", "PathImage").replace("BoundaryProof", "PathWrapper")
+                for keyword in ["namespace", "end"]:
+                    header = f"{keyword} GenericLasso.Interned.{arch}"
+                    text = text.replace(header + "\n", header + ".Path\n")
+                for original, site in [("retain", "stem"), ("flush", "loop"), ("root", "shape"),
+                                       ("return", "return"), ("empty", "empty"), ("full", "full")]:
+                    text = text.replace(f'"pass_{original}"', f'"report_{site}"')
+                text = text.replace("lasso_pass", "lasso_report").replace("linked_pass", "linked_report_abi")
+                (out / f"Path{dst}.lean").write_text(dfs.render(arch, text, body.splitlines()))
+            continue
         if stem == "Select":
             # Instantiate the DFS selector proof against the witness image.
             text = (HERE.parent / "Select" / arch / "Proof.lean.in").read_text()
@@ -72,6 +89,8 @@ def verify(arch, root, paths, cross, qemu):
     library.compile_module(out / "PathImage.lean", out, paths, quiet=True)
     for stem, _ in PROOFS:
         library.compile_module(out / f"Path{stem}.lean", out, paths, quiet=True)
+        if stem == "Wrapper":
+            library.compile_module(out / "PathState.lean", out, paths, quiet=True)
     names = ", ".join(f"``linked_{name.removeprefix('lasso_')}" for _, name in PROOFS)
     imports = "import WitnessVerdict\n" + "".join(f"import Path{stem}\n" for stem, _ in PROOFS)
     src = out / "AuditPath.lean"
@@ -105,6 +124,8 @@ def main():
     library.compile_module(HERE.parent / "Scan/Scan.lean", root, common, quiet=True)
     library.compile_module(HERE.parent / "Stack/Stack.lean", root, common, quiet=True)
     library.compile_module(HERE.parent / "Select/Select.lean", root, common, quiet=True)
+    library.compile_module(HERE.parent / "Select/Input.lean", root, common, quiet=True)
+    library.compile_module(HERE.parent / "Boundary/Boundary.lean", root, common, quiet=True)
     for module in COMMON:
         library.compile_module(HERE / f"{module}.lean", root, common)
     with ThreadPoolExecutor(max_workers=2) as pool:

@@ -197,7 +197,43 @@ static void check_validate(void) {
     }
 }
 
+static void check_report(void) {
+    Word a = 0, b = 1, c = 2;
+    Word *cycle[] = {&a,&b,&c}, *stem[] = {&c,&a}, *roots[] = {&b,&c};
+    const Word layout[] = {4,1, 0,2, 1,4, 5,2};
+    for (Word test = 0; test < 11; test++) {
+        Report r = {.roots = roots, .n = 2, .stem = stem, .stemEnd = stem + 2,
+                    .loop = cycle, .loopEnd = cycle + 3, .spec = layout,
+                    .options = 3, .groups = 2, .required = 7, .live = 7};
+        if (test == 1) r.n = 1;
+        if (test == 2) r.stemEnd--;
+        if (test == 3) r.loopEnd = cycle;
+        if (test == 4) r.stemEnd = stem;
+        if (test == 5) r.required = 15;
+        if (test == 10) r.loopEnd = cycle + 1, r.required = 1;
+        Word steps = 0, phase;
+        while ((phase = lasso_report(&r)) == STEM_EDGE || phase == LOOP_EDGE) {
+            assert(++steps <= 4 && r.phase == phase && r.round == phase);
+            Word i = *r.cursor.head[-1];
+            if (phase == STEM_EDGE) {
+                assert(steps == 1 && i == 2 && r.cursor.target == &a);
+                r.present = test != 6;
+            } else {
+                assert(steps == 2 + i && r.cursor.target == cycle[(i+1)%(r.loopEnd-r.loop)]);
+                r.present = test != 7 || i;
+                r.admitted = test != 8 || i != 2;
+                r.labels = (Summary){1ULL << i, test == 9 ? 5 : 7, 1ULL << i};
+            }
+        }
+        assert(phase == (test == 0 || test == 10 ? ACCEPTED : REJECTED));
+        if (test >= 1 && test <= 4) assert(!steps);
+        if (test == 0) assert(steps == 4);
+        if (test == 10) assert(steps == 2);
+    }
+}
+
 int main(void) {
+    check_report();
     check_validate();
     check_accept();
     check_cycle(0);

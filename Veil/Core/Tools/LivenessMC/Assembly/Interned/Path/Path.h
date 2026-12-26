@@ -33,4 +33,16 @@ typedef struct { Word **head, **stop, *close, *target; Summary tally; } Validati
 enum { INVALID, VERIFY_EDGE, VERIFIED };
 Word lasso_validate(Validation *v, Word present, Word admitted, Word property, Word alive, Word seen);
 
+typedef struct {
+    Word phase; Word **roots, n, **stem, round, **stemEnd, **loop, **loopEnd;
+    const Word *spec; Word options, groups, required, live;
+    Validation cursor;
+    Word present, admitted; Summary labels;
+} Report;
+/* Set phase and round to zero for a fresh call. Answer a stem query
+   with present, or a loop query with present, admitted and labels.
+   The requested edge is (cursor.head[-1], cursor.target). */
+enum { REJECTED, STEM_EDGE, LOOP_EDGE, ACCEPTED = 4 };
+Word lasso_report(Report *report);
+
 #endif
