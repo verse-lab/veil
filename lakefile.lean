@@ -129,6 +129,11 @@ lean_lib «Veil» {
   needs := #[widgetJsAll]
 }
 
+/-- The tests of `Lace` alone. Like `Lace`, they must not import `Veil`. -/
+lean_lib LaceTest {
+  globs := #[.submodules `LaceTest]
+}
+
 @[test_driver]
 lean_lib VeilTest {
   globs := #[Glob.submodules `VeilTest]

@@ -1,8 +1,6 @@
 module
 
-public meta import Veil.Core.Tools.ModelChecker.Concrete.Sequential
-public meta import Veil.Core.Tools.ModelChecker.Concrete.MapReduce
-public meta import VeilTest.TestUtil
+public meta import Lace
 
 public meta section
 
@@ -13,7 +11,7 @@ several chunks of a frontier is found by several workers of the parallel search 
 it is still one distinct state, counted under the label of the entry that the log keeps for it.
 -/
 
-open Veil Veil.ModelChecker Veil.ModelChecker.Concrete
+open Lace
 
 namespace ParallelActionStats
 
@@ -29,24 +27,29 @@ instance fingerprint : StateFingerprint Nat Nat where
   view s := s
 
 /-- The system, with `label i` as the label of setting bit `i`. -/
-def sys {κ : Type} (label : Fin nBits → κ) :
-    EnumerableTransitionSystem Unit (List Unit) Nat (List Nat) Int κ (Transitions κ Int Nat) () where
+def sys {κ : Type} (label : Fin nBits → κ) : System Nat κ Empty where
   initStates := [0]
-  tr _ s := ⟨(List.finRange nBits).filterMap fun (i : Fin nBits) =>
+  expand s := ⟨(List.finRange nBits).filterMap fun (i : Fin nBits) =>
     if s.testBit i.val then none else some (label i, s ||| (1 <<< i.val)), []⟩
 
-def params : SearchParameters Unit Nat where
-  invariants := []
-  earlyTerminationConditions := []
+/-- A table that a frontend supplies for its own labels: a vector with an entry for each of them. -/
+instance : LabelTable (Fin nBits) (Vector · nBits) where
+  replicate a := Vector.replicate nBits a
+  modify label f vec := vec.modify label.val f label.isLt
+  zipWith f vec1 vec2 := vec1.zipWith f vec2
+  toList vec := (List.finRange nBits).map fun label => (label, vec[label])
+
+def expect (message : String) (cond : Bool) : IO Unit :=
+  unless cond do throw (IO.userError message)
 
 /-- Check the statistics of a search that explored all states against the entries of its log: each
 label generated a post-state from each of the `2 ^ (nBits - 1)` states without its bit, and has as
 many distinct states as log entries; each state but the initial one is distinct once. -/
-def check {κ : Type} [BEq κ] [Display κ] (search : String) (label : Fin nBits → κ)
-    (stats : List ActionStatDisplay) (entries : List (LogEntry Nat κ)) : IO Unit := do
+def check {κ : Type} [BEq κ] (search : String) (label : Fin nBits → κ)
+    (stats : List (κ × ActionStat)) (entries : List (LogEntry Nat κ)) : IO Unit := do
   let mut total := 0
   for i in List.finRange nBits do
-    let stat := (stats.find? (·.label == Display.display (label i))).getD default
+    let stat := (stats.lookup (label i)).getD default
     let logged := entries.countP fun
       | .step _ l _ => l == label i
       | .init _ => false
@@ -58,28 +61,26 @@ def check {κ : Type} [BEq κ] [Display κ] (search : String) (label : Fin nBits
   expect s!"{search}: {total} distinct states besides the initial one, not {2 ^ nBits - 1}"
     (total == 2 ^ nBits - 1)
 
-def checkSequential {κ : Type} {T : Type → Type} [BEq κ] [Display κ] [LabelTable κ T]
+def checkSequential {κ : Type} {T : Type → Type} [BEq κ] [LabelTable κ T]
     (label : Fin nBits → κ) : IO Unit := do
-  let (id, token) ← allocProgressInstance (.modelCheck {})
-  let res ← breadthFirstSearchSequential (fp := fingerprint) (T := T) params (sys label) 60000 id token
+  let res ← breadthFirstSearchSequential (fp := fingerprint) (T := T) (monitor := {}) (sys label) 60000
   let sctx := res.val.val
-  check "sequential" label (ActionStatDisplay.ofTable (κ := κ) sctx.actionStats)
+  check "sequential" label (LabelTable.toList (κ := κ) sctx.actionStats)
     (sctx.log.toList.map Prod.snd)
 
-def checkParallel {κ : Type} {T : Type → Type} [BEq κ] [Display κ] [LabelTable κ T]
+def checkParallel {κ : Type} {T : Type → Type} [BEq κ] [LabelTable κ T]
     (label : Fin nBits → κ) (numSubTasks : Nat) : IO Unit := do
-  let (id, token) ← allocProgressInstance (.modelCheck {})
-  let res ← breadthFirstSearchParallel (fp := fingerprint) (T := T)
-    (Shard := Std.HashMap Nat (LogEntry Nat κ)) params (sys label)
-    { numSubTasks, thresholdToParallel := 1 } id token
+  let res ← breadthFirstSearchParallel (fp := fingerprint) (T := T) (monitor := {})
+    (Shard := Std.HashMap Nat (LogEntry Nat κ)) (sys label)
+    { numSubTasks, thresholdToParallel := 1 }
   let mctx := res.val.val
   check s!"parallel, {numSubTasks} workers" label
-    (ActionStatDisplay.ofTable (κ := κ)
+    (LabelTable.toList (κ := κ)
       (LabelTable.zipWith (κ := κ) ActionStat.mk mctx.statesGenerated mctx.distinctStates))
     (mctx.globalSeen.toList.filterMap mctx.globalSeen.get?)
 
--- The statistics of `Fin nBits` labels are a vector, as for the labels of a Veil module, which have
--- `FinEncodableInjOnly` instances; those of `Nat` labels are a hash map.
+-- The statistics of `Fin nBits` labels are in the vector above; those of `Nat` labels are in Lace's
+-- own table, a hash map.
 #eval do
   checkSequential (κ := Fin nBits) id
   checkSequential (κ := Nat) Fin.val
