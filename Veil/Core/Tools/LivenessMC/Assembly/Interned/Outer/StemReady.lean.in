@@ -25,21 +25,23 @@ def emitEntry (t : MachineData) : MachineState :=
   ⟨t,code.toExecutable.addrOf ((code.findIdx? (·.isLabel "lasso_emit")).getD 0)⟩
 
 def Emitting (ptr : Vertex → W) (anchor : Vertex) (src tip : W) (slots : List W)
-    (pool : Region) (s : MachineState) : Prop :=
-  s = emitEntry s.data ∧ ∃ (R : Region) (ra : Int64),
+    (pool : Region) (permit : Region → Region → MachineData → Int64 → Prop) (s : MachineState) : Prop :=
+  s = emitEntry s.data ∧ ∃ (R : Region) (ra : Int64), permit pool R s.data ra ∧
     @ABI@.Call 0 (pool ⋆ (saved ptr src [] slots ⋆ R)) ra s.data ∧
     ArgU64 s.data tip ∧ s.data.regs.@LEN@.toBitVec = src ∧
     s.data.regs.@LOW@.toBitVec = ptr anchor
 
 def Transfer (image : Executable) (q : Query Vertex) (c : W) (b : Arena Vertex)
-    (admit : Region → MachineData → Int64 → Prop) (anchor : Vertex) (src : W) (slots : List W) : Prop :=
+    (admit : Region → MachineData → Int64 → Prop) (anchor : Vertex) (src : W) (slots : List W)
+    (permit : Region → Region → MachineData → Int64 → Prop) : Prop :=
   ∀ {external t ra u} {x : Cursor} {a : Buffer Vertex} (hit : Bool),
     admit external t ra → b.Reusable q x.tail a →
     Bfs.Returned q c t ra (x, if hit then .found else .empty) a external u →
-    Eventually (step1 image) (Emitting q.ptr anchor src (if hit then x.probe else 0) slots a.pool) u
+    Eventually (step1 image) (Emitting q.ptr anchor src (if hit then x.probe else 0) slots a.pool permit) u
 
-def Written (ptr : Vertex → W) (src : W) (slots : List W) (stem : List Vertex) (u : MachineState) :=
-  ∃ (t : MachineData) (ra : Int64) (pool R : Region), u.pc = ra ∧
+def Written (ptr : Vertex → W) (src : W) (slots : List W) (stem : List Vertex)
+    (permit : Region → Region → MachineData → Int64 → Prop) (u : MachineState) : Prop :=
+  ∃ (t : MachineData) (ra : Int64) (pool R : Region), permit pool R t ra ∧ u.pc = ra ∧
     @ABI@.Ret 0 (pool ⋆ (saved ptr src stem (slots.drop stem.length) ⋆ R)) ra t u.data ∧
     RetU64 u.data src ∧
     u.data.regs.@SND@.toBitVec = GenericLasso.Interned.Stack.endAt src stem.length 8
@@ -47,20 +49,21 @@ def Written (ptr : Vertex → W) (src : W) (slots : List W) (stem : List Vertex)
 theorem StemReady.emit {image : Executable} {q : Query Vertex} {c : W} {b : Arena Vertex}
     {admit : Region → MachineData → Int64 → Prop} {anchor : Vertex}
     {stem : List Vertex} {src : W} {slots : List W} {u : MachineState}
+    {permit : Region → Region → MachineData → Int64 → Prop}
     (ready : StemReady q c b admit anchor stem u)
     (embed_path : ∀ post s, Eventually (step1 code.toExecutable) post s → Eventually (step1 image) post s)
-    (move : Transfer image q c b admit anchor src slots)
+    (move : Transfer image q c b admit anchor src slots permit)
     (room : stem.length ≤ slots.length) :
-    Eventually (step1 image) (Written q.ptr src slots stem) u := by
+    Eventually (step1 image) (Written q.ptr src slots stem permit) u := by
   obtain ⟨_,_,_,x,a,hit,caller,reuse,res,work⟩ := ready
   refine eventually_trans _ _ _ _ (move hit caller reuse res) ?_
-  rintro v ⟨entry,R,ra,call⟩
+  rintro v ⟨entry,R,ra,valid,call⟩
   have invocation := work src slots room R ra
   rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at invocation
   rw [entry]
   refine eventually_trans _ _ _ _ (embed_path _ _ (invocation v.data call)) ?_
   intro z hz
-  exact .done z ⟨v.data, ra, a.pool, R, hz⟩
+  exact .done z ⟨v.data, ra, a.pool, R, valid, hz⟩
 
 /-- Storage is bounded before any BFS work, including with repeated
 roots and empty initial sets. The fallback always has length one. -/
@@ -112,13 +115,14 @@ structure Prepared (image : Executable) (req : Request) where
   src : W
   slots : List W
   size : q.keys.length + 1 ≤ slots.length
-  move : Transfer image q c ⟨x.tail,a⟩ admit req.snapshot.anchor src slots
+  permit : Region → Region → MachineData → Int64 → Prop
+  move : Transfer image q c ⟨x.tail,a⟩ admit req.snapshot.anchor src slots permit
 
 namespace Prepared
 variable {image : Executable} {req : Request} (p : Prepared image req)
 
 def entry := Bfs.entry p.t
-def Emitted := Written p.q.ptr p.src p.slots req.stem
+def Emitted := Written p.q.ptr p.src p.slots req.stem p.permit
 
 theorem execute
     (embed_path : ∀ post s, Eventually (step1 code.toExecutable) post s → Eventually (step1 image) post s)

@@ -1,7 +1,6 @@
 module
 
 public import OuterBranches
-import Std.Tactic.BVDecide
 
 /-! Continuation ABI for branching. Codes 0–3 are terminal. Larger
 codes request the next split in order. The count is unchanged if a
@@ -17,15 +16,28 @@ def advance (verdict total delta cursor stop : W) : W × W :=
   else if total.uaddOverflow delta then (3, total)
   else (if cursor = stop then 0 else cursor + 1, delta + total)
 
-theorem carry (x y : W) :
-    ((((y ^^^ x) &&& (y ^^^ (y+x))) ^^^ x) >>> 63 ≠ 0) ↔ x.uaddOverflow y := by
-  bv_decide
-
 theorem carry_msb (x y : W) :
     (((y ^^^ x) &&& (y ^^^ (y+x))) ^^^ x).msb ↔ x.uaddOverflow y := by
-  bv_decide
+  simp only [BitVec.msb_xor, BitVec.msb_and, BitVec.uaddOverflow, decide_eq_true_eq]
+  cases hx : x.msb <;> cases hy : y.msb <;> cases hs : (y+x).msb <;>
+    simp only [BitVec.msb_eq_decide, BitVec.toNat_add, decide_eq_true_eq,
+      decide_eq_false_iff_not] at hx hy hs <;> simp <;> omega
 
-theorem equal (x y : W) : x - y = 0 ↔ x = y := by bv_decide
+theorem carry (x y : W) :
+    ((((y ^^^ x) &&& (y ^^^ (y+x))) ^^^ x) >>> 63 ≠ 0) ↔ x.uaddOverflow y := by
+  rw [← carry_msb]
+  generalize ((y ^^^ x) &&& (y ^^^ (y+x))) ^^^ x = w
+  simp only [ne_eq, ← BitVec.toNat_inj, BitVec.toNat_ushiftRight, show (0 : W).toNat = 0 from rfl,
+    Nat.shiftRight_eq_div_pow, BitVec.msb_eq_decide, decide_eq_true_eq]
+  omega
+
+theorem equal (x y : W) : x - y = 0 ↔ x = y := by
+  constructor
+  · intro h
+    rw [← BitVec.sub_add_cancel x y, h]
+    simp
+  · rintro rfl
+    exact BitVec.sub_self _
 
 /-- Cursors are biased by three to leave the four terminal codes free. -/
 theorem next {i n total delta : Nat} (valid : i ≤ n) (size : n + 3 < 2 ^ 64)

@@ -68,6 +68,10 @@ def check(arch, out, cross, args, common, paths):
     search = os.pathsep.join([str(out), common, str(args.prune_root / arch),
                               str(args.path_root / arch), paths])
     library.compile_module(out / "BranchImage.lean", out, search, quiet=True)
+    verify_proofs(arch, out, search, body)
+
+
+def verify_proofs(arch, out, search, body):
     for name in ("Controller", "Branch", "Intern", "Stem", "StemReady"):
         library.compile_module(render(arch, out, name, body), out, search, quiet=True)
     audit = out / "AuditOuter.lean"
