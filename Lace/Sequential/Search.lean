@@ -72,7 +72,7 @@ def SequentialSearchContext.processState
 /-- Perform one step of BFS. -/
 -- @[inline, specialize]
 def SequentialSearchContext.bfsStep
-  (expand : σ → Expansion κ σ ν)    -- CHECK Technically only need this field, but would it be better to pass the whole system?
+  (sys : System σ κ ν)
   (sctx : SequentialSearchContext σ κ σₕ ν T) : SequentialSearchContext σ κ σₕ ν T :=
   let ⟨ctx, stats, log, sq⟩ := sctx
   match sq.dequeue? with
@@ -88,7 +88,7 @@ def SequentialSearchContext.bfsStep
         ctx.currentFrontierDepth
     -- Process curr: add successors to seen, enqueue them, and dequeue curr
     -- processState handles the complete lifecycle of processing a state
-    SequentialSearchContext.processState fpSt depth (expand curr)
+    SequentialSearchContext.processState fpSt depth (sys.expand curr)
       ⟨ctx, stats, log, q_tail⟩ newFrontierDepth
 
 /-! ### The search invariants -/
@@ -146,7 +146,7 @@ theorem SequentialSearchContext.bfsStep_preserves_invs
   {sctx : SequentialSearchContext σ κ σₕ ν T}
   (h_not_finished : sctx.base.hasFinished = false)
   (sctx_invs : SequentialSearchContextInvariants sys .none sctx) :
-  SequentialSearchContextInvariants sys .none (sctx.bfsStep sys.expand) := by
+  SequentialSearchContextInvariants sys .none (sctx.bfsStep sys) := by
   rcases sctx with ⟨ctx, stats, log, sq⟩ ; rcases sctx_invs with ⟨⟨h_q_sound, h_vis_sound⟩, h_init_incl, h_q_emp, h_closed⟩ ; dsimp only at * ; simp at h_q_sound
   simp [BaseSearchContext.hasFinished] at h_not_finished
   unfold SequentialSearchContext.bfsStep ; dsimp only
@@ -239,7 +239,7 @@ theorem SequentialSearchContext.processState_log_sound
 theorem SequentialSearchContext.bfsStep_log_sound
   {sctx : SequentialSearchContext σ κ σₕ ν T}
   (h : ∃ rep dep, SequentialSearchContext.LogSound sys sctx rep dep) :
-  ∃ rep dep, SequentialSearchContext.LogSound sys (sctx.bfsStep sys.expand) rep dep := by
+  ∃ rep dep, SequentialSearchContext.LogSound sys (sctx.bfsStep sys) rep dep := by
   obtain ⟨rep, dep, hls⟩ := h
   rcases sctx with ⟨ctx, stats, log, sq⟩
   unfold bfsStep ; dsimp only
@@ -285,7 +285,7 @@ def breadthFirstSearchSequential.loop {m : Type → Type}
     let sctx_val := sctx.val
     have h_sctx := sctx.property
     let oldFrontierDepth := sctx_val.base.currentFrontierDepth
-    let sctx' := sctx_val.bfsStep sys.expand
+    let sctx' := sctx_val.bfsStep sys
     have h_sctx' : SequentialSearchContextInvariants sys .none sctx' ∧
         ∃ rep dep, SequentialSearchContext.LogSound sys sctx' rep dep :=
       ⟨SequentialSearchContext.bfsStep_preserves_invs h_not_finished h_sctx.1,
