@@ -34,8 +34,7 @@ theorem linked_packed_finish (v : c.Valid cs.numMarks) (full : c.mask = fullAccM
     {graph : σ → Array σ} {rows : σ → Array σ × Array (Std.HashSet Nat) × Array Nat}
     (invF : InvF graph rows (c.step :: rest.map (·.val)) logical)
     (closed : ∀ q ∈ c.keys, ∀ v ∈ graph q, v ∈ c.keys)
-    (packed : ∀ q, (rows q).2.2 =
-      if cs.numOptions = 0 then #[] else (graph q).map fun v => cs.edgeBits (q, v))
+    (packed : ∀ q, ∀ b ∈ (rows q).2.2, b < 2 ^ (cs.numOptions + cs.numOptMarks))
     (hw : cs.WF) (fit : cs.numOptions + cs.numOptMarks ≤ 64)
     (ng : cs.conjunctStart.size - 1 < 2^64)
     (cut : Cut c) (short : cut.bits.length < 2^60)

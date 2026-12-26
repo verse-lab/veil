@@ -43,7 +43,7 @@ theorem linked_parent (cs : CompiledSpec σ L) (cr : Nat)
       (p.memory resident parent child cs.numMarks childLow childMask
         (.ofNat 64 low) (.ofNat 64 mask) R) s →
     encoding code = some bytes ∧
-    ∃ l k : W,
+    ∃ l k : W, l.toNat ≤ low ∧
       let next := Parent.pop a child l k
       let stored := Recorded.materialize next (parent :: rest)
       dfsGoM (streettOpsP cs cr) succs edgeMarks expand m a (child :: parent :: rest) =
@@ -78,10 +78,10 @@ theorem linked_parent (cs : CompiledSpec σ L) (cr : Nat)
         sep_comm_l (saveArea t ra p.pass phase initial),
         sep_comm_l (saveArea t ra p.pass phase initial)]
   obtain ⟨inside, mem⟩ := (layoutAt _ _ _ _).mp active
-  obtain ⟨encoded, l, k, equation, run⟩ := linked_nonroot cs cr succs edgeMarks expand m a
+  obtain ⟨encoded, l, k, le, equation, run⟩ := linked_nonroot cs cr succs edgeMarks expand m a
     child.val child.property (parent :: rest) low mask childLow childMask done top previous nonroot
     size (by omega) hl ht hn hm he hc p.frame p.pass es ls (save ⋆ F)
-  refine ⟨encoded, l, k, equation, ?_⟩
+  refine ⟨encoded, l, k, le, equation, ?_⟩
   refine eventually_weaken _ _ _ _ ?_ (run t ra s inside mem)
   rintro u ⟨pc, active, stored⟩
   refine ⟨pc, ?_⟩

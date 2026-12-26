@@ -130,8 +130,7 @@ theorem linked_finish (v : c.Valid cs.numMarks) (full : c.mask = fullAccMask cs.
     {graph : σ → Array σ} {rows : σ → Array σ × Array (Std.HashSet Nat) × Array Nat}
     (invF : InvF graph rows (c.step :: rest.map (·.val)) logical)
     (closed : ∀ q ∈ c.keys, ∀ v ∈ graph q, v ∈ c.keys)
-    (packed : ∀ q, (rows q).2.2 =
-      if cs.numOptions = 0 then #[] else (graph q).map fun v => cs.edgeBits (q, v))
+    (packed : ∀ q, ∀ b ∈ (rows q).2.2, b < 2 ^ (cs.numOptions + cs.numOptMarks))
     (hw : cs.WF) (fit : cs.numOptions + cs.numOptMarks ≤ 64)
     (ng : cs.conjunctStart.size - 1 < 2^64)
     (short : (Close.edges c.a c.step).length < 2^60)
@@ -162,7 +161,7 @@ theorem linked_finish (v : c.Valid cs.numMarks) (full : c.mask = fullAccMask cs.
   intro data
   obtain ⟨actualInv, earlier, indices, cover⟩ :=
     Recorded.component c invF resident v.valid.covers closed
-  have bits := Recorded.bits cs hw actualInv packed
+  have bits := Close.bits_of_inv (cs := cs) actualInv packed
   refine ⟨encoded, ?_, ?_⟩
   · have done := Nat.not_lt_of_ge (Nat.le_of_eq v.done.symm)
     rw [dfsGoM.eq_def]

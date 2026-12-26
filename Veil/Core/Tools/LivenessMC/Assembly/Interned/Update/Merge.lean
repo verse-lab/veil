@@ -125,13 +125,17 @@ theorem dfs_update (correct : UpdateCorrect.{u} returns) (target low mask : Nat)
       returns (.ofNat 64 low) (.ofNat 64 mask) (.ofNat 64 target)
         (.ofNat 64 (marksToBitmask (step.succMarks[step.idx]'(by omega)))) 0
         (.ofNat 64 (1 <<< cs.numMarks)) low' mask' ∧
+      low'.toNat ≤ low ∧
       dfsGoM (streettOpsP cs cr) succs edgeMarks expand m aux (⟨step, hs⟩ :: rest) =
         dfsGoM (streettOpsP cs cr) succs edgeMarks expand m
           { aux with dstack := aux.dstack.pop.push (low'.toNat, mask'.toNat) }
           (⟨{ step with idx := step.idx + 1 }, hs⟩ :: rest) := by
   obtain ⟨low', mask', call, update⟩ :=
     correct aux _ target cs.numMarks low mask top hl ht hn hm he
-  refine ⟨low', mask', call, ?_⟩
+  refine ⟨low', mask', call, ?_, ?_⟩
+  · have key := congrArg (fun r : StreettAuxF State × Bool => r.1.dstack.back?) update
+    simp [streettUpdateP, top] at key
+    exact key.1 ▸ Nat.min_le_left _ _
   rw [dfsGoM.eq_def]
   simp only [index, dite_true, live]
   change (streettOpsP cs cr).update aux (step.succMarks[step.idx]'(by omega)) target = _ at update
@@ -148,6 +152,7 @@ theorem dfs_pop (correct : PopCorrect.{u, w} returns) (low mask childLow childMa
     ∃ low' mask' : Word,
       returns (.ofNat 64 low) (.ofNat 64 mask) (.ofNat 64 childLow)
         (.ofNat 64 step.acc) (.ofNat 64 childMask) (.ofNat 64 (1 <<< cs.numMarks)) low' mask' ∧
+      low'.toNat ≤ low ∧
       dfsGoM (streettOpsP cs cr) succs edgeMarks expand m aux (⟨step, hs⟩ :: rest) =
         dfsGoM (streettOpsP cs cr) succs edgeMarks expand m
           { aux with
@@ -156,7 +161,10 @@ theorem dfs_pop (correct : PopCorrect.{u, w} returns) (low mask childLow childMa
               liveOpts := aux.liveOpts.setIfInBounds step.pos step.succOpts } rest := by
   obtain ⟨low', mask', call, pop⟩ :=
     correct cs cr aux step low mask childLow childMask top parent nonroot hl ht hn hm he hc
-  refine ⟨low', mask', call, ?_⟩
+  refine ⟨low', mask', call, ?_, ?_⟩
+  · have key := congrArg (fun r : StreettAuxF State × Bool => r.1.dstack.back?) pop
+    simp [streettPopF, top, nonroot, parent] at key
+    exact key.1 ▸ Nat.min_le_left _ _
   rw [dfsGoM.eq_def]
   change (streettOpsP cs cr).pop succs edgeMarks aux step = _ at pop
   simp only [done, dite_false, pop]

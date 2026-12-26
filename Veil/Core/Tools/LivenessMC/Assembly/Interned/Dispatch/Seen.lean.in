@@ -52,7 +52,7 @@ theorem linked_seen (cs : CompiledSpec σ L) (cr : Nat)
     Active t ra pass phase initial frame
       (atFrame (.ofNat 64 f.val.idx) (.ofNat 64 low) (.ofNat 64 mask)) s →
     GenericLasso.Interned.@ARCH@.encoding code = some bytes ∧
-    ∃ l k : W,
+    ∃ l k : W, l.toNat ≤ low ∧
       dfsGoM (streettOpsP cs cr) succs edgeMarks expand m a (f :: rest) =
         dfsGoM (streettOpsP cs cr) succs edgeMarks expand m
           {a with dstack := a.dstack.pop.push (l.toNat, k.toNat)}
@@ -110,9 +110,9 @@ theorem linked_seen (cs : CompiledSpec σ L) (cr : Nat)
         cases h
         exact e
       · split at h <;> contradiction)).1
-    obtain ⟨_, l,k,eqGo,run⟩ := linked_live cs cr succs edgeMarks expand m a f.val f.property
+    obtain ⟨_, l,k,le,eqGo,run⟩ := linked_live cs cr succs edgeMarks expand m a f.val f.property
       rest p low mask index h top size pos64 hl (by omega) hn hm he frame pass es target ls extra
-    refine ⟨l,k,eqGo,?_⟩
+    refine ⟨l,k,le,eqGo,?_⟩
     refine eventually_weaken _ _ _ _ ?_ (run t ra s inside mem)
     rintro u ⟨pc, inv, after⟩
     exact ⟨pc, (layoutAt _ _ _ _).mpr ⟨inv,after⟩⟩
@@ -123,7 +123,7 @@ theorem linked_seen (cs : CompiledSpec σ L) (cr : Nat)
     have back : a.dstack.pop.push (low,mask) = a.dstack := by
       obtain ⟨prior, eq⟩ := Array.back?_eq_some_iff.mp top
       rw [eq, Array.pop_push]
-    refine ⟨.ofNat 64 low, .ofNat 64 mask, ?_, ?_⟩
+    refine ⟨.ofNat 64 low, .ofNat 64 mask, Nat.mod_le _ _, ?_, ?_⟩
     · simp only [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hm, Nat.mod_eq_of_lt (by omega : low < 2^64), back]
       exact eqGo
     refine eventually_weaken _ _ _ _ ?_ (run t ra s inside mem)

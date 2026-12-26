@@ -57,7 +57,7 @@ theorem linked_live (target low mask : Nat)
     let atFrame := fun idx l k => i.memory idx ⋆ (({i with low := l, mask := k} : Input).header
       frame pass marks bits ⋆ (wordAt (pass+96) cycle ⋆ R))
     GenericLasso.Interned.@ARCH@.encoding code = some bytes ∧
-    ∃ l k : W,
+    ∃ l k : W, l.toNat ≤ low ∧
       dfsGoM (streettOpsP cs cr) succs edgeMarks expand m aux (⟨step,hs⟩ :: rest) =
         dfsGoM (streettOpsP cs cr) succs edgeMarks expand m
           {aux with dstack := aux.dstack.pop.push (l.toNat, k.toNat)}
@@ -70,9 +70,9 @@ theorem linked_live (target low mask : Nat)
           (spill v.data ⋆ atFrame (.ofNat 64 (step.idx + 1)) l k) v.data.dmem)
           ⟨s, code.toExecutable.addrOf @pc:pass_dispatch@⟩ := by
   intro i bits cycle atFrame
-  obtain ⟨l, k, upd, eq⟩ := Merge.dfs_update cs cr succs edgeMarks expand m aux step hs rest
+  obtain ⟨l, k, upd, le, eq⟩ := Merge.dfs_update cs cr succs edgeMarks expand m aux step hs rest
     linked_update_entry.2 target low mask index live top hl ht hn hm he
-  refine ⟨encoded, l, k, eq, ?_⟩
+  refine ⟨encoded, l, k, le, eq, ?_⟩
   intro t ra s inv mem
   have statusEq : Dispatch.status cs cr aux ⟨step,hs⟩ = .live target := by
     simp only [Dispatch.status, index, dite_true, live]
@@ -129,7 +129,7 @@ theorem linked_nonroot (low mask childLow childMask : Nat)
     let atFrame := fun l k => i.memory i.idx ⋆ (i.header (frame+80) pass marks 0 ⋆
       (wordAt (frame+80+56) bits ⋆ (Merge.frameAt frame pass l k cycle ⋆ R)))
     GenericLasso.Interned.@ARCH@.encoding code = some bytes ∧
-    ∃ l k : W,
+    ∃ l k : W, l.toNat ≤ low ∧
       dfsGoM (streettOpsP cs cr) succs edgeMarks expand m aux (⟨step,hs⟩ :: rest) =
         dfsGoM (streettOpsP cs cr) succs edgeMarks expand m
           {aux with
@@ -144,9 +144,9 @@ theorem linked_nonroot (low mask childLow childMask : Nat)
           ⟨s, code.toExecutable.addrOf @pc:pass_dispatch@⟩ := by
   intro i bits cycle atFrame
   have exhausted : ¬step.idx < step.succ.size := by omega
-  obtain ⟨l, k, merge, eq⟩ := Merge.dfs_pop cs cr succs edgeMarks expand m aux step hs rest
+  obtain ⟨l, k, merge, le, eq⟩ := Merge.dfs_pop cs cr succs edgeMarks expand m aux step hs rest
     linked_merge_entry.2 low mask childLow childMask exhausted top parent nonroot hl ht hn hm he hc
-  refine ⟨encoded, l, k, eq, ?_⟩
+  refine ⟨encoded, l, k, le, eq, ?_⟩
   intro t ra s inv mem
   obtain ⟨route, _, _⟩ := linked_routes.2 cs cr succs edgeMarks expand m aux ⟨step,hs⟩
     rest childLow childMask (frame+80+16) edges 0 top (Nat.le_of_eq done) size (by omega) pos hc hn
