@@ -101,7 +101,7 @@ def render(isa, module):
 
 
 def prove_wrapper(isa, out, paths):
-    for module in ['DispatchRestore']:
+    for module in ['DispatchRestore','DispatchSave','DispatchEntry']:
         source = out / (module + '.lean')
         source.write_text(render(isa, module))
         library.compile_module(source, out, paths, quiet=True)

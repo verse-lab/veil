@@ -1,0 +1,177 @@
+module
+
+public import DispatchRestore
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLace.Native.Snapshots.@ISA@.Dispatch
+open GenericLace.Native.@ISA@
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+structure Scratch where
+  fifo : V
+  key : W
+  index : W
+  prior : W@{|
+  link : W}@
+
+def saving (orig : MachineData) (v : V) (k i : W) : Scratch :=
+  ⟨v,k,i,orig.regs.@{r15.toBitVec|X28.toBitVec,orig.regs.X30.toBitVec}@⟩
+
+def Scratch.heap (r : Scratch) (p : W) : Heap :=
+  wordAt p r.fifo.fuel ⋆ (wordAt (p+8) r.fifo.head ⋆ (wordAt (p+16) r.fifo.base ⋆
+  (wordAt (p+24) r.fifo.tail ⋆ (wordAt (p+32) r.fifo.count ⋆ (wordAt (p+40) r.key ⋆
+  (wordAt (p+48) r.index ⋆ @{wordAt (p+56) r.prior|(wordAt (p+56) r.prior ⋆ wordAt (p+64) r.link)}@))))))
+
+def Scratch.store (r : Scratch) (p : W) (m : Mem 64) :=
+  let a := write m p r.fifo.fuel
+  let b := write a (p+8) r.fifo.head
+  let c := write b (p+16) r.fifo.base
+  let d := write c (p+24) r.fifo.tail
+  let e := write d (p+32) r.fifo.count
+  let f := write e (p+40) r.key
+  let g := write f (p+48) r.index
+  @{write g (p+56) r.prior|let h := write g (p+56) r.prior
+  write h (p+64) r.link}@
+
+def Scratch.writable (r old : Scratch) (p : W) (m : Mem 64) :=
+  let a := write m p r.fifo.fuel
+  let b := write a (p+8) r.fifo.head
+  let c := write b (p+16) r.fifo.base
+  let d := write c (p+24) r.fifo.tail
+  let e := write d (p+32) r.fifo.count
+  let f := write e (p+40) r.key
+  let g := write f (p+48) r.index
+  Cell p old.fifo.fuel m ∧ Cell (p+8) old.fifo.head a ∧ Cell (p+16) old.fifo.base b ∧
+  Cell (p+24) old.fifo.tail c ∧ Cell (p+32) old.fifo.count d ∧ Cell (p+40) old.key e ∧
+  Cell (p+48) old.index f ∧ Cell (p+56) old.prior g@{| ∧ Cell (p+64) old.link (write g (p+56) r.prior)}@
+
+theorem Scratch.save (r : Scratch) {old : Scratch} {p : W} {m : Mem 64} {F : Heap}
+    (mem : (old.heap p ⋆ F) m) :
+    r.writable old p m ∧ (r.heap p ⋆ F) (r.store p m) := by
+  simp only [heap,sep_assoc] at mem
+  have h1 := Mem.storeInt_sep _ 8 _ _ _ ⟨mem,Int.toBytes_length _ _⟩ r.fifo.fuel.toInt
+  repeat rw [sep_comm_l _ (wordAt (p+8) _)] at h1
+  have h2 := Mem.storeInt_sep _ 8 _ _ _ ⟨h1,Int.toBytes_length _ _⟩ r.fifo.head.toInt
+  repeat rw [sep_comm_l _ (wordAt (p+16) _)] at h2
+  have h3 := Mem.storeInt_sep _ 8 _ _ _ ⟨h2,Int.toBytes_length _ _⟩ r.fifo.base.toInt
+  repeat rw [sep_comm_l _ (wordAt (p+24) _)] at h3
+  have h4 := Mem.storeInt_sep _ 8 _ _ _ ⟨h3,Int.toBytes_length _ _⟩ r.fifo.tail.toInt
+  repeat rw [sep_comm_l _ (wordAt (p+32) _)] at h4
+  have h5 := Mem.storeInt_sep _ 8 _ _ _ ⟨h4,Int.toBytes_length _ _⟩ r.fifo.count.toInt
+  repeat rw [sep_comm_l _ (wordAt (p+40) _)] at h5
+  have h6 := Mem.storeInt_sep _ 8 _ _ _ ⟨h5,Int.toBytes_length _ _⟩ r.key.toInt
+  repeat rw [sep_comm_l _ (wordAt (p+48) _)] at h6
+  have h7 := Mem.storeInt_sep _ 8 _ _ _ ⟨h6,Int.toBytes_length _ _⟩ r.index.toInt
+  repeat rw [sep_comm_l _ (wordAt (p+56) _)] at h7
+  have h8 := Mem.storeInt_sep _ 8 _ _ _ ⟨h7,Int.toBytes_length _ _⟩ r.prior.toInt
+@{|  repeat rw [sep_comm_l _ (wordAt (p+64) _)] at h8
+  have h9 := Mem.storeInt_sep _ 8 _ _ _ ⟨h8,Int.toBytes_length _ _⟩ r.link.toInt
+}@  refine ⟨⟨⟨_,mem⟩,⟨_,h1⟩,⟨_,h2⟩,⟨_,h3⟩,⟨_,h4⟩,⟨_,h5⟩,⟨_,h6⟩,⟨_,h7⟩@{|,⟨_,h8⟩}@⟩,?_⟩
+  simpa only [store,heap,sep_assoc,sep_comm,sep_comm_l] using @{h8|h9}@
+
+theorem saved_of_heap {orig : MachineData} {v : V} {p k i : W} {m : Mem 64} {F : Heap}
+    (mem : ((saving orig v k i).heap p ⋆ F) m) : Saved orig p v k i m := by
+  simp only [Scratch.heap,saving,sep_assoc] at mem
+  constructor
+  · exact ⟨_,mem⟩
+  · repeat rw [sep_comm_l _ (wordAt (p+8) _)] at mem
+    exact ⟨_,mem⟩
+  · repeat rw [sep_comm_l _ (wordAt (p+16) _)] at mem
+    exact ⟨_,mem⟩
+  · repeat rw [sep_comm_l _ (wordAt (p+24) _)] at mem
+    exact ⟨_,mem⟩
+  · repeat rw [sep_comm_l _ (wordAt (p+32) _)] at mem
+    exact ⟨_,mem⟩
+  · repeat rw [sep_comm_l _ (wordAt (p+40) _)] at mem
+    exact ⟨_,mem⟩
+  · repeat rw [sep_comm_l _ (wordAt (p+48) _)] at mem
+    exact ⟨_,mem⟩
+  · repeat rw [sep_comm_l _ (wordAt (p+56) _)] at mem
+    exact ⟨_,mem⟩
+@{|  · repeat rw [sep_comm_l _ (wordAt (p+64) _)] at mem
+    exact ⟨_,mem⟩
+}@
+
+variable (model : Program) [Kraken.WellFormedLayout (prog (bridge ++ model))]
+local notation "image" => prog (bridge ++ model)
+
+def Stashed (orig : MachineData) (p k i : W) (m : Mem 64) (t : MachineState) : Prop :=
+  t.pc = (image).toExecutable.addrOf (@pc:lace_next@ + 12) ∧ t.data.dmem = m ∧
+  Active orig t.data p ∧ t.data.regs.@R5@.toBitVec = k ∧ t.data.regs.@R6@.toBitVec = i
+
+theorem save {orig : MachineData} {v : V} {p k i : W} {m : Mem 64} {s : MachineState}
+    {old : Scratch} (ask : (driver (bridge ++ model) orig).ask v k i m s)
+    (base : Cell v.base p m) (room : (saving orig v k i).writable old p m) :
+    Eventually (step1 (image).toExecutable)
+      (Stashed model orig p k i ((saving orig v k i).store p m)) s := by
+  rcases s with ⟨t,pc⟩
+  rcases ask with ⟨here,hm,fr,⟨hf,hh,hb,ht,hc⟩,hk,hi⟩
+  dsimp only at here hm fr hf hh hb ht hc hk hi
+  subst pc m
+  obtain ⟨_,base⟩ := base
+  obtain ⟨⟨_,h0⟩,⟨_,h1⟩,⟨_,h2⟩,⟨_,h3⟩,⟨_,h4⟩,⟨_,h5⟩,⟨_,h6⟩,⟨_,h7⟩@{|,⟨_,h8⟩}@⟩ := room
+  obtain ⟨@{sp,df,b,bp,c,d,e,prev|sp,lr,a,b,c,d,e,f,g,h,j,prev,l}@⟩ := fr
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hb]; exact base
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact h0
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hf,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact h1
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hf,hh,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact h2
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hf,hh,hb,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact h3
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hf,hh,hb,ht,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact h4
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hf,hh,hb,ht,hc,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact h5
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hf,hh,hb,ht,hc,hk,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact h6
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hf,hh,hb,ht,hc,hk,hi,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact h7
+  case h_len => exact Int.toBytes_length _ _
+@{|  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hf,hh,hb,ht,hc,hk,hi,prev,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact h8
+  case h_len => exact Int.toBytes_length _ _
+}@  kstep @{2|1}@
+  tactic =>
+  refine .done _ ⟨rfl,?_,?_,hk,hi⟩
+  · simp (config := {zetaDelta := true}) [Scratch.store,saving,write,hf,hh,hb,ht,hc,hk,hi,prev,@{|lr,}@
+      BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  · simp (config := {zetaDelta := true}) [Active,BitVec.ofInt_ofBytes_toBytes 64 8 rfl, *]
+
+end GenericLace.Native.Snapshots.@ISA@.Dispatch
