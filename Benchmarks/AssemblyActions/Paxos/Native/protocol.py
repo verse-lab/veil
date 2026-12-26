@@ -89,7 +89,7 @@ def prove(arch,root,paths,exe):
     for module in ['Execution','Control','ControlABI','ControlCheck','ControlCache',
                    'ControlApply','ControlFinish','ControlMemory','ControlDeliver',
                    'ControlHeader','ControlExpand','ControlRefresh','ControlChoose',
-                   'ControlResponse']:
+                   'ControlResponse','ControlEffects']:
         source = out / (module+'.lean')
         source.write_text(fused.render(arch,module))
-        fused.library.compile_module(source,out,local,quiet=module!='Execution')
+        fused.library.compile_module(source,out,local,quiet=module not in ('Execution','ControlEffects'))

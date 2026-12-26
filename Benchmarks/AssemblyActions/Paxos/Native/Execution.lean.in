@@ -109,6 +109,18 @@ private theorem current (k : Codec A V) (s : S) (bound : n + 2 ≤ 2 ^ 63) :
   rw [same,← len] at run
   exact MapsImage.embedded run
 
+private theorem verdict_bit (ss : List Slot) (x : W) (hx : x = 0 ∨ x = 1) :
+    Maps.verdict ss x ≠ 0 ↔ Maps.verdict ss x = 1 := by
+  induction ss generalizing x with
+  | nil => rcases hx with rfl | rfl <;> decide
+  | cons s ss ih =>
+    rw [Maps.verdict]
+    apply ih
+    unfold Maps.check
+    split
+    · exact .inl rfl
+    · exact hx
+
 /-- The model interface of one linked executable, for any supported
 instantiation. Initialization, both invariants, the ordered labeled edge
 list, and every destination snapshot are specified by the original Veil
@@ -122,11 +134,12 @@ theorem linked_model (k : Codec A V) (ord : Ordered k) (zero : k.val none = 0)
     (∃ start : S, model.initStates = [start] ∧ messages k start = [] ∧
       MapCall (reset k) (keysOnly k) (slots k start) 1) ∧
     ∀ s : S, ∃ ok safe : W,
-      (ok = 1 ∧ safe = 1 ↔ Invariants R S A V Q n L C
+      (ok ≠ 0 ∧ safe ≠ 0 ↔ Invariants R S A V Q n L C
         (FieldConcreteType A V Q n L C) {} s) ∧
       MapCall copy (slots k s) (slots k s) ok ∧
       ConsistencyCall (messages k s) (PaxosNative.members Q k) safe ∧
-      ∃ changes : List Row,
+      let changes := (parameters Q C k).expand (messages k s)
+        ((Enumeration.allValues : List K).map (encodeAction k s));
         model.tr {} s = ⟨decoded k s changes, []⟩ ∧
         ExpandCall ((Enumeration.allValues : List K).map (encodeAction k s))
           (parameters Q C k) (messages k s) changes ∧
@@ -150,9 +163,9 @@ theorem linked_model (k : Codec A V) (ord : Ordered k) (zero : k.val none = 0)
   intro s
   refine ⟨Maps.verdict (slots k s) 1,
     bit (Agreement.scan (messages k s) (PaxosNative.members Q k) (messages k s) 0),
-    ?_,current k s bound,?_,_,expand_eq k s bound (ordList_filter M),?_,?_⟩
-  · have one (v : Bool) : bit v = 1 ↔ v = true := by cases v <;> decide
-    rw [verdict_typeOK _ _ bound,one,consistent_iff _ _ zero bound inter,and_comm]
+    ?_,current k s bound,?_,expand_eq k s bound (ordList_filter M),?_,?_⟩
+  · have one (v : Bool) : bit v ≠ 0 ↔ v = true := by cases v <;> decide
+    rw [verdict_bit _ _ (.inr rfl),verdict_typeOK _ _ bound,one,consistent_iff _ _ zero bound inter,and_comm]
   · intro d valid source domain F ra
     have run := (ConsistencyRun.linked_scan d valid F ra).2
     rw [domain,source] at run

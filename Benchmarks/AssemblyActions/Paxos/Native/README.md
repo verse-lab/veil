@@ -73,6 +73,14 @@ model function contracts and sufficient space for scratch and destination
 buffers. The C setup and the search over successive requests are outside
 this theorem.
 
+[ControlEffects.lean.in](ControlEffects.lean.in) proves `linked_response`
+by discharging all four contracts against the linked routines. Its input
+state uses the parameters and current snapshot of the original Veil model.
+It proves that the failure branch agrees with `Paxos.Invariants` and that
+the result at each index agrees with the corresponding entry in
+`Paxos.enumerableTransitionSystem.tr`. An initially empty cache satisfies
+`Fresh` whenever the parent address is nonzero.
+
 ## Full transition enumeration
 
 The same driver also checks `paxos_expand` in the `X64Expand` and `Arm64Expand`
