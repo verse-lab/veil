@@ -18,8 +18,8 @@ candidate search, even if it has no more queued siblings.
 Insertion agrees with the pending array produced by [Close.resume](../Close.lean).
 Removal exposes exactly the head candidate and the remaining work from
 `Lasso.InternNat.pruneLoopM`. The queue owns the link and mask fields.
-The caller supplies the saved sets and runs the restricted search. These
-theorems cover the scheduling operations independently of that caller.
+The queue operations are proved independently of the routines that
+construct the root arrays and run restricted searches.
 
 Run from the repository root with the [assembly dependencies](../../../../Assembly/README.md).
 On an x86-64 Linux host with QEMU and a Linux AArch64 sysroot, run
@@ -47,6 +47,18 @@ count and both output buffers represent the filtered successors, option
 bits and marks in their original order, including duplicates. The proof
 allows an empty option array. Untouched capacity remains available.
 
+[Capture.lean.in](Capture.lean.in) proves that `lasso_capture` copies
+the closing component from the live stack in the exact order of
+`(sccSetOf live lo).toList`. [Order.lean](Order.lean) derives that order
+from Lean’s hash table implementation, including the order of colliding
+keys. For a slice of length `k` the caller provides a root buffer with
+`k` slots and a zeroed bucket array with `(k * 4 / 3).nextPowerOfTwo`
+slots. Pass the bucket count minus one as the mask. Each non-null
+vertex record holds its scrambled hash at byte 16 and a temporary link
+at byte 24. [CaptureMemory.lean](CaptureMemory.lean) proves that the
+live stack and hashes are preserved and that the bucket array and links
+return to zero. The routine visits each vertex twice and each bucket once.
+
 [Restart.lean.in](Restart.lean.in) verifies that `lasso_restart` installs
 the saved root interval and committed regions, clears each candidate
 status, and writes the new generation tag. Given a fresh generation and
@@ -54,7 +66,7 @@ the roots in `candidate.states.toList` order, the resulting tag test
 agrees with `candidate.states.contains` for every interned vertex.
 The [memory proof](PruneStart.lean) preserves every other tag.
 
-[Recheck.c](Recheck.c) also runs the queue and filter with the assembly
+[Recheck.c](Recheck.c) also runs capture, scheduling, restart and filtering with the
 DFS in one executable. [Recheck.lean](Recheck.lean) exercises the installed
 `streettRunM` and `pruneLoopM` on the same deterministic graph family.
 Pass `--trials 4096` to compare each expansion's vertex and committed mask,
@@ -62,5 +74,5 @@ the total number of expansions and the returned component, anchor, successor
 rows and options on 4,096 searches. The driver also binds the DFS image
 at the address used by the combined test. Run the parent proof driver
 for the individual DFS lemmas. The C harness generates one synthetic row
-at a time, saves each candidate's component and orchestrates the calls.
+at a time, supplies the hashes and buffer sizes, and orchestrates the calls.
 These tests stop at the accepting component, before cycle reconstruction.

@@ -5,36 +5,22 @@
 #include <stdlib.h>
 
 // Small synthetic graphs for checking candidate order and early success.
-enum { MAX_N = 47, MAX_EDGES = MAX_N * 5, MAX_WORK = MAX_N * 16 };
-typedef struct { Word status, generation; } Vertex;
+enum { MAX_N = 47, MAX_EDGES = (MAX_N+1) * 5, MAX_WORK = MAX_N * 16 };
+typedef struct { Word status, generation, hash, link; } Vertex;
 
 static Word draw(Word x) { return (x * 1103515245 + 12345) % 2147483648ULL; }
 static Word id(Vertex *vertices, Word *cell) { return (Vertex *)cell - vertices; }
 static void put(Word v) { printf(" %" PRIu64, v); }
 
-// For Nat IDs below 2^16, Lean's bucket hash is the ID. Insertion
-// prepends in each bucket and toList visits the buckets in order.
-static void capture(Vertex *v, Pending *fresh, Live *start, Live *end, Word **roots) {
-    Word size = end - start, capacity = 1;
-    while (capacity < size * 4 / 3) capacity *= 2;
-    Word **p = roots;
-    for (Word i = 0; i < capacity; ++i) {
-        for (Live *l = end; l > start;) {
-            --l;
-            if (id(v,l->status) % capacity == i) *p++ = l->status;
-        }
-    }
-    assert(p == roots + size);
-    fresh->roots = roots;
-    fresh->end = p;
-}
-
 static void trial(Word seed) {
     Word n = 1 + seed % MAX_N, k = seed / 7 % 4;
     Vertex v[MAX_N] = {0};
+    // For Nat IDs below 2^16 the scrambled Lean hash is the ID.
+    for (Word i = 0; i < n; ++i) v[i].hash = i;
+    Word *buckets[MAX_N * 3] = {0};
     Word *roots[] = {&v[0].status,&v[n/2].status,&v[0].status,&v[n-1].status,&v[draw(seed)%n].status};
-    Live live[MAX_N];
-    Frame frames[MAX_N];
+    Live live[MAX_N+1];
+    Frame frames[MAX_N+1];
     Edge edges[MAX_EDGES];
     Word marks[MAX_EDGES], spec[] = {1,1, 2,2, 4,4, 8,8, 3,12};
     Word order[MAX_WORK*2], *saved[MAX_WORK];
@@ -42,8 +28,8 @@ static void trial(Word seed) {
     Pending nodes[MAX_WORK], *head = NULL, **tail = &head;
     Pass p = {
         .root = roots, .rootsEnd = roots + (seed % 12 == 0 ? 0 : 5),
-        .base = frames, .top = frames, .framesEnd = frames+n,
-        .next = live, .liveEnd = live+n, .edges = edges, .marks = marks, .capacity = 5*n,
+        .base = frames, .top = frames, .framesEnd = frames+n+1,
+        .next = live, .liveEnd = live+n+1, .edges = edges, .marks = marks, .capacity = 5*(n+1),
         .cycle = 1ULL << k, .full = (2ULL << k)-1,
         .spec = spec, .options = 4, .groups = 2, .allOptions = 15
     };
@@ -70,7 +56,13 @@ static void trial(Word seed) {
             Word len = p.next - f->slot;
             assert(slots < MAX_WORK && used + len <= MAX_WORK);
             Pending *fresh = nodes + slots++;
-            capture(v,fresh,f->slot,p.next,saved+used);
+            Word width = 1;
+            while (width < len * 4 / 3) width *= 2;
+            assert(width <= MAX_N * 3);
+            lasso_capture(f->slot,len,buckets,width-1,saved+used,fresh);
+            assert(fresh->roots == saved+used && fresh->end == saved+used+len);
+            for (Word i = 0; i < width; ++i) assert(!buckets[i]);
+            for (Word i = 0; i < n; ++i) assert(!v[i].link && v[i].hash == i);
             used += len;
             tail = lasso_offer(tail,fresh,p.committed,p.selection);
         } else {

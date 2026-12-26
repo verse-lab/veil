@@ -17,13 +17,13 @@ from check import image, library
 
 def program(arch):
     return "".join(image._actions(HERE / arch / name, arch)
-                   for name in ("Prune.s", "Keep.s", "Start.s"))
+                   for name in ("Prune.s", "Keep.s", "Start.s", "Capture.s"))
 
 
 def build(arch, out, cross):
     asm, exe = out / "prune.s", out / "test"
     body = program(arch)
-    symbols = ["lasso_offer", "lasso_next", "lasso_filter", "lasso_restart"]
+    symbols = ["lasso_offer", "lasso_next", "lasso_filter", "lasso_restart", "lasso_capture"]
     declarations = "".join(f".globl {name}\n.type {name},%function\n" for name in symbols)
     lengths = "".join(f".size {name},.-{name}\n" for name in symbols)
     asm.write_text(".text\n.balign 4\n" + declarations + body + lengths +
@@ -35,7 +35,7 @@ def build(arch, out, cross):
     # Reuse the DFS assembly from its own driver and bind both groups at their
     # final addresses in the executable that runs the combined rechecks.
     base = out / "dfs"
-    base.mkdir()
+    base.mkdir(exist_ok=True)
     dfs.build(arch, base, cross)
     subprocess.run(["clang", *flags, base / "kernels.s", asm, HERE / "Test.c", HERE / "Recheck.c",
                     "-o", exe], check=True)
@@ -54,7 +54,7 @@ def build(arch, out, cross):
 
 def render(arch, out):
     lines = (program(arch)).splitlines()
-    for module in ("Proof", "Linked", "Keep", "Restart"):
+    for module in ("Proof", "Linked", "Keep", "Restart", "Capture"):
         src = HERE / arch / f"{module}.lean.in"
         if not src.is_file():
             src = HERE / f"{module}.lean.in"
@@ -76,7 +76,7 @@ def verify(arch, root, paths, cross, qemu, expected):
     render(arch, out)
     paths = os.pathsep.join([str(root), str(out), paths])
     dfs.program(arch, root, paths)
-    for name in ("PruneImage", "PruneProof", "PruneKeep", "PruneRestart", "PruneLinked"):
+    for name in ("PruneImage", "PruneProof", "PruneKeep", "PruneRestart", "PruneCapture", "PruneLinked"):
         library.compile_module(out / f"{name}.lean", out, paths, quiet=name not in ("PruneLinked",))
 
 
@@ -101,7 +101,7 @@ def main():
     for module in ("Scan/Scan", "Scan/ScanFrame", "Select/Select", "Close", "Pass",
                    "Stack/Stack", "Scan/Region", "Flush/Flush", "Flush/Restore", "Scan/Retained"):
         library.compile_module(HERE.parent / f"{module}.lean", root, common, quiet=True)
-    for name in ("Options", "Queue", "Schedule", "Drain", "Keep", "KeepMemory", "PruneStart", "Order"):
+    for name in ("Options", "Queue", "Schedule", "Drain", "Keep", "KeepMemory", "PruneStart", "Order", "CaptureMemory"):
         library.compile_module(HERE / f"{name}.lean", root, common)
     expected = subprocess.check_output(["lean", "--run", HERE / "Recheck.lean", str(args.trials)],
         env={**os.environ, "LEAN_PATH": common}, text=True).splitlines()

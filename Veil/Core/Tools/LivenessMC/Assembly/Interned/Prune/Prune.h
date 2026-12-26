@@ -13,6 +13,7 @@ _Static_assert(offsetof(Pending, todo) == 16 && offsetof(Pending, roots) == 24, 
 Pending **lasso_offer(Pending **tail, Pending *fresh, Word committed, Word selected);
 Candidate lasso_next(Pending **head);
 void lasso_restart(Pass *pass, Pending *batch, Word regions, Word generation);
+void lasso_capture(const Live *start, Word n, Word **buckets, Word mask, Word **roots, Pending *batch);
 typedef struct { Word *target; Word bits, marks; } Item;
 Word lasso_filter(const Item *src, Word n, Edge *edges, Word *marks, Word generation);
 #endif
