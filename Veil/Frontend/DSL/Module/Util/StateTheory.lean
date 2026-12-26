@@ -411,7 +411,7 @@ where
       let optionBindProd ← do
         let (a, b, bd, va, vb) := (mkIdent `a, mkIdent `b, mkIdent ``Option.bind, mkIdent `va, mkIdent `vb)
         `(term| fun $a $b => $bd $(mkIdent `a.body) fun $va => $bd $b fun $vb => $(mkIdent ``Option.some) ($va, $vb))
-      `(@$(mkIdent ``Veil.IteratedProd.fold) ($(mkIdent ``List.map) $(mkIdent ``Veil.Enumeration) ($domainGetter))
+      `(@$(mkIdent ``Lace.IteratedProd.fold) ($(mkIdent ``List.map) $(mkIdent ``Veil.Enumeration) ($domainGetter))
         $(mkIdent ``Veil.OptionalTC) $(mkIdent ``Option) ($(mkIdent ``Option.some) $(mkIdent ``Unit.unit))
         $optionBindProd $instEnumerationForIteratedProdApplied)
     let equiv := mkIdent ``Veil.IteratedProd'.equiv

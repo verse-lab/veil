@@ -7,6 +7,17 @@ public import Lace.Util.IteratedProd
 
 namespace Veil
 
+/-- An iterated function type. This is explicitly recursive and reducible so
+low-transparency elaboration can expose its arrow structure without unfolding
+`List.foldr`. -/
+@[reducible] def IteratedArrow (codomain : Type) : List Type → Type
+  | [] => codomain
+  | t :: ts => t → IteratedArrow codomain ts
+
+end Veil
+
+namespace Lace
+
 section IteratedProd
 
 def IteratedProd.default {ts : List Type} {T : Type → Type} (default : ∀ (ty : Type), T ty) : IteratedProd (ts.map T) :=
@@ -76,6 +87,23 @@ def IteratedProd.cartesianProduct {ts : List Type}
   (elements : IteratedProd (ts.map (Unit → List ·))) :=
   IteratedProd.fold [()] (List.product <| · ()) elements
 
+-- NOTE: this should have some effect like deforestation, compared to using
+-- `cartesianProduct` directly
+-- TODO this might be too ... specific? or for monad?
+def IteratedProd.foldMap {α : Type} {ts : List Type}
+  (init : α) (f : Veil.IteratedArrow (α → α) ts)
+  (elements : IteratedProd <| ts.map (Unit → List ·)) : α :=
+  match ts, elements with
+  | [], _ => f init
+  | _ :: _, (lis, elements) =>
+    let liss := lis ()
+    liss.foldl (init := init) fun a b =>
+      IteratedProd.foldMap a (f b) elements
+
+def IteratedProd.allComplete {ts : List Type}
+    (elements : IteratedProd (ts.map (Unit → List ·))) : Prop :=
+  elements.fold True (fun lis acc => (∀ a, a ∈ lis ()) ∧ acc)
+
 end IteratedProd
 
-end Veil
+end Lace

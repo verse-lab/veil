@@ -14,6 +14,7 @@ open Lean Elab Command Term Meta Lean.Parser
 
 namespace Veil.Extract
 
+open Lace (IteratedProd)
 open scoped Veil.TermReduce
 
 meta section FrontendExtraction
