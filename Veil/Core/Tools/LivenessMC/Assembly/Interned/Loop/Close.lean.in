@@ -49,7 +49,7 @@ theorem follow_pending
   obtain ⟨tail,separated⟩ := c.separate_pending h mask selected kept (c.unread base roots) R
   dsimp only at ret
   rw [separated] at ret
-  refine .pending x rfl rfl v (live_nodup c h) (Loop.nonempty x v)
+  refine .pending x rfl rfl rfl v (live_nodup c h) (Loop.nonempty x v)
     (pending_materialize a fs) selected status chosen failed tail ret
     (pending_mask (x := x) ret rfl) ?_
   intro ps t' ra' reply

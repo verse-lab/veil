@@ -61,6 +61,7 @@ inductive Execution (answer : Answer σ μ) (owned : Loop.Region) :
       Execution answer owned m ps t ra u
   | need {m ps t ra u} (q : σ) (known : q ∈ c.d.keys)
       (frame : W) (height n : Nat) (saved : Loop.Region)
+      (room : n + c.d.degree ≤ c.capacity)
       (ret : Returned t ra c.pass 1 frame
         (c.request q frame height n ⋆ (saved ⋆ external m ps)) u)
       (reply : ∀ t' ra', Called t' ra' c.pass 1 frame
@@ -69,6 +70,7 @@ inductive Execution (answer : Answer σ μ) (owned : Loop.Region) :
       Execution answer owned m ps t ra u
   | pending {m ps t ra u} (x : Component σ)
       (samePass : x.pass = c.pass) (layout : x.l = c.l)
+      (domain : x.keys = c.d.keys)
       (valid : x.Valid c.cs.numMarks)
       (unique : (x.a.live.extract x.step.pos x.a.live.size).toList.Nodup)
       (present : (sccSetOf x.a.live x.step.pos).isEmpty = false)

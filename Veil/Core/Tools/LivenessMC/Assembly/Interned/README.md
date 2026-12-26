@@ -144,10 +144,21 @@ live-slot link at byte 48 of each frame. It identifies the same vertex
 sequence as Lean, in reverse order. [The closing-frame proof](Loop/PassClosing.lean)
 extracts every ancestor link from the memory invariant.
 
-[Candidate scheduling and rechecks](Prune/README.md) sit outside this
-single-pass theorem. A FOUND event exposes the witness component. A full
-port of `Lasso.InternNat.checkFair` also needs final cycle reconstruction
-and validation, and the other fairness and fallback routes.
+[The recheck theorem](Prune/Candidate.lean.in) specializes the linked
+pass to `candidateRunM`. It reuses the same arena, roots the pass at the
+saved component, restricts all successor rows to its members, and starts
+from the cumulative count. [Row legality](Prune/CandidatePass.lean)
+follows from the original row bounds even when edges leave the component.
+The expansion callback receives a proof of sufficient space for one
+maximum-degree row. The pending callback receives the component's domain
+and the fact that its live slice has distinct keys.
+
+The pass and recheck theorems each take callback obligations. They do
+not yet prove the driver that combines [scheduling](Prune/README.md) with
+every pass. A FOUND event exposes the accepting component. A full port of
+`Lasso.InternNat.checkFair` also needs cycle reconstruction and validation,
+and the other fairness and fallback routes. The [timing harness](../../../../../../Benchmarks/GenericLasso/README.md)
+measures the current search through component discovery or exhaustion.
 
 [Oracle.lean](Oracle.lean) and [Test.c](Test.c) compare 1,024 on-demand
 searches by default. Pass `--trials 32768` for the larger suite. They compare
