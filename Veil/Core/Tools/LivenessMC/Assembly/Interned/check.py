@@ -256,7 +256,8 @@ def main():
                      "Loop/PassTrace", "Loop/PassHistory", "Loop/PassBuffer", "Loop/PassInvariant",
                      "Loop/PassArena", "Loop/PassControl", "Loop/PassEdgeMemory",
                      "Loop/PassLease", "Loop/PassChild", "Loop/PassDelivery", "Loop/PassAppend",
-                     "Loop/PassRoots"):
+                     "Loop/PassRoots", "Loop/PassReclaim", "Loop/PassClosing",
+                     "Loop/PassRelease", "Loop/PassSelection"):
             # A common module shadowing an imported library can create a cycle
             # during .olean loading, before Lean has a chance to diagnose it.
             for path in shared.split(os.pathsep):

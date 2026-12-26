@@ -39,7 +39,7 @@ theorem linked_again (inv : Invariant c.d c.cs a (f::fs) bits)
     (inLoop : Active t ra c.pass phase initial (c.frame fs.length)
       (c.loop a (f::fs) bits old R) s) :
     ∃ b, Invariant c.d c.cs b (advance f::fs) bits ∧
-      Pass.remaining c.d.keys b = Pass.remaining c.d.keys a ∧
+      Pass.remaining c.d.keys b = Pass.remaining c.d.keys a ∧ b.pending = a.pending ∧
       c.run expand roots m a (f::fs) = c.run expand roots m b (advance f::fs) ∧
       Eventually (step1 code.toExecutable) (fun u =>
         u.pc = code.toExecutable.addrOf @pc:pass_dispatch@ ∧
@@ -65,7 +65,7 @@ theorem linked_again (inv : Invariant c.d c.cs a (f::fs) bits)
       c.marks (legal.marks _ (Array.getElem_mem _)) c.ptr (c.frame fs.length) c.pass c.edges
       c.labels bits t s ra phase initial (c.rest stored f fs bits old R)
       inv.aligned.exactSize inv.labels inLoop
-  refine ⟨_, (inv.bump ix).replace top l k le, rfl, c.step expand roots m eq, ?_⟩
+  refine ⟨_, (inv.bump ix).replace top l k le, rfl, rfl, c.step expand roots m eq, ?_⟩
   refine eventually_weaken _ _ _ _ ?_ run
   intro u h
   refine ⟨h.1,?_⟩
@@ -81,7 +81,7 @@ theorem linked_up (inv : Invariant c.d c.cs a (f::g::fs) bits)
     (inLoop : Active t ra c.pass phase initial (c.frame (fs.length+1))
       (c.loop a (f::g::fs) bits old R) s) :
     ∃ b, Invariant c.d c.cs b (g::fs) bits ∧
-      Pass.remaining c.d.keys b = Pass.remaining c.d.keys a ∧
+      Pass.remaining c.d.keys b = Pass.remaining c.d.keys a ∧ b.pending = a.pending ∧
       c.run expand roots m a (f::g::fs) = c.run expand roots m b (g::fs) ∧
       Eventually (step1 code.toExecutable) (fun u =>
         u.pc = code.toExecutable.addrOf @pc:pass_dispatch@ ∧
@@ -107,7 +107,7 @@ theorem linked_up (inv : Invariant c.d c.cs a (f::g::fs) bits)
       expand m a f g fs low mask ll mm done top prior nonroot valid legal.size_lt inv.sizes.1
       (by omega) (by omega) c.marks parentMask acc childMask (c.parentView stored f fs.length bits)
       t s ra phase initial (c.parentRest stored g fs bits old R) inLoop
-  refine ⟨_,inv.parent prior l k le,rfl,c.step expand roots m eq,?_⟩
+  refine ⟨_,inv.parent prior l k le,rfl,rfl,c.step expand roots m eq,?_⟩
   refine eventually_weaken _ _ _ _ ?_ run
   intro u h
   obtain ⟨pc,active⟩ := h

@@ -1,3 +1,4 @@
+import PassSelection
 import PassInvariant
 import Stem
 import Witness
@@ -22,7 +23,9 @@ run_meta do
       ``Boundary.Cut.join, ``Boundary.Start.split_roots, ``Boundary.Start.continuation,
       ``Boundary.Parent.reuse, ``Boundary.Witness.readback, ``Boundary.Witness.stem,
       ``Loop.Invariant.init, ``Loop.Invariant.push, ``Loop.Invariant.bump, ``Loop.Invariant.replace,
-      ``Loop.Invariant.parent, ``Loop.Invariant.pop, ``Loop.Invariant.extent] do
+      ``Loop.Invariant.parent, ``Loop.Invariant.pop, ``Loop.Invariant.extent,
+      ``Loop.Arena.closing_before, ``Loop.Arena.release, ``Loop.live_nodup, ``Loop.found_pop,
+      ``Loop.select_pop, ``Loop.Arena.drop_run, ``Loop.Arena.found_run] do
     let used ← collectAxioms decl
     unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
       throwError "Unexpected axioms in {decl}: {used}"
