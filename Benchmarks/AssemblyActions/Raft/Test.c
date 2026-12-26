@@ -66,7 +66,9 @@ static void local_successors(size_t n) {
     printf("%zu local actions, %zu distinct successor snapshots\n", n*2, n+1);
 }
 
+extern int raft_run(int, char **);
 int main(int argc, char **argv) {
+    if (argc != 2) return raft_run(argc,argv);
     assert(argc == 2);
     size_t n = strtoull(argv[1], NULL, 10);
     test_raft_local(n);

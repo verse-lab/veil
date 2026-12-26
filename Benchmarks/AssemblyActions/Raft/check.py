@@ -11,6 +11,7 @@ import sys
 import tempfile
 
 import receive
+import native
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2] / "Veil/Core/Tools/Assembly"))
@@ -19,6 +20,7 @@ sys.path.insert(0, str(SNAPSHOTS))
 import image
 import library
 import intern
+import dispatch
 
 MODULES = [
     "TimeoutWord", "TimeoutModel", "Rows", "RowsMemory", "RowsModel",
@@ -77,12 +79,46 @@ def routine(arch, module, source):
     if "@LOOKUP@" in proof:
         body += image._actions(source.parent / "Lookup.s", arch)
         proof = proof.replace("@LOOKUP@", (source.parent / "Lookup.lean.in").read_text())
+    if module == "Replicate":
+        body = body.replace("vote_", "rep_lookup_")
+        proof = proof.replace("@pc:vote_", "@pc:rep_lookup_")
     lines = body.splitlines()
     proof = re.sub(r"@pc:([a-zA-Z0-9_]+)@", lambda m: str(lines.index(m[1] + ":")), proof)
     return body, proof
 
 
-def verify(arch, root, paths, cross, qemu):
+def reference(paths):
+    run = subprocess.run(["lean", HERE / "Reference.lean"], env={**os.environ, "LEAN_PATH":paths},
+                         check=True, stdout=subprocess.PIPE, text=True)
+    lines = iter(run.stdout.splitlines())
+    tests = []
+    for line in lines:
+        if not line.startswith("run "):
+            raise ValueError(f"Unexpected reference output {line!r}")
+        _, n, limit, fuel, size = line.split()
+        tests.append((n, limit, fuel, [line] + [next(lines) for _ in range(int(size))]))
+    if len(tests) != 5:
+        raise ValueError("Missing Raft reference output")
+    return tests
+
+
+def compare(cmd, tests):
+    for n, limit, fuel, expected in tests:
+        args = [*cmd, n, limit, "20000", "16", "1", fuel]
+        found = subprocess.check_output(args, text=True).splitlines()
+        for i, (actual, wanted) in enumerate(zip(found, expected, strict=True)):
+            if actual != wanted:
+                raise ValueError(f"{args} snapshot {i} differs: {actual} instead of {wanted}")
+        print(f"{n} servers, MaxClientRequests {limit}, {fuel} fuel, "
+              f"{len(expected)-1} complete snapshots match Lean", flush=True)
+    for n, cap, arena in [(1, 2, 8), (1, 100000, 1), (8192, 10000, 8)]:
+        args = [*cmd, str(n), "4", str(cap), str(arena), "1"]
+        run = subprocess.run(args, text=True, capture_output=True)
+        if run.returncode != 2 or "exhausted" not in run.stderr:
+            raise ValueError(f"Failed exhaustion check for {args}")
+
+
+def verify(arch, root, paths, cross, qemu, tests):
     out = root / arch
     out.mkdir()
     flags = ["-O2", "-Wall", "-Wextra", "-Werror", "-fuse-ld=lld"]
@@ -91,25 +127,27 @@ def verify(arch, root, paths, cross, qemu):
                       f"--gcc-toolchain={cross / 'usr'}", "-static"])
     exe = out / "raft"
     units = []
-    interner = out / "intern.s"
-    interner.write_text(".text\n.balign 4\n.globl lace_intern\n.type lace_intern,%function\n" +
-                        intern.body(arch) + ".size lace_intern,.-lace_intern\n" +
-                        '.section .note.GNU-stack,"",%progbits\n')
-    inputs = [HERE / "Test.c", "-I", SNAPSHOTS, interner]
+    asm = out / "raft.s"
+    model = native.Assembly(arch).emit()
+    routines = [dispatch.interner(arch)]
+    inputs = [HERE / "Run.c", HERE / "Test.c", "-I", SNAPSHOTS, asm]
     for name, module in ROUTINES:
         body, template = routine(arch, module, HERE / arch / f"{name}.s")
-        asm = out / f"{name}.s"
-        asm.write_text(f".text\n.balign 4\n.globl {name}\n.type {name},%function\n"
-                       f"{body}.size {name},.-{name}\n"
-                       '.section .note.GNU-stack,"",%progbits\n')
-        units.append((name, module, body, template, asm))
-        inputs.extend([asm, HERE / f"{module}Test.c"])
+        routines.append((name + "_entry", name, body))
+        units.append((name, module, body, template))
+        inputs.append(HERE / f"{module}Test.c")
+    asm.write_text(dispatch.program(arch,model,routines))
     subprocess.run(["clang", *flags, *inputs, "-o", exe], check=True)
+    cmd = [*([qemu] if cross else []), exe]
     for size in (1, 3, 7, 127, 1021):
-        subprocess.run([*([qemu] if cross else []), exe, str(size)], check=True)
+        subprocess.run([*cmd, str(size)], check=True)
+    compare(cmd, tests)
+    provider = dispatch.provider(arch, model, routines)
+    image.bind(arch, exe, out, "lace", dispatch.prefix(arch)+provider, asm, fifo_actions=provider)
+    (out / "LaceImage.lean").rename(out / "Program.lean")
     path = os.pathsep.join([str(out), str(root), paths])
     intern.verify(arch, root, paths, exe, out)
-    for name, module, body, template, asm in units:
+    for name, module, body, template in units:
         image.bind(arch, exe, out, name, body, asm)
         # Each quotation gets its own namespace so all call specifications
         # can refer to their actual entry points in this one executable.
@@ -124,7 +162,7 @@ def verify(arch, root, paths, cross, qemu):
         link = out / f"{module}Link.lean"
         link.write_text(render(arch, module))
         library.compile_module(link, out, path)
-    print(f"Verified {exe}", flush=True)
+    print(f"Verified Raft kernel calls in {exe}", flush=True)
 
 
 def main():
@@ -147,8 +185,9 @@ def main():
         library.compile_module(SNAPSHOTS / f"{module}.lean", root, common, quiet=True)
     for module in MODULES:
         library.compile_module(HERE / f"{module}.lean", root, common, quiet=True)
+    tests = reference(common)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        jobs = [pool.submit(verify, arch, root, paths[arch], cross, args.qemu)
+        jobs = [pool.submit(verify, arch, root, paths[arch], cross, args.qemu, tests)
                 for arch, cross in targets.items()]
         for job in jobs:
             job.result()

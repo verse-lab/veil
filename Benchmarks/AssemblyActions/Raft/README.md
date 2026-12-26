@@ -1,4 +1,4 @@
-# Verified Raft successor routines
+# Native Raft checker and verified successor routines
 
 These experiments cover all ten action labels in [Examples/TLA/Raft.lean](../../../Examples/TLA/Raft.lean) on x86-64 and AArch64. The eight action routines prove equalities with `Raft.NextAct.extracted` for an arbitrary configuration and the indicated label. The code operates on the current state and action parameters without precomputed transitions.
 
@@ -17,7 +17,20 @@ python3 -B Benchmarks/AssemblyActions/Raft/check.py \
   --arm-sysroot /path/to/arm64-sysroot --qemu qemu-aarch64
 ```
 
-The driver uses Veil's Lake environment, Lean, the shared Kraken build, Clang and LLD. Each run prints a fresh directory under `.lake/veil-assembly/`. For each architecture it links all twelve Raft routines and the shared snapshot interner to a single C test harness and runs the executable at sizes 1, 3, 7, 127 and 1,021. The driver extracts the bytes of each entry point from that ELF. Lean verifies the encoding of the Kraken quotation against those bytes and proves the ABI and memory effects. The driver rejects proofs that use axioms beyond `propext`, `Classical.choice` and `Quot.sound`. The C harness is only a test driver.
+The driver uses Veil's Lake environment, Lean, the shared Kraken build, Clang and LLD. Each run prints a fresh directory under `.lake/veil-assembly/`. For each architecture it links the assembly FIFO, slot dispatcher, twelve Raft kernels, snapshot interner, and a C driver. Sizes 1, 3, 7, 127 and 1,021 exercise the individual kernels. The driver extracts the bytes of each entry point from that ELF. For each of the twelve kernels and the shared interner, Lean verifies the encoding of the Kraken quotation against those bytes and proves the ABI and memory effects. The driver rejects proofs that use axioms beyond `propext`, `Classical.choice` and `Quot.sound`. The C driver allocates buffers, initializes the runtime, invokes the assembly and reports the result.
+
+## Running the native checker
+
+The executable takes the number of servers, `MaxClientRequests`, state capacity, arena size in MiB and per-parent scratch size in MiB. For example, from the printed build directory run
+
+```sh
+X64/raft 1 3 3000 16 1
+X64/raft 2 1 3300000 6000 4
+```
+
+[The model provider](Raft.model) reads the parent payload, builds temporary views, advances one cursor through the labels, calls the kernels, and gathers each successor directly into the interner's candidate buffer. [The generator](native.py) emits this code as assembly for each architecture. There is no runtime Python, C or Lean callback. Only views of the current parent are reused. The provider reports exhaustion if the allocated storage or the FIFO's 24-bit successful transition index runs out. The driver accepts positive server counts and capacities below 2³⁷ and request limits below 2⁶³. As in the original, the request counter starts at one.
+
+A sixth argument is for differential testing only. It limits expansions and prints every discovered payload in order. The [Lean test](Reference.lean) independently runs the original enumerable transition system and serializes the states after discovery. The tests compare these words for complete one-server runs with request limits 1, 2 and 3, the first 2,200 expansions with two servers and 90 with three. They also check independent exhaustion of the arena, interner and scratch storage.
 
 ## Theorems and representations
 
@@ -61,7 +74,7 @@ The [encoding](StateWords.lean) places the header and server fields before the v
 
 [`raft_gather`](Gather.lean) copies ordered slices into a fresh snapshot and writes its exact length. Slices can refer to overlapping read-only data, so unchanged spans can point directly at the old snapshot. The link and key slots belong to the interner.
 
-The [linked local and packet proofs](GatherLink.lean.in) connect the outputs of `raft_local` and `raft_packets` to this builder. With the [specified slice descriptors](GatherModel.lean), its output is exactly the canonical key of the decoded successor. Building descriptors still needs a machine implementation. [The history routine](History.lean) searches a sorted vector of log slices for each server log. It returns an insert flag and the number of entries following the insertion point, including an equal entry if present. Entry fields are below 2⁶³ and lengths fit in machine words. [The proof](HistoryLink.lean.in) shows that the decoded sequence of linked calls gives the exact `allLogs` union from the source model, including repeated and empty logs. The outer fold and inserting the slice at the returned position still run in Lean.
+The [linked local and packet proofs](GatherLink.lean.in) connect the outputs of `raft_local` and `raft_packets` to this builder. With the [specified slice descriptors](GatherModel.lean), its output is exactly the canonical key of the decoded successor. [The history routine](History.lean) searches a sorted vector of log slices for each server log. It returns an insert flag and the number of entries following the insertion point, including an equal entry if present. Entry fields are below 2⁶³ and lengths fit in machine words. [The proof](HistoryLink.lean.in) shows that the decoded sequence of linked calls gives the exact `allLogs` union from the source model, including repeated and empty logs. The machine implementation of the outer fold and the splice still needs a proof.
 
 The [integration test](Test.c) exercises initialization, both local actions, gathering, validation and interning. It checks every server from the initial state, where the history union adds just the empty log.
 
@@ -82,5 +95,6 @@ All calls require valid disjoint memory as specified by Kraken. The source state
 | `raft_validate` | The server count fits 64 bits. The [compact layout](StateRead.lean) uses one word per header or row field. The request counter and all current terms must be below 2^64 − 1. Escapes in the variable-length payload are permitted |
 | `raft_init` | Server count plus one fits 64 bits. Provide one header block and one block per server |
 | `raft_gather` | The number of slices and the total payload byte length fit 64 bits. Provide writable payload space and a length word |
+| `raft_history` | Each term and value is below 2^63. Lengths and counts fit 64 bits |
 
-Snapshot encoding, materializing Veil structures from the compact results, enumerating and dispatching labels and integrating with the checker still use Lean or remain outside these machine-code proofs. The action equalities do not establish an end-to-end binary checker or a speedup. The [parent experiment](../README.md) checks smaller arithmetic and guard routines separately.
+The [native dispatcher](Raft.model) has differential tests. Proving that it constructs the required kernel inputs, applies their outputs to the right fields, and returns all and only the specified candidates to the FIFO is still open. The action equalities do not establish an end-to-end binary checker or a speedup. The [parent experiment](../README.md) checks smaller arithmetic and guard routines separately.

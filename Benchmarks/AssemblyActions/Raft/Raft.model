@@ -1,0 +1,639 @@
+# The FIFO asks for the successes in order. Only the current parent has
+# a cursor and parsed views. Reset scratch on the first request for a row.
+candidate = runtime[10]
+ordinal = runtime[6]
+if ordinal:
+    jump(raft_dispatch)
+origin = runtime[14] + 24
+valid = raft_validate(origin, n)
+if valid:
+    jump(model_bad)
+
+free = scratch
+rows = origin + 64
+messages = rows + (n << 6)
+amount = origin[3]
+keys = space(amount)
+counts = space(amount << 1)
+votes = space((amount << 2) + amount)
+replicas = space((amount << 2) + amount)
+responses = space(amount << 1)
+duplicates = space(amount << 1)
+drops = space(amount << 1)
+meta = space(n << 3)
+empty = space(n << 1)
+slices = space(((n << 2) + n + ((origin[5] + n) << 1) + 32) << 1)
+lengths = space(n)
+dictionary = space((origin[5] + n) << 1)
+single = space(2)
+key = space(5)
+packet = space(15)
+elect = space(5)
+header = space(8)
+row = space(8)
+view = space(8)
+local = space(1)
+peers = space(n)
+work = space(10)
+repl = space(n << 1)
+batch = space((amount << 1) + amount)
+
+# First walk the canonical variable-length payload. Every stored pointer
+# refers either to the immutable parent or to private model scratch.
+p = messages
+k = 0
+while k < amount:
+    keys[k] = p
+    counts[k << 1] = k
+    counts[(k << 1) + 1] = p[14]
+    p = p + 120 + ((p[7] + p[10]) << 4)
+    k = k + 1
+elections = p
+k = 0
+while k < origin[4]:
+    v = p[4]
+    p = p + 40 + (p[2] << 4) + (p[3] << 3)
+    while v:
+        p = p + 16 + (p[1] << 4)
+        v = v - 1
+    k = k + 1
+electEnd = p
+prior = origin[5]
+k = 0
+while k < prior:
+    dictionary[k << 1] = p + 8
+    dictionary[(k << 1) + 1] = p[0] << 1
+    p = p + 8 + (p[0] << 4)
+    k = k + 1
+committed = p
+p = p + (origin[6] << 4)
+sizes = p
+if origin[7]:
+    p = p + (n << 3)
+k = 0
+while k < n:
+    ref = meta + (k << 6)
+    size = 0
+    if origin[7]:
+        size = sizes[k]
+    ref[0] = p
+    ref[1] = size
+    p = p + (size << 4)
+    empty[k << 1] = 1
+    empty[(k << 1) + 1] = 0
+    k = k + 1
+k = 0
+while k < n:
+    r = rows + (k << 6)
+    ref = meta + (k << 6)
+    ref[2] = p
+    p = p + (r[4] << 3)
+    ref[3] = p
+    v = r[5]
+    while v:
+        p = p + 16 + (p[1] << 4)
+        v = v - 1
+    ref[4] = p
+    ref[5] = empty
+    if r[7]:
+        ref[5] = p
+        p = p + (n << 4)
+    ref[6] = 0
+    if ref[1]:
+        ref[6] = ref[0][(ref[1] - 1) << 1]
+    ref[7] = 0
+    k = k + 1
+if p != origin + runtime[14][0]:
+    jump(model_overflow)
+
+# Fold the server logs into allLogs in the old state. This union is
+# shared by all ten actions, including the network actions.
+k = 0
+while k < n:
+    ref = meta + (k << 6)
+    fresh, suffix = raft_history(ref[0], ref[1] << 1, dictionary, prior)
+    if fresh:
+        pos = prior
+        while suffix:
+            pos = pos - 1
+            q = dictionary + (pos << 4)
+            q[2] = q[0]
+            q[3] = q[1]
+            suffix = suffix - 1
+        q = dictionary + (pos << 4)
+        q[0] = ref[0]
+        q[1] = ref[1] << 1
+        prior = prior + 1
+    k = k + 1
+k = 0
+while k < prior:
+    q = dictionary + (k << 4)
+    q[1] = q[1] >> 1
+    k = k + 1
+
+# Prepare read-only descriptors for the three bag actions and both send
+# routines. Request projections are indexed only when reconstructible.
+voteEnd = votes
+repEnd = replicas
+k = 0
+while k < amount:
+    m = keys[k]
+    if m[14] and m[0] == 0:
+        voteEnd[0] = m[3]
+        voteEnd[1] = m[2]
+        voteEnd[2] = m[1]
+        voteEnd[3] = m[5]
+        voteEnd[4] = m[4]
+        voteEnd = voteEnd + 40
+    if m[14] and m[0] == 2:
+        ref = meta + (m[2] << 6)
+        single[0] = m + 120
+        single[1] = m[7] << 1
+        diff, suffix = raft_history(ref[0],ref[1] << 1,single,1)
+        if diff == 0:
+            repEnd[0] = m[3]
+            repEnd[1] = m[2]
+            repEnd[2] = m[1]
+            repEnd[3] = m[8]
+            repEnd[4] = m[11]
+            repEnd = repEnd + 40
+    r = rows + (m[3] << 6)
+    ref = meta + (m[3] << 6)
+    data = space(14)
+    data[0] = m[14]
+    data[1] = m[0]
+    data[2] = m[1]
+    data[3] = m[2] + 1
+    data[4] = m[4]
+    data[5] = m[5]
+    data[6] = m[6]
+    data[7] = m[8]
+    data[8] = m[9]
+    data[9] = m[10]
+    data[10] = 0
+    if m[10]:
+        data[10] = m[15 + (m[7] << 1)]
+    data[11] = m[11]
+    data[12] = m[12]
+    data[13] = m[13]
+    info = space(8)
+    info[0] = r[1]
+    info[1] = r[0]
+    info[2] = ref[1]
+    info[3] = ref[6]
+    info[4] = r[2]
+    info[5] = 0
+    v = ref[3]
+    while v < ref[4]:
+        if v[0] == m[2]:
+            info[5] = 1
+        v = v + 16 + (v[1] << 4)
+    info[6] = r[6]
+    info[7] = ref[5][m[2] << 1]
+    rec = batch + (k << 4) + (k << 3)
+    rec[0] = data
+    rec[1] = info
+    rec[2] = ref[0]
+    k = k + 1
+voteCount = 0
+while votes < voteEnd:
+    voteCount = voteCount + 1
+    voteEnd = voteEnd - 40
+repCount = 0
+while replicas < repEnd:
+    repCount = repCount + 1
+    repEnd = repEnd - 40
+raft_receive(batch,amount,responses)
+duplicateEnd = raft_packets(counts,amount,duplicates,1)
+dropEnd = raft_packets(counts,amount,drops,0)
+phase = 0
+outer = 0
+inner = 0
+mark = free
+
+# Enumerate labels in Veil's order, with the rightmost server varying
+# fastest. No disabled label consumes a successor index.
+label(raft_dispatch)
+free = mark
+if phase == 10:
+    jump(model_done)
+action = phase
+if action < 7:
+    i = outer
+    j = inner
+    if action == 2 or action == 3:
+        inner = inner + 1
+        if inner == n:
+            inner = 0
+            outer = outer + 1
+    else:
+        outer = outer + 1
+    if outer == n:
+        outer = 0
+        phase = phase + 1
+else:
+    if action == 7:
+        if outer == amount:
+            phase = 8
+            outer = duplicates
+            jump(raft_dispatch)
+        answer = responses + (outer << 4)
+        m = keys[outer]
+        outer = outer + 1
+        if answer[0] == 0:
+            jump(raft_dispatch)
+    else:
+        if action == 8 and outer == duplicateEnd:
+            phase = 9
+            outer = drops
+            jump(raft_dispatch)
+        if action == 9 and outer == dropEnd:
+            jump(model_done)
+        answer = outer
+        m = keys[answer[0]]
+        outer = outer + 16
+    i = m[3]
+    j = m[2]
+base = rows + (i << 6)
+ref = meta + (i << 6)
+copy(row,base,8)
+copy(view,ref,8)
+copy(header,origin,8)
+header[5] = prior
+commitLog = committed
+msgPos = elections
+msgSkip = elections
+msgLen = 0
+msgLog = 0
+entry = 0
+adjust = 0
+electPos = electEnd
+electSize = 0
+packet[7] = 0
+packet[10] = 0
+
+if action < 2:
+    local[0] = 0
+    enabled = raft_local(local,row,0,action)
+    if enabled == 0:
+        jump(raft_dispatch)
+    view[4] = view[3]
+    jump(raft_build)
+if action < 4:
+    key[0] = 0
+    key[1] = i
+    key[2] = row[1]
+    key[3] = view[1]
+    if action == 2:
+        key[4] = view[6]
+        sent = raft_vote(row[0],key,j,votes,voteCount)
+    else:
+        key[4] = row[6]
+        sent = raft_replicate(row[0],key,j,replicas,repCount,view[5][j << 1])
+    if sent == 0:
+        jump(raft_dispatch)
+    if sent == 3:
+        jump(model_bad)
+    jump(raft_send)
+if action == 4:
+    work[0] = row[0]
+    work[1] = row[1]
+    work[2] = row[4]
+    work[3] = view[1]
+    enabled = raft_elect(work,n)
+    if enabled == 0:
+        jump(raft_dispatch)
+    row[0] = work[0]
+    k = 0
+    while k < n:
+        repl[k << 1] = work[2]
+        repl[(k << 1) + 1] = work[3]
+        k = k + 1
+    row[7] = 0
+    if work[2] != 1:
+        row[7] = 1
+    view[5] = repl
+    jump(raft_election)
+if action == 5:
+    log = space((view[1] + 1) << 1)
+    copy(log,view[0],view[1] << 1)
+    count = raft_append(log,view[1],row[0],row[1],header[1],maxRequests)
+    if count == 0:
+        jump(raft_dispatch)
+    view[0] = log
+    view[1] = view[1] + 1
+    header[1] = count
+    jump(raft_build)
+if action == 6:
+    k = 0
+    q = peers
+    while k < n:
+        if k != i:
+            q[0] = view[5][(k << 1) + 1]
+            q = q + 8
+        k = k + 1
+    work[0] = row[0]
+    work[1] = row[1]
+    work[2] = row[6]
+    work[3] = n
+    work[4] = peers
+    work[5] = n - 1
+    work[6] = view[0]
+    work[7] = view[1]
+    work[8] = committed
+    work[9] = origin[6]
+    status, index = raft_commit(work,0,view[0] + (view[1] << 4))
+    if status == 0:
+        jump(raft_dispatch)
+    if status == 3:
+        jump(model_bad)
+    row[6] = index
+    header[2] = status - 1
+    header[6] = 0
+    if index >= 2:
+        header[6] = index
+    commitLog = view[0]
+    jump(raft_build)
+if action >= 8:
+    adjust = m + 112
+    changed = answer[1]
+    jump(raft_build)
+
+# Apply the delta returned by the batched Receive kernel. Term updates,
+# stepping down, and log changes intentionally leave the request pending.
+delta = answer[0]
+if delta == 1:
+    row[1] = m[1]
+    row[0] = 0
+    row[2] = 0
+    jump(raft_build)
+if delta == 8:
+    row[0] = 0
+    jump(raft_build)
+if delta == 10:
+    view[1] = view[1] - 1
+    jump(raft_build)
+if delta == 11:
+    log = space((view[1] + 1) << 1)
+    copy(log,view[0],view[1] << 1)
+    copy(log + (view[1] << 4),m + 120 + (m[7] << 4),2)
+    view[0] = log
+    view[1] = view[1] + 1
+    jump(raft_build)
+
+adjust = m + 112
+changed = m[14] - 1
+if delta == 2:
+    jump(raft_build)
+if delta == 5 or delta == 6:
+    k = 0
+    while k < row[4] and view[2][k] < j:
+        k = k + 1
+    if k == row[4] or view[2][k] != j:
+        grants = space(row[4] + 1)
+        copy(grants,view[2],k)
+        grants[k] = j
+        copy(grants + 8 + (k << 3),view[2] + (k << 3),row[4] - k)
+        view[2] = grants
+        row[4] = row[4] + 1
+    if delta == 6:
+        p = view[3]
+        while p < view[4] and p[0] < j:
+            p = p + 16 + (p[1] << 4)
+        len = ((view[4] - view[3]) >> 3) + 2 + (m[7] << 1)
+        voters = space(len)
+        copy(voters,view[3],(p - view[3]) >> 3)
+        q = voters + (p - view[3])
+        q[0] = j
+        q[1] = m[7]
+        copy(q + 16,m + 120,m[7] << 1)
+        copy(q + 16 + (m[7] << 4),p,(view[4] - p) >> 3)
+        view[3] = voters
+        view[4] = voters + (len << 3)
+        row[5] = row[5] + 1
+    jump(raft_build)
+if delta >= 12:
+    copy(repl,view[5],n << 1)
+    repl[j << 1] = answer[1]
+    if delta == 12:
+        repl[(j << 1) + 1] = m[13]
+    row[7] = 0
+    k = 0
+    while k < n:
+        if repl[k << 1] != 1 or repl[(k << 1) + 1]:
+            row[7] = 1
+        k = k + 1
+    view[5] = repl
+    jump(raft_build)
+sent = 1
+
+# RequestVote, AppendEntries, and both forms of Reply share one packet
+# builder. The default packet fields follow the original Message record.
+label(raft_send)
+k = 0
+while k < 14:
+    packet[k] = 0
+    k = k + 1
+packet[1] = row[1]
+packet[2] = i
+packet[3] = j
+packet[14] = sent
+if action == 2:
+    packet[4] = key[4]
+    packet[5] = key[3]
+elif action == 3:
+    packet[0] = 2
+    msgLog = view[0]
+    packet[7] = view[1]
+    packet[8] = key[3]
+    if key[3]:
+        packet[9] = msgLog[(key[3] - 1) << 1]
+    if key[3] < view[1]:
+        packet[10] = 1
+        entry = msgLog + (key[3] << 4)
+    packet[11] = key[4]
+elif delta < 5:
+    packet[0] = 1
+    packet[6] = delta - 3
+    if delta == 4:
+        row[2] = j + 1
+    packet[7] = view[1]
+    msgLog = view[0]
+else:
+    packet[0] = 3
+    packet[13] = answer[1]
+    if delta == 9:
+        packet[12] = 1
+        row[6] = m[11]
+
+# Lexicographic message comparison in declaration order. Compare nested
+# log lists by entries, before their lengths. Count is not part of a key.
+q = messages
+while q < elections:
+    single[0] = q
+    single[1] = 7
+    diff, before = raft_history(packet,7,single,1)
+    if diff == 0:
+        single[0] = q + 120
+        single[1] = q[7] << 1
+        diff, before = raft_history(msgLog,packet[7] << 1,single,1)
+    if diff == 0:
+        single[0] = q + 64
+        single[1] = 2
+        diff, before = raft_history(packet + 64,2,single,1)
+    if diff == 0:
+        single[0] = q + 120 + (q[7] << 4)
+        single[1] = q[10] << 1
+        diff, before = raft_history(entry,packet[10] << 1,single,1)
+    if diff == 0:
+        single[0] = q + 88
+        single[1] = 3
+        diff, before = raft_history(packet + 88,3,single,1)
+    if diff == 0:
+        if action == 7 and q[14]:
+            packet[14] = 2
+        msgPos = q
+        msgLen = 15
+        msgSkip = q + 120 + ((q[7] + q[10]) << 4)
+        jump(raft_build)
+    if before:
+        jump(raft_insert_message)
+    q = q + 120 + ((q[7] + q[10]) << 4)
+label(raft_insert_message)
+header[3] = amount + 1
+msgPos = q
+msgSkip = q
+msgLen = 15
+if adjust >= q:
+    adjust = adjust + 120 + ((packet[7] + packet[10]) << 4)
+jump(raft_build)
+
+# Elections are a sorted set of (term, leader, log, grants, voter map).
+label(raft_election)
+elect[0] = row[1]
+elect[1] = i
+elect[2] = view[1]
+elect[3] = row[4]
+elect[4] = row[5]
+q = elections
+while q < electEnd:
+    single[0] = q
+    single[1] = 2
+    diff, before = raft_history(elect,2,single,1)
+    if diff == 0:
+        single[0] = q + 40
+        single[1] = q[2] << 1
+        diff, before = raft_history(view[0],view[1] << 1,single,1)
+    if diff == 0:
+        single[0] = q + 40 + (q[2] << 4)
+        single[1] = q[3]
+        diff, before = raft_history(view[2],row[4],single,1)
+    v = q + 40 + (q[2] << 4) + (q[3] << 3)
+    left = q[4]
+    if diff == 0:
+        w = view[3]
+        while diff == 0 and left and w < view[4]:
+            single[0] = v
+            single[1] = 1
+            diff, before = raft_history(w,1,single,1)
+            if diff == 0:
+                single[0] = v + 16
+                single[1] = v[1] << 1
+                diff, before = raft_history(w + 16,w[1] << 1,single,1)
+            left = left - 1
+            v = v + 16 + (v[1] << 4)
+            w = w + 16 + (w[1] << 4)
+        if diff == 0:
+            if w == view[4]:
+                if left == 0:
+                    jump(raft_build)
+                jump(raft_insert_election)
+            before = 0
+    if before:
+        jump(raft_insert_election)
+    while left:
+        left = left - 1
+        v = v + 16 + (v[1] << 4)
+    q = v
+label(raft_insert_election)
+electPos = q
+electSize = 5
+header[4] = header[4] + 1
+
+# Materialize the canonical key with immutable spans and a single
+# changed row. The count adjustment for a discarded message is applied
+# only to the new candidate. Empty map payloads are omitted.
+label(raft_build)
+words = 0
+write = slices
+span(header,8)
+span(rows,i << 3)
+span(row,8)
+span(base + 64,(n - i - 1) << 3)
+span(messages,(msgPos - messages) >> 3)
+if msgLen:
+    span(packet,15)
+    span(msgLog,packet[7] << 1)
+    span(entry,packet[10] << 1)
+span(msgSkip,(electPos - msgSkip) >> 3)
+if electSize:
+    span(elect,5)
+    span(view[0],view[1] << 1)
+    span(view[2],row[4])
+    span(view[3],(view[4] - view[3]) >> 3)
+span(electPos,(electEnd - electPos) >> 3)
+k = 0
+while k < prior:
+    q = dictionary + (k << 4)
+    span(q + 8,1)
+    span(q[0],q[1] << 1)
+    k = k + 1
+span(commitLog,header[6] << 1)
+k = 0
+header[7] = 0
+while k < n:
+    ref = meta + (k << 6)
+    if i == k:
+        ref = view
+    lengths[k] = ref[1]
+    if ref[1]:
+        header[7] = 1
+    k = k + 1
+if header[7]:
+    span(lengths,n)
+    k = 0
+    while k < n:
+        ref = meta + (k << 6)
+        if i == k:
+            ref = view
+        span(ref[0],ref[1] << 1)
+        k = k + 1
+k = 0
+while k < n:
+    ref = meta + (k << 6)
+    r = rows + (k << 6)
+    if i == k:
+        ref = view
+        r = row
+    if r[4]:
+        span(ref[2],r[4])
+    if r[5]:
+        span(ref[3],(ref[4] - ref[3]) >> 3)
+    if r[7]:
+        span(ref[5],n << 1)
+    k = k + 1
+if runtime[11] < 24 + (words << 3):
+    jump(model_overflow)
+raft_gather(slices,(write - slices) >> 4,candidate)
+if adjust:
+    newCount = candidate + 24 + (adjust - origin)
+    newCount[0] = changed
+valid = raft_validate(candidate + 24,n)
+if valid == 2:
+    jump(raft_dispatch)
+if valid:
+    jump(model_bad)
+limit = 1 << 24
+if ordinal >= limit:
+    jump(model_overflow)
+jump(model_emit)
