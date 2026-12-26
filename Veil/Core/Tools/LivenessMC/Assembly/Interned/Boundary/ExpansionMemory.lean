@@ -14,8 +14,8 @@ open GenericLace.Native Lasso Lasso.InternNat Std.ExtHashMap Stack Push Retain
 variable {σ : Type u} {L : Type w} [BEq σ] [Hashable σ]
 
 /-- Row just supplied by the expansion provider. The old live rows
-are represented by prior. The new row is still a pair of zero words
-in the freshly pushed live slot. -/
+are represented by prior. The new row still has size zero
+in the freshly pushed live slot. The pointer is overwritten before use. -/
 structure Expanded (σ : Type u) (L : Type w) [BEq σ] [Hashable σ] where
   l : Layout σ
   domain : List σ
@@ -29,6 +29,7 @@ structure Expanded (σ : Type u) (L : Type w) [BEq σ] [Hashable σ] where
   edges : W
   labels : W
   capacity : W
+  oldEdges : W := 0
 
 namespace Expanded
 
@@ -43,7 +44,7 @@ def parent : Frame σ Nat :=
      succ := b.out.val.1, succMarks := b.out.val.2.1, succOpts := b.out.val.2.2, idx := 0 },
    b.out.property⟩
 
-def row : Row := ⟨b.frame, b.pass, b.slot, b.size, b.capacity, b.edges, b.labels, 0, 0⟩
+def row : Row := ⟨b.frame, b.pass, b.slot, b.size, b.capacity, b.edges, b.labels, 0, b.oldEdges⟩
 
 variable [LawfulBEq σ] [LawfulHashable σ]
 

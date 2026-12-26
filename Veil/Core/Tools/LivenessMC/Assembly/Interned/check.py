@@ -175,6 +175,7 @@ def combined(arch, root, paths):
         ("Dispatch", "Seen", "DispatchSeen"), ("Boundary", "Parent", "BoundaryParent"),
         ("Boundary", "Begin", "BoundaryBegin"), ("Flush", "Finish", "Finish"), ("Boundary", "Packed", "BoundaryPacked"),
         ("Loop", "Again", "PassAgain"),
+        ("Loop", "Fresh", "PassFresh"),
     ]:
         src = out / f"{module}.lean"
         source = HERE / folder / arch / f"{name}.lean.in"
@@ -192,6 +193,7 @@ import BoundaryPacked
 import BoundaryParent
 import BoundaryBegin
 import PassAgain
+import PassFresh
 
 open Lean GenericLasso.Interned.{arch} in
 run_meta do
@@ -200,7 +202,8 @@ run_meta do
       ``linked_nonroot, ``linked_push_body, ``linked_restart_body, ``linked_restart,
       ``linked_discard, ``linked_finish, ``linked_skip, ``linked_seen, ``linked_child,
       ``linked_materialize, ``linked_expand_child, ``linked_packed_finish,
-      ``linked_begin, ``linked_parent, ``linked_again, ``linked_up] do
+      ``linked_begin, ``linked_parent, ``linked_again, ``linked_up,
+      ``linked_request, ``linked_receive] do
     let used ← collectAxioms decl
     unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
       throwError "Unexpected axioms in {{decl}}: {{used}}"
@@ -249,7 +252,8 @@ def main():
                      "Boundary/ExpansionMemory", "Flush/Component", "RecordedInv", "Boundary/Slices",
                      "Boundary/Cut", "Boundary/Witness", "Boundary/Stem", "Boundary/RootList", "Boundary/ParentMemory",
                      "Loop/PassTrace", "Loop/PassHistory", "Loop/PassBuffer", "Loop/PassInvariant",
-                     "Loop/PassArena", "Loop/PassControl", "Loop/PassEdgeMemory"):
+                     "Loop/PassArena", "Loop/PassControl", "Loop/PassEdgeMemory",
+                     "Loop/PassLease", "Loop/PassChild", "Loop/PassDelivery", "Loop/PassAppend"):
             # A common module shadowing an imported library can create a cycle
             # during .olean loading, before Lean has a chance to diagnose it.
             for path in shared.split(os.pathsep):
