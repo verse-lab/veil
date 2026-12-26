@@ -8,19 +8,26 @@ examples on both x86-64 and ARM64.
 
 | Model | What the assembly computes | What the caller still supplies |
 | --- | --- | --- |
-| [Paxos](Paxos/Native/README.md) | One call of `paxos_expand` enumerates all four phases in order, including all Phase 2a combinations. A separate call initializes or updates the acceptor maps and checks `TypeOK`. | Runtime domains, label descriptors, message and acceptor arrays. |
-| [Raft](Raft/README.md) | All ten labels, including the decision for each message in `Receive`. | Label selection, iteration over messages for `Receive`, and the corresponding snapshot views. |
+| [Paxos](Paxos/Native/README.md) | Initialization, ordered expansion of all four phases, successor maps and message sets, `TypeOK` and `Consistency`. | Runtime domains, label descriptors, message and acceptor arrays. |
+| [Raft](Raft/README.md) | Initialization, all ten action labels, `TermBound` and both safety invariants. One `Receive` call scans the full message bag. | Label selection, snapshot views and applying decoded changes. |
 
 The [Paxos expansion proof](Paxos/Native/ExpandLink.lean.in) compares the
 decoded list of changes with the original ordered, labeled transitions.
-The [map proofs](Paxos/Native/MapsLink.lean.in) cover the initial state with
-an empty message list and the successor maps. The [Raft receive proof](Raft/ReceiveLink.lean.in)
-compares the ordered list of decoded results with Veil’s `Receive` action.
-One machine call handles one message.
+Separate routines cover [acceptor maps and TypeOK](Paxos/Native/MapsLink.lean.in),
+[message insertion](Paxos/Native/InsertLink.lean.in) and
+[Consistency](Paxos/Native/ConsistentLink.lean.in). The latter uses the
+original model's quorum intersection assumption.
 
-Neither experiment yet runs the complete checker in assembly. Applying
-all the changes to produce the next snapshot, evaluating every invariant
-and connecting the routines to the search loop are separate proof steps.
+The [Raft transition theorem](Raft/ActionsLink.lean.in) combines the decoded
+results in Veil's label order, including assertion failures and duplicates.
+The [full Receive scan](Raft/ReceiveLink.lean.in),
+[initialization](Raft/InitializeLink.lean.in) and
+[property checks](Raft/ValidateLink.lean.in) have their own linked proofs.
+
+Neither experiment yet runs the complete checker in assembly. The caller
+must connect the snapshot representation and model routines to the search
+loop. The model proofs cover the original examples with runtime parameters
+subject to the representation bounds in their respective guides.
 
 To check the successor proofs on the host, run both commands from the
 repository root. Each linked guide gives the ARM64 cross-check command.
