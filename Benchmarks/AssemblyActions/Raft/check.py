@@ -14,8 +14,11 @@ import receive
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2] / "Veil/Core/Tools/Assembly"))
+SNAPSHOTS = HERE.parents[2] / "Veil/Core/Tools/ModelChecker/Concrete/Assembly/Snapshots"
+sys.path.insert(0, str(SNAPSHOTS))
 import image
 import library
+import intern
 
 MODULES = [
     "TimeoutWord", "TimeoutModel", "Rows", "RowsMemory", "RowsModel",
@@ -25,7 +28,7 @@ MODULES = [
     "Vote", "VoteModel", "Replicate", "ReplicateModel", "Commit", "CommitModel",
     "Receive", "ReceiveBatch", "ReceiveModel", "ReceiveEffects", "ReceiveDecode", "Actions",
     "InvariantWord", "InvariantModel", "Validate", "ValidateModel",
-    "Initialize", "InitializeModel",
+    "Initialize", "InitializeModel", "StateWords", "StateModel", "StateInit", "StateStorage",
 ]
 ROUTINES = [
     ("raft_local", "Rows"), ("raft_packets", "Packets"), ("raft_append", "Append"),
@@ -85,7 +88,11 @@ def verify(arch, root, paths, cross, qemu):
                       f"--gcc-toolchain={cross / 'usr'}", "-static"])
     exe = out / "raft"
     units = []
-    inputs = [HERE / "Test.c"]
+    interner = out / "intern.s"
+    interner.write_text(".text\n.balign 4\n.globl lace_intern\n.type lace_intern,%function\n" +
+                        intern.body(arch) + ".size lace_intern,.-lace_intern\n" +
+                        '.section .note.GNU-stack,"",%progbits\n')
+    inputs = [HERE / "Test.c", "-I", SNAPSHOTS, interner]
     for name, module in ROUTINES:
         body, template = routine(arch, module, HERE / arch / f"{name}.s")
         asm = out / f"{name}.s"
@@ -98,6 +105,8 @@ def verify(arch, root, paths, cross, qemu):
     for size in (1, 3, 7, 127, 1021):
         subprocess.run([*([qemu] if cross else []), exe, str(size)], check=True)
     path = os.pathsep.join([str(out), str(root), paths])
+    intern.bind(arch, out, exe)
+    library.compile_module(out / "InternImage.lean", out, path, quiet=True)
     for name, module, body, template, asm in units:
         image.bind(arch, exe, out, name, body, asm)
         # Each quotation gets its own namespace so all call specifications
@@ -109,9 +118,10 @@ def verify(arch, root, paths, cross, qemu):
             file = out / f"{module}{suffix}.lean"
             file.write_text(source.replace("LaceImage", f"{module}Image"))
             library.compile_module(file, out, path, quiet=suffix != "Link")
-    actions = out / "ActionsLink.lean"
-    actions.write_text(render(arch, "Actions"))
-    library.compile_module(actions, out, path)
+    for module in ["Actions", "State"]:
+        link = out / f"{module}Link.lean"
+        link.write_text(render(arch, module))
+        library.compile_module(link, out, path)
     print(f"Verified {exe}", flush=True)
 
 
@@ -131,6 +141,7 @@ def main():
     root = Path(tempfile.mkdtemp(prefix="raft-", dir=library.CACHE))
     print(f"Build directory: {root}", flush=True)
     common = os.pathsep.join([str(root), paths[native]])
+    library.compile_module(SNAPSHOTS / "Intern.lean", root, common, quiet=True)
     for module in MODULES:
         library.compile_module(HERE / f"{module}.lean", root, common, quiet=True)
     with ThreadPoolExecutor(max_workers=2) as pool:

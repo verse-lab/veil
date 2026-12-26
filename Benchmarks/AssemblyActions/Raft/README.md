@@ -17,7 +17,7 @@ python3 -B Benchmarks/AssemblyActions/Raft/check.py \
   --arm-sysroot /path/to/arm64-sysroot --qemu qemu-aarch64
 ```
 
-The driver uses Veil's Lake environment, Lean, the shared Kraken build, Clang and LLD. Each run prints a fresh directory under `.lake/veil-assembly/`. For each architecture it links all ten assembly routines to a single C test harness and runs the executable at sizes 1, 3, 7, 127 and 1,021. The driver extracts the bytes of each entry point from that ELF. Lean verifies the encoding of the Kraken quotation against those bytes and proves the ABI and memory effects. The driver rejects proofs that use axioms beyond `propext`, `Classical.choice` and `Quot.sound`. The C harness is only a test driver.
+The driver uses Veil's Lake environment, Lean, the shared Kraken build, Clang and LLD. Each run prints a fresh directory under `.lake/veil-assembly/`. For each architecture it links all ten Raft routines and the shared snapshot interner to a single C test harness and runs the executable at sizes 1, 3, 7, 127 and 1,021. The driver extracts the bytes of each entry point from that ELF. Lean verifies the encoding of the Kraken quotation against those bytes and proves the ABI and memory effects. The driver rejects proofs that use axioms beyond `propext`, `Classical.choice` and `Quot.sound`. The C harness is only a test driver.
 
 ## Theorems and representations
 
@@ -48,6 +48,14 @@ The assembly uses action-specific views of one immutable backing snapshot.
 * Both senders use the same assembly dictionary scan. The index stores active message keys from the current bag and is independent of the destination query. A vote header holds the sender's ID, term and log metadata. A replication key refers to the current source log by server ID and previous index. That index identifies the previous term and a slice of at most one entry. The code handles next index zero, clips the commit index and reports the original assertion if the previous index exceeds the log length.
 * The commit routine accepts the log, the previous committed log, and match indices for the other members of the server set. It scans from the end of the log, counts the leader once, stops at the highest index with a quorum and then checks its term. Index 1 commits an empty log as in the source specification. The routine compares every entry of the previously committed prefix, including the values. Its third argument points just past the leader’s log. The second argument is unused.
 * A single [Receive](ReceiveBatch.lean) call walks the message bag in order and writes one pair of words per message. Each input descriptor contains three pointers to the message and count, raw recipient fields and current log. These read-only views may alias. The [decision tree](Receive.lean) loads terms from up to two dynamically selected log entries. It handles all four RPCs, including messages from older and newer terms. The [generator](receive.py) emits the assembly and a proof script for the selected ISA. The [decoder](ReceiveDecode.lean) applies the resulting changes in bag order and skips disabled steps and zero-count keys.
+
+## Snapshot equality
+
+[`RaftWords.key_eq`](StateModel.lean) proves that the stored sequence of words is equal exactly when the two complete Veil states are equal. It includes all message fields and counts, including keys with zero multiplicity, replication indices, election records, logs and voter history. Ordered maps and sets use their canonical traversal. No absolute address enters the sequence.
+
+The [encoding](StateWords.lean) places the header and server fields before the variable-length payload. Empty collections contribute no payload. Reset peer indices and an entirely empty log array are represented by zero tags. Each ordinary natural occupies a single word. The maximum word is an escape for larger values so equality remains exact even for values outside the machine routines' supported ranges.
+
+[`RaftWords.<ISA>.linked_initial_key`](StateLink.lean.in) proves that `raft_init` builds exactly the [interner's candidate payload](../../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Snapshots/Intern.h) given a buffer with the right byte length. The [lookup proofs](StateStorage.lean) relate the interner's payload comparison to Raft state equality. The C test calls `lace_intern` on independently initialized candidates and a changed candidate in one hash bucket to exercise collisions. The interner has its own machine proof workstream.
 
 ## Scope and bounds
 

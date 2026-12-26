@@ -1,3 +1,4 @@
+#include "Intern.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +21,21 @@ void test_raft_init(size_t n) {
             assert(rows[i].slots[j] == (j == 1));
     }
     assert(raft_validate(rows+2, n, rows[1].slots[2]) == 0);
-    printf("%zu servers initialized and validated\n", n);
+    // A single bucket forces a collision when one server changes.
+    LaceSnapshot *heads[1] = {NULL}, *keys[3] = {NULL};
+    LaceTable table = {heads,0,keys,8,24};
+    const size_t bytes = (n+1)*sizeof(Row);
+    LaceSnapshot *a = calloc(1,sizeof(*a)+bytes), *b = calloc(1,sizeof(*b)+bytes);
+    assert(a && b);
+    a->bytes = b->bytes = bytes;
+    raft_init((Row *)a->data, n);
+    raft_init((Row *)b->data, n);
+    assert(lace_intern(&table,a) == 8 && keys[1] == a);
+    assert(lace_intern(&table,b) == 8 && keys[1] == a);
+    b->data[n*8+1] = 2;
+    assert(lace_intern(&table,b) == 16 && keys[2] == b);
+    free(a);
+    free(b);
+    printf("%zu servers initialized, validated and interned\n", n);
     free(rows);
 }
