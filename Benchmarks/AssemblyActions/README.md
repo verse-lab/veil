@@ -8,13 +8,19 @@ examples on both x86-64 and ARM64.
 
 | Model | What the assembly computes | What the caller still supplies |
 | --- | --- | --- |
-| [Paxos](Paxos/Native/README.md) | One call of `paxos_expand` enumerates all four phases in order, including all Phase 2a combinations. | Runtime domains, label descriptors, message and acceptor arrays. |
-| [Raft](Raft/README.md) | Restart, Timeout, DropMessage, DuplicateMessage, ClientRequest, BecomeLeader, RequestVote, AppendEntries and AdvanceCommitIndex. | Receive. |
+| [Paxos](Paxos/Native/README.md) | One call of `paxos_expand` enumerates all four phases in order, including all Phase 2a combinations. A separate call initializes or updates the acceptor maps and checks `TypeOK`. | Runtime domains, label descriptors, message and acceptor arrays. |
+| [Raft](Raft/README.md) | All ten labels, including the decision for each message in `Receive`. | Label selection, iteration over messages for `Receive`, and the corresponding snapshot views. |
 
-Raft still relies on the caller to choose labels. Both experiments require
-the caller to encode the current state and apply the returned changes.
-Initialization, complete property evaluation and integration with the search
-loop are also open. The tests exercise individual routines.
+The [Paxos expansion proof](Paxos/Native/ExpandLink.lean.in) compares the
+decoded list of changes with the original ordered, labeled transitions.
+The [map proofs](Paxos/Native/MapsLink.lean.in) cover the initial state with
+an empty message list and the successor maps. The [Raft receive proof](Raft/ReceiveLink.lean.in)
+compares the ordered list of decoded results with Veil’s `Receive` action.
+One machine call handles one message.
+
+Neither experiment yet runs the complete checker in assembly. Applying
+all the changes to produce the next snapshot, evaluating every invariant
+and connecting the routines to the search loop are separate proof steps.
 
 To check the successor proofs on the host, run both commands from the
 repository root. Each linked guide gives the ARM64 cross-check command.
