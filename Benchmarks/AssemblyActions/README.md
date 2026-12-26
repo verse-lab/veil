@@ -8,11 +8,11 @@ examples on both x86-64 and ARM64.
 
 | Model | What the assembly computes | What the caller still supplies |
 | --- | --- | --- |
-| [Paxos](Paxos/Native/README.md) | Prepare, promise and vote results for a fixed action label. Proposal eligibility, including quorum coverage and the highest prior vote, and proposal emission. | The outer Phase 2a enumeration over values, quorums and selected acceptor sets. |
-| [Raft](Raft/README.md) | Restart, Timeout, DropMessage, DuplicateMessage, ClientRequest, BecomeLeader, RequestVote and AppendEntries. | AdvanceCommitIndex and Receive. |
+| [Paxos](Paxos/Native/README.md) | One call of `paxos_expand` enumerates all four phases in order, including all Phase 2a combinations. | Runtime domains, label descriptors, message and acceptor arrays. |
+| [Raft](Raft/README.md) | Restart, Timeout, DropMessage, DuplicateMessage, ClientRequest, BecomeLeader, RequestVote, AppendEntries and AdvanceCommitIndex. | Receive. |
 
-Both experiments still rely on the caller for label enumeration, encoding
-the current state and applying the returned changes to construct successors.
+Raft still relies on the caller to choose labels. Both experiments require
+the caller to encode the current state and apply the returned changes.
 Initialization, complete property evaluation and integration with the search
 loop are also open. The tests exercise individual routines.
 
