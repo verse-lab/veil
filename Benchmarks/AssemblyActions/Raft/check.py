@@ -13,6 +13,7 @@ import tempfile
 
 import receive
 import native
+import script
 import full_image
 
 HERE = Path(__file__).resolve().parent
@@ -34,7 +35,7 @@ MODULES = [
     "InvariantWord", "InvariantModel", "Validate", "ValidateModel",
     "Initialize", "InitializeModel", "StateWords", "StateModel", "StateInit", "StateStorage", "StateRead", "StateIntern",
     "Gather", "GatherModel", "History", "HistoryModel", "ImageWidths",
-    "Cursor", "CursorModel", "Controller",
+    "Cursor", "CursorModel", "Controller", "ControllerFlow", "ControllerState",
 ]
 ROUTINES = [
     ("raft_local", "Rows"), ("raft_packets", "Packets"), ("raft_append", "Append"),
@@ -172,7 +173,8 @@ def verify(arch, root, paths, cross, qemu, tests):
     exe = out / "raft"
     units = []
     asm = out / "raft.s"
-    model = native.Assembly(arch).emit()
+    assembler = native.Assembly(arch)
+    model = assembler.emit()
     routines = [dispatch.interner(arch)]
     inputs = [HERE / "Run.c", HERE / "Test.c", "-I", SNAPSHOTS, asm]
     for name, module in ROUTINES:
@@ -225,10 +227,19 @@ def verify(arch, root, paths, cross, qemu, tests):
         subprocess.run(["lean", "-s", "262144", "-R", out, "-o", out / (name + ".olean"), source],
                        env={**os.environ, "LEAN_PATH":path, "LEAN_NUM_THREADS":"2"}, check=True)
     dispatch.prove_wrapper(arch, out, path)
-    for part in ["Registers", "Loads", "Math", "Shift", "Expr", "Store"]:
+    for part in ["Registers", "Loads", "Math", "Shift", "Expr", "Store", "Jump", "Sign", "Lower", "Branch", "Params"]:
         source = out / f"Controller{part}.lean"
         source.write_text(specialize(arch, (HERE / (source.name + ".in")).read_text(), multiline=True))
         library.compile_module(source, out, path, quiet=part != "Expr")
+    start = len((dispatch.prefix(arch)+dispatch.wrapper(arch)).splitlines())
+    stop = start + len(model.splitlines())
+    sources = {"ControllerModel": script.source(assembler.commands),
+               "ControllerLink": script.verify(arch, start, stop)}
+    for module, text in sources.items():
+        source = out / (module + ".lean")
+        source.write_text(text)
+        subprocess.run(["lean", "-s", "262144", "-R", out, "-o", out / (module + ".olean"), source],
+                       env={**os.environ, "LEAN_PATH":path, "LEAN_NUM_THREADS":"2"}, check=True)
     proof = out / "Execution.lean"
     proof.write_text(execution(arch, dispatch.prefix(arch)+provider))
     subprocess.run(["lean", "-s", "262144", "-R", out, "-o", out / "Execution.olean", proof],

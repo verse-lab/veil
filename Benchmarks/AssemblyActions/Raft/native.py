@@ -8,6 +8,7 @@ counts bytes, array indices count 64-bit words. Shift constants and field
 offsets are immediate instructions.
 """
 import ast
+import script
 from pathlib import Path
 
 
@@ -20,12 +21,15 @@ class Assembly:
         self.slots = {'n':0, 'maxRequests':8, 'scratch':16, 'endScratch':24}
         self.lines = []
         self.serial = 0
+        self.commands = []
 
     def fresh(self):
         self.serial += 1
         return f'raft_branch_{self.serial}'
 
     def label(self, name):
+        if name != 'model_next':
+            self.commands.append(f'.label "{name}"')
         self.lines.append(name+':')
 
     def op(self, x, arm):
@@ -106,6 +110,7 @@ class Assembly:
             raise ValueError(ast.dump(expr))
 
     def jump(self, dest):
+        self.commands.append(f'.jump "{dest}"')
         self.op(f'jmp {dest}',f'b {dest}')
 
     def test(self, expr, target, yes=True):
@@ -123,31 +128,36 @@ class Assembly:
         if isinstance(expr,ast.Compare):
             [other], [relation] = expr.comparators, expr.ops
             op = type(relation)
+            left = expr.left
             self.eval(expr.left,0)
             self.eval(other,1)
         else:
+            left, other = expr, ast.Constant(0)
             self.eval(expr,0)
             self.mov(b,self.imm(0))
         self.op(f'cmpq {b}, {a}',f'sub {a}, {a}, {b}')
-        if op in (ast.Lt,ast.GtE):
+        shadow = ''
+        sign = op in (ast.Lt,ast.GtE)
+        if sign:
             yes = yes == (op is ast.Lt)
+            take = yes
+            shadow = '' if yes else self.fresh()
             if self.x:
                 if yes:
                     self.lines.append(f'  js {target}')
                 else:
-                    skip = self.fresh()
-                    self.lines.append(f'  js {skip}')
-                    self.jump(target)
-                    self.label(skip)
+                    self.lines.extend([f'  js {shadow}',f'  jmp {target}',shadow+':'])
             else:
                 self.shift(a,False,63)
                 self.lines.append(f'  {"cbnz" if yes else "cbz"} {a}, {target}')
         elif op in (ast.Eq,ast.NotEq):
-            zero = yes == (op is ast.Eq)
+            zero = take = yes == (op is ast.Eq)
             self.op(f'{"jz" if zero else "jnz"} {target}',
                     f'{"cbz" if zero else "cbnz"} {a}, {target}')
         else:
             raise ValueError(ast.dump(expr))
+        self.commands.append(f'.branch {script.value(self.slots,left)} {script.value(self.slots,other)} '
+                             f'{str(sign).lower()} {str(take).lower()} "{target}" "{shadow}"')
 
     def call(self, expr, out):
         name = expr.func.id
@@ -164,11 +174,15 @@ class Assembly:
             self.calc('add',a,b)
             self.store(ast.Name('free'),a)
             self.test(ast.parse('endScratch < free',mode='eval').body,'model_overflow')
+            self.commands[-1] = (f'.alloc {self.slots[out.id]} {self.slots["free"]} '
+                                 f'{self.slots["endScratch"]} {script.value(self.slots,args[0])}')
         elif name == 'copy':
             for j,arg in enumerate(args):
                 self.eval(arg,j)
             top, end = self.fresh(), self.fresh()
-            self.label(top)
+            operands = ' '.join(script.value(self.slots,e) for e in args)
+            self.commands.append(f'.copy {operands} "{top}" "{end}"')
+            self.lines.append(top+':')
             if self.x:
                 self.lines.extend([f'  cmpq $0, {c}',f'  jz {end}'])
             else:
@@ -178,9 +192,11 @@ class Assembly:
             self.calc('add',a,self.imm(8))
             self.calc('add',b,self.imm(8))
             self.calc('sub',c,self.imm(1))
-            self.jump(top)
-            self.label(end)
+            self.op(f'jmp {top}',f'b {top}')
+            self.lines.append(end+':')
         elif name == 'span':
+            operands = ' '.join(script.value(self.slots,e) for e in args)
+            self.commands.append(f'.span {self.slots["write"]} {self.slots["words"]} {operands}')
             self.eval(ast.Name('write'),0)
             self.eval(args[0],1)
             self.eval(args[1],2)
@@ -200,6 +216,7 @@ class Assembly:
                 outs = out.elts if isinstance(out,ast.Tuple) else [out]
                 for dst,reg in zip(outs,['%rax','%rdx'] if self.x else ['x0','x1']):
                     self.store(dst,reg)
+            self.commands.append(script.call(self.slots,name,args,out))
         else:
             raise ValueError(name)
 
@@ -213,6 +230,7 @@ class Assembly:
                     else:
                         self.eval(st.value,0)
                         self.store(dst,self.regs[0])
+                        self.commands.append(script.assign(self.slots,dst,st.value))
                 elif isinstance(st,ast.Expr) and isinstance(st.value,ast.Call):
                     self.call(st.value,None)
                 elif isinstance(st,ast.If):

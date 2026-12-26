@@ -1,0 +1,44 @@
+module
+
+public import ControllerState
+public import ControllerBranch
+
+@[expose] public section
+
+namespace RaftController.@ARCH@
+open GenericLace.Native GenericLace.Native.Snapshots.@ARCH@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+def Values (s : MachineData) (i : Nat) : List W → Prop
+  | [] => True
+  | x :: xs => get s i = x ∧ Values s (i+1) xs
+
+variable {p : Program} [l : Kraken.WellFormedLayout p] {orig s : MachineData}
+  {i k : Nat} {r c : W} {m : Mem 64} {xs : List Expr} {vs : List W}
+
+theorem params {P : MachineState → Prop}
+    (ev : RaftController.Args r c m xs vs) (fits : fitArgs i xs)
+    (image : Window p k (parameters i xs))
+    (act : Active orig s r) (hc : ctx s = c) (hm : s.dmem = m)
+    (f : ∀ t, Stable orig s i t → Values t i vs → Steps p t (k+(parameters i xs).length) P) :
+    Steps p s k P := by
+  induction ev generalizing i k s with
+  | nil =>
+    have hr := pointer act
+    exact f s ⟨hr.symm ▸ act,rfl,rfl,Before.refl⟩ True.intro
+  | cons value rest ih =>
+    rw [parameters] at image
+    rw [fitArgs,Bool.and_eq_true] at fits
+    obtain ⟨a,b⟩ := image.append
+    have hr := pointer act
+    refine (eval_code value fits.1 hr hc hm (hr.symm ▸ act) a).thenResult ?_
+    intro t st val
+    refine ih fits.2 b (hr ▸ st.active) (st.context.trans hc) (st.memory.trans hm) ?_
+    intro u su vals
+    rw [parameters,List.length_append,←Nat.add_assoc] at f
+    exact f u (st.trans su.drop) ⟨su.lower.2.trans val,vals⟩
+
+end RaftController.@ARCH@

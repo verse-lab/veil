@@ -1,0 +1,52 @@
+module
+
+public import ControllerLower
+
+@[expose] public section
+
+namespace RaftController.@ARCH@
+open GenericLace.Native GenericLace.Native.Snapshots.@ARCH@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+variable {p : Program} [l : Kraken.WellFormedLayout p] {orig s : MachineData}
+  {j k : Nat} {r c x y : W} {m : Mem 64} {name shadow : Kraken.Label} {signed take : Bool}
+
+theorem conditions_run (act : Active orig s r)
+    (image : Window p k (conditions signed take name shadow))
+    (dest : p[j]? = some (.label name)) :
+    Steps p s k (Ready p orig r (ctx s)
+      (if branchOn signed take (get s 0) (get s 1) then j
+       else k+(conditions signed take name shadow).length) s.dmem) := by
+  cases signed
+  · have h := same_run (isEq := take) act image dest
+    exact h
+  · exact sign_run (shadow := shadow) act image dest
+
+theorem compare_run {a b : Expr} (ev : Eval r c m a x) (ok : a.fits 0)
+    (ev' : Eval r c m b y) (ok' : b.fits 1)
+    (image : Window p k (compare a b signed take name shadow))
+    (dest : p[j]? = some (.label name))
+    (act : Active orig s r) (hc : ctx s = c) (hm : s.dmem = m) :
+    Steps p s k (Ready p orig r c
+      (if branchOn signed take x y then j
+       else k+(compare a b signed take name shadow).length) m) := by
+  obtain ⟨ab,d⟩ := image.append
+  obtain ⟨a',b'⟩ := ab.append
+  have hr := pointer act
+  refine (eval_code ev ok hr hc hm (hr.symm ▸ act) a').thenResult ?_
+  intro t st val
+  refine (eval_code ev' ok' ((pointer st.active).trans hr)
+    (st.context.trans hc) (st.memory.trans hm) st.again b').thenResult ?_
+  intro u su val'
+  have ss := st.trans su.drop
+  have frame := ss.active
+  rw [hr] at frame
+  have h := conditions_run frame d dest
+  rw [ss.context,hc,ss.memory,hm,su.lower.2.trans val,val',List.length_append,←Nat.add_assoc] at h
+  rw [compare,List.length_append,List.length_append,←Nat.add_assoc,←Nat.add_assoc]
+  exact h
+
+end RaftController.@ARCH@

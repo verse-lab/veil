@@ -1,0 +1,98 @@
+module
+
+public import ControllerStore
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace RaftController.@ARCH@
+open GenericLace.Native GenericLace.Native.Snapshots.@ARCH@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+theorem find_target {p : Program} {k : Nat} {name : Kraken.Label}
+    (nodup : (Kraken.Program.labels p).Nodup) (image : p[k]? = some (.label name)) :
+    p.findIdx? (·.isLabel name) = some k := by
+  induction p generalizing k with
+  | nil => simp at image
+  | cons d p ih =>
+    cases k with
+    | zero =>
+      simp only [List.getElem?_cons_zero,Option.some.injEq] at image
+      subst d
+      simp [List.findIdx?_cons]
+    | succ k =>
+      rw [List.getElem?_cons_succ] at image
+      have ne : d.isLabel name ≠ true := by
+        intro h
+        obtain rfl := Kraken.Directive.isLabel_iff.mp h
+        have member : name ∈ Kraken.Program.labels p :=
+          List.mem_filterMap.mpr ⟨_,List.mem_of_getElem? image,rfl⟩
+        change (name :: Kraken.Program.labels p).Nodup at nodup
+        rw [List.nodup_cons] at nodup
+        exact nodup.1 member
+      have unique : (Kraken.Program.labels p).Nodup := by
+        cases d <;> simp [Kraken.Program.labels] at nodup ⊢ <;> grind
+      rw [List.findIdx?_cons,ite_eq_right ne,ih unique image]
+      rfl
+
+variable {p : Program} [l : Kraken.WellFormedLayout p] {orig s : MachineData}
+  {j k : Nat} {r : W} {name : Kraken.Label}
+
+theorem target (image : p[j]? = some (.label name)) :
+    p.toExecutable.labels.label! name = p.toExecutable.addrOf j :=
+  Kraken.Labels.label!_of_label? (Kraken.label?_eq_some_addrOf (find_target l.unique_labels image))
+
+def jump (name : Kraken.Label) : Directive :=
+  .instr @{(.regular .W64 .W64 (.jmp (.rel (.sub (.label name) .after_current_instruction))))|⟨.W64,.B (.label name)⟩}@
+
+theorem jump_run (act : Active orig s r) (image : Window p k [jump name])
+    (dest : p[j]? = some (.label name)) :
+    Steps p s k (Ready p orig r (ctx s) j s.dmem) := by
+  unfold Steps
+  apply step_at image.one
+  unfold jump
+  sym only => kstep 0; tactic =>
+  rw [target dest]
+  exact .done _ ⟨rfl,act,rfl,rfl⟩
+
+theorem label_run (act : Active orig s r) (image : Window p k [.label name]) :
+    Steps p s k (Ready p orig r (ctx s) (k+1) s.dmem) := by
+  unfold Steps
+  apply step_at image.one
+  sym only => kstep 0; tactic =>
+  exact .done _ ⟨rfl,act,rfl,rfl⟩
+
+def same (isEq : Bool) (name : Kraken.Label) : Program :=
+@{  [.instr (.regular .W64 .W64 (.cmp (.reg (.low .rdi .W64))
+    (.regOrMem (.reg (.low .rsi .W64))))),
+    .instr (.regular .W64 .W64 (.jcc (if isEq then .z else .nz) name))]
+|  [.instr ⟨.W64,.SUB_s (.low (.reg .X0) .W64) (.low (.reg .X0) .W64)
+      ⟨.low (.reg .X1) .W64,0,.LSL⟩⟩,
+   .instr ⟨.W64,if isEq then
+    .CBZ (.low (.reg .X0) .W64) (.label name)
+  else
+    .CBNZ (.low (.reg .X0) .W64) (.label name)⟩]}@
+
+theorem same_run {isEq : Bool} (act : Active orig s r) (image : Window p k (same isEq name))
+    (dest : p[j]? = some (.label name)) :
+    Steps p s k (Ready p orig r (ctx s)
+      (if (get s 0 == get s 1) == isEq then j else k+2) s.dmem) := by
+  unfold Steps
+  cases isEq <;> simp only [same,ite_true,ite_false,Bool.false_eq_true] at image
+  all_goals
+    change Window p k ([_] ++ [_]) at image
+    obtain ⟨a,b⟩ := image.append
+    apply step_at a.one
+    sym only => kstep 0; tactic =>
+    apply step_at b.one
+    sym only => kstep 0; tactic =>
+    simp (config := {zetaDelta := true}) [get@{,BitVec.zero|}@,BitVec.sub_eq_iff_eq_add]
+    rw [target dest]
+    split <;> exact .done _ ⟨rfl,act,rfl,rfl⟩
+
+end RaftController.@ARCH@
