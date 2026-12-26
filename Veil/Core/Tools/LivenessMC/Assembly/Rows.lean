@@ -1,6 +1,7 @@
 module
 
 public import Veil.Core.Tools.LivenessMC.Runtime
+public import Veil.Core.Tools.LivenessMC.Assembly.Expansion
 public import Veil.Core.Tools.LivenessMC.Assembly.Packed
 import Std.Data.DHashMap.Internal.Index
 
@@ -22,7 +23,21 @@ abbrev Invoke := Array UInt64 → (Array UInt64 → IO ByteArray) → IO (Array 
 namespace Rows
 
 abbrev Words := Array UInt64
-abbrev Row (V : Type) := Array V × Array (Std.HashSet Nat) × Array Nat
+
+/-- Fold over the set directly, avoiding a list allocation per product edge. -/
+def packMarks (marks : Std.HashSet Nat) : Nat :=
+  if marks.isEmpty then 0 else marks.fold (init := 0) fun bits i => bits ||| (1 <<< i)
+
+theorem marksToBitmask_eq : marksToBitmask = packMarks := by
+  funext marks
+  unfold packMarks marksToBitmask
+  split
+  · rename_i h
+    rw [← Std.HashSet.isEmpty_toList] at h
+    simp [List.isEmpty_iff.mp h]
+  · exact Std.HashSet.fold_eq_foldl_toList.symm
+
+attribute [local csimp] marksToBitmask_eq
 
 /-- Only the accepted component uses a snapshot. All reconstruction and
 validation queries are read-only, including those for a candidate's stem. -/
@@ -212,7 +227,6 @@ private def decode (keys : Keys V) (answer : Words) : IO (EmptinessResult V) := 
   return .nonEmpty stem.toList loop.toList
 
 abbrev Fair := List (List (NNF.FairDisjunct Nat))
-abbrev Spec := CompiledSpec Vertex (Std.HashSet Nat)
 
 private def pack (cs : Spec) : IO Words := do
   if cs.numOptions + cs.numOptMarks > 64 then
@@ -259,11 +273,7 @@ private def prune (invoke : Invoke) (sys : InternNat.IdSys Nat τ) (initial : Li
     mode := 4, count := cs.numMarks, options := cs.numOptions, groups := cs.conjunctStart.size - 1
     spec := ← pack cs
     roots := TGBAProduct.initialStates tgba initial
-    expand := fun state v bits =>
-      if bits == 0 then
-        let (e, next) := InternNat.expand sys tgba cs state v
-        (e.val, next)
-      else InternNat.keptExpand sys tgba cs state (cs.atBits bits).restrict v
+    expand := pruningRow sys tgba cs
     snapshot := fun state => streettSnapshot tgba ds (state.snapshot sys)
   }
   let (answer, ids, next) ← search invoke task st (.pairs rfl)

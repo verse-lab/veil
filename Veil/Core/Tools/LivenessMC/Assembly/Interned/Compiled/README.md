@@ -18,6 +18,17 @@ requests a successor row by returning `EXPAND`. Veil computes just
 that row. The adapter translates keys to stable pointers and grows
 storage at the boundaries between calls.
 
+For Streett expansion, [pruningRow_eq](../../Expansion.lean) lets Lean's
+compiler replace the reference row with an equal one. When all steps
+read the same state label, the adapter filters the outgoing property
+transitions once. With one match, it shares the marks across the entire
+row and skips the table that groups marks by target. With multiple
+matches it preserves their order, including repeated targets, and
+unions their marks exactly as Lasso does. The equality covers the
+updated model table and fairness rechecks as well. A second rewrite,
+[`marksToBitmask_eq`](../../Rows.lean), folds each mark set into a
+bitmask without constructing a list. It applies only in the adapter.
+
 ### Keys at the compiled model boundary
 
 The Streett search uses the model state ID and property automaton state

@@ -11,6 +11,18 @@ the concrete model values even when the engine internally uses integer keys.
 set_option veil.deferVCGeneration true
 set_option veil.assembly.workspaceDir ".lake/assembly-smoke"
 
+-- A dropped compiler rule would silently run the reference expansion and
+-- still pass every verdict and witness comparison below.
+open Veil.LivenessMC.Assembly.Rows in
+run_meta do
+  let rule := ``pruningRow_eq
+  unless Lean.Compiler.hasCSimpAttribute (← Lean.getEnv) rule do
+    throwError "The verified Lasso expansion is no longer enabled"
+  for name in [rule, ``marksToBitmask_eq] do
+    for axiomName in ← Lean.collectAxioms name do
+      unless [``propext, ``Classical.choice, ``Quot.sound].contains axiomName do
+        throwError "Unexpected axiom in {name}: {axiomName}"
+
 veil module AssemblySmoke
 
 abbrev Slot := Fin 2
