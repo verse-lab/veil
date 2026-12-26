@@ -40,7 +40,8 @@ elab "veil_enum_nodup% " enumId:Lean.Parser.ident : term => do
 
 /-- Generate a concrete inductive type and instances for an enum-like type.
     Used for both user-defined enums and generated ActionTag types. -/
-def mkEnumConcreteType {m} [Monad m] [MonadQuotation m] [MonadResolveName m] (id : Ident) (elems : Array Ident) : m (Array (TSyntax `command)) := do
+def mkEnumConcreteType {m} [Monad m] [MonadQuotation m] [MonadResolveName m]
+    (id : Ident) (elems : Array Ident) (axiomatize := true) : m (Array Command) := do
   let name := Ident.toEnumConcreteType id
   let ctors ← elems.mapM fun el => `(Lean.Parser.Command.ctor| | $el:ident )
   let baseClasses := #[``DecidableEq].map Lean.mkIdent
@@ -55,6 +56,7 @@ def mkEnumConcreteType {m} [Monad m] [MonadQuotation m] [MonadResolveName m] (id
   let derivedInsts ← do
     let insts := #[``Hashable, ``Enumeration, ``FinEncodable].map Lean.mkIdent
     `(command| deriving instance $[$insts:ident],* for $name)
+  if !axiomatize then return #[indType, reprInst, toJsonInst, derivedInsts]
   -- show that the concrete type satisfies the axiomatisation
   let concElems : Array Ident := elems.map fun el => Lean.mkIdent (name.getId ++ el.getId)
   let instFields ← (elems.zip concElems).mapM fun (el, concEl) => `(Lean.Parser.Term.structInstField| $el:ident := $concEl:ident)
