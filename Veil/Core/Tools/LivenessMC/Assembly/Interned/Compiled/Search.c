@@ -286,6 +286,7 @@ static const char *veil_search_body(VeilWorkspace *w, VeilJob *job) {
     for (;;) {
         Word event = job->mode ? lasso_cross(p) : lasso_drive(s);
         if (event == EXPAND) {
+            if (!p->explored) return "Lasso assembly exploration count overflow";
             const char *err = veil_supply(w, job);
             if (err) return err;
             continue;
