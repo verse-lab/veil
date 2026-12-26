@@ -191,7 +191,7 @@ def elabUnveilTemporalPreparePremises : DesugarTacticM Unit := veilWithMainConte
   veilEvalTactic (← `(tacticSeq|
     intros
     expose_names
-    repeat' ((apply And.intro) <;> intros <;> expose_names)))
+    repeat' ((apply $(mkIdent `_root_.And.intro):ident) <;> intros <;> expose_names)))
 
 -- FIXME: This is outdated
 /-- Reduce a temporal goal to the safety fragment using `tsplit_by_persistency`
@@ -386,10 +386,7 @@ def elabUnfoldConcretizedFieldTypes : DesugarTacticM Unit := veilWithMainContext
       mv ← mv.replaceLocalDeclDefEq ldecl.fvarId ty'
   replaceMainGoal [mv]
 
-/-- Unveil a temporal proof obligation by narrowing, concretizing, unfolding,
-    neutralizing, and simplifying. Finding-based sub-tactics self-skip when
-    their targets are not present. -/
-def elabUnveilTemporal : DesugarTacticM Unit := do
+private def prepareTemporalWindow : DesugarTacticM Unit := do
   -- Temporal atoms can reconstruct `Theory`/`State` when supplying ghost defaults.
   -- Resolve locality from each call before finite-window reduction unfolds its body.
   veilWithMainContext do
@@ -397,6 +394,11 @@ def elabUnveilTemporal : DesugarTacticM Unit := do
       [↓ $(mkIdent ``replaceLocalRPropGeneralCase):ident, $(mkIdent `substateSimp):ident] at *))
   veilEvalTactic <| ← `(tactic| tsimp only [$(mkIdent ``Lentil.and_imp):ident] ; tfinite_window )
   elabUnveilTemporalPreparePremises
+
+/-- Unveil a temporal proof obligation by narrowing, concretizing, unfolding,
+    neutralizing, and simplifying. Finding-based sub-tactics self-skip when
+    their targets are not present. -/
+def elabUnveilTemporal : DesugarTacticM Unit := DesugarTacticM.andThenOnSubgoals prepareTemporalWindow do
   -- Narrowing
   -- elabLivenessNarrowNext
   elabLivenessNarrowInit
@@ -434,8 +436,7 @@ simproc_decl temporalBoolEq (@Eq Bool _ _) := fun e => do
   return .visit { expr := (← inferType proof).appArg!, proof? := proof }
 
 /-- Solve temporal subgoals by unveiling, normalizing first-order structure, and SMT. -/
-def elabVeilSolveTemporal : DesugarTacticM Unit := do
-  elabUnveilTemporal
+def elabVeilSolveTemporal : DesugarTacticM Unit := DesugarTacticM.andThenOnSubgoals elabUnveilTemporal do
   -- FOL + SMT
   veilWithMainContext do
     -- The SMT Bool embedding needs propositional equality under quantifiers;

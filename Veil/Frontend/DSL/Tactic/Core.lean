@@ -1,10 +1,12 @@
 module
 
 public meta import Lean
+public meta import Batteries.Tactic.PermuteGoals
 public meta import Veil.Base
 public meta import Veil.Frontend.DSL.State.SubState
 public meta import Veil.Frontend.DSL.Module.Util
 public meta import Veil.Util.Meta
+public meta import Veil.Util.SplitIfs
 public meta import Veil.Frontend.DSL.Infra.Preprocessing
 public meta import Veil.Frontend.DSL.Infra.Quantifiers
 public meta import Veil.Util.ReplacingInstances
@@ -21,14 +23,17 @@ abbrev AccumulatedTacticKinds := [``Lean.Parser.Tactic.tacticSeq, `tactic, `tact
 or `tactic` syntaxes. -/
 abbrev AccumulatedTactics := Array (TSyntax AccumulatedTacticKinds)
 
+/-- Flatten recorded tactic sequences for pretty printing and replay under `on_goal`. -/
+def AccumulatedTactics.tactics (s : AccumulatedTactics) : Array (TSyntax `tactic) :=
+  s.flatMap fun (stx : TSyntax AccumulatedTacticKinds) =>
+    match stx with
+    | `(Parser.Tactic.tacticSeq| $tacs:tactic*) => tacs.getElems
+    | `(Parser.Tactic.seq1| $tacs:tactic;*) => tacs.getElems
+    | `(tactic| $tac) => #[tac]
+
 /-- Convert the accumulated tactic syntax to a `Format`. -/
 def AccumulatedTactics.toFormat (sep : Std.Format) (s : AccumulatedTactics) : CoreM Format := do
-  let tacs ← s.flatMapM fun (stx : TSyntax AccumulatedTacticKinds) => do
-    match stx with
-    | `(Parser.Tactic.tacticSeq| $tacs:tactic*) => return tacs.getElems
-    | `(Parser.Tactic.seq1| $tacs:tactic;*) => return tacs.getElems
-    | `(tactic| $tac) => return #[tac]
-  let res ← tacs.mapM PrettyPrinter.ppTactic
+  let res ← s.tactics.mapM PrettyPrinter.ppTactic
   return Std.Format.joinSep res.toList sep
 
 abbrev DesugarTacticM := StateRefT AccumulatedTactics TacticM
@@ -118,6 +123,22 @@ def veilWithMainContext [Inhabited α] [Monad m] [MonadControlT MetaM m] [MonadL
     withMainContextGeneral tac
   else
     return default
+
+/-- Like `<;>`, recording each branch at the position it will have during replay. -/
+def DesugarTacticM.andThenOnSubgoals (first next : DesugarTacticM Unit) : DesugarTacticM Unit := fun ref => do
+  let position ← IO.mkRef 1
+  withoutRecover <| Veil.Tactic.andThenOnSubgoals (first ref) do
+    let branch ← IO.mkRef (#[] : AccumulatedTactics)
+    try next branch
+    finally
+      let tacs := AccumulatedTactics.tactics (← branch.get)
+      unless tacs.isEmpty do
+        let i := Syntax.mkNumLit (toString (← position.get))
+        let block ← `(tactic| on_goal $i:num => ($[$tacs];*))
+        ref.modify (·.push block)
+    -- Each remaining goal precedes the next branch.
+    let rest ← getUnsolvedGoals
+    position.modify (· + rest.length)
 
 /-- Run `tac`, reporting whether it succeeded instead of propagating its error.
 On failure the tactic state (and the accumulated desugaring) is restored. -/
