@@ -51,9 +51,24 @@ theorem linked_engine (model : Program) [layout : Kraken.WellFormedLayout (LaceI
   intro out fuel root count words ok
   exact verified_call_extension model same provider ok
 
+/-- A stack or mutable cache can be described by a disjoint invariant. -/
+theorem linked_engine_with_private (model : Program)
+    [layout : Kraken.WellFormedLayout (LaceImage.code ++ model)]
+    (same : (letI := layout.take LaceImage.code; LaceImage.code.toExecutable) =
+      LaceImage.code.toExecutable)
+    (next : Stream.Next) (I : MachineData → Mem 64 → Prop)
+    (provider : ∀ t, ProvidesWithPrivate (step1 (LaceImage.code ++ model).toExecutable)
+      (Stream.edges next) t (I t)) :
+    GenericLace.Native.{isa}.encoding LaceImage.code = some LaceImage.bytes ∧
+    Executes (ReturnsWithPrivate I (LaceImage.code ++ model) (by exact .head _)) (Stream.edges next) := by
+  refine ⟨LaceImage.encoded, ?_⟩
+  intro out fuel root count words ok
+  exact verified_call_with_private I model same provider ok
+
 open Lean in
 run_meta do
-  for decl in [``LaceImage.encoded, ``linked_engine, ``GenericLasso.SCC.Stream.verified_search] do
+  for decl in [``LaceImage.encoded, ``linked_engine, ``linked_engine_with_private,
+      ``GenericLasso.SCC.Stream.verified_search] do
     let used ← collectAxioms decl
     unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
       throwError "Unexpected axioms in {{decl}}: {{used}}"

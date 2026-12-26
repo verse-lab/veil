@@ -7,6 +7,11 @@ negated property. No graph, reachable set, property table, or answer
 is computed ahead of time. The engine is identical across properties,
 numbers of roots, and models.
 
+[`#temporal_check assembly {}`](../../../../../docs/TemporalChecker-Guide.md#generating-an-assembly-proof-task)
+runs this engine with a [trusted compiled model](../../Compiled/README.md)
+and generates a workspace for the full product. The example below uses
+the smaller state-eventuality interface for Rotor.
+
 ## Use an existing plug-in
 
 From the repository root, initialize the SCC task and supply the
@@ -131,9 +136,13 @@ the edge stream and the product graph. Both are model-parametric.
 
 [The Paxos benchmark](Paxos/README.md) compares the generic engine with
 compiled Lean Tarjan and times the compiled Lean certificate validators.
-Its external C bridge is a benchmark adapter. It writes stack memory and
-has no proof of the register-only edge contract. The standalone proof
-checks the generic symbol under the interface for a compliant provider.
+Its external C bridge is a benchmark adapter. The machine theorem
+`verified_call_with_private` permits a stack and mutable cache described
+by a private invariant. The provider must reestablish that invariant and
+preserve the complete search table and caller data at every edge request.
+Register-only providers satisfy the memory requirement directly. The
+standalone proof checks the generic symbol under the provider contract.
+The C adapters have no proof of that contract.
 
 ```sh
 scc=Benchmarks/GenericLace/Assembly/Temporal/SCC

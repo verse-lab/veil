@@ -96,10 +96,10 @@ def Exit (d : CPU S) (base : W) (out : Result) (R : Mem 64 → Prop) (s : S) : P
 /-- Compose individual instruction simulations for a complete execution.
 The interpreter's fuel is an upper bound on abstract instructions, independent
 of the number of ISA instructions in each block or model call. -/
-theorem Implements.execute (impl : Implements d edges program)
+theorem Implements.execute {I : Mem 64 → Prop} (impl : Implements d edges program I)
     (ok : run program edges base fuel pc r words = some out)
-    (start : d.atOp pc r m s) (memory : (wordsAt base words.toList ⋆ R) m) :
-    Eventually d.step (Exit d base out R) s := by
+    (start : d.atOp pc r m s) (memory : (wordsAt base words.toList ⋆ (R ⋆ I)) m) :
+    Eventually d.step (Exit d base out (R ⋆ I)) s := by
   induction fuel generalizing pc r words m s with
   | zero => simp [run] at ok
   | succ fuel ih =>
@@ -110,9 +110,17 @@ theorem Implements.execute (impl : Implements d edges program)
       have step := impl pc op hp
       rw [hp] at ok
       cases op with
-      | «calc» _ | branch _ _ | jump _ | edge =>
+      | «calc» _ | branch _ _ | jump _ =>
         refine eventually_trans _ _ _ _ (step r m s start) ?_
         exact fun _ st => ih ok st memory
+      | edge =>
+        -- Give the provider its private region, keeping the complete
+        -- table and the rest of the caller's memory in the frame.
+        rw [← sep_assoc] at memory
+        refine eventually_trans _ _ _ _ (step r m s start _ memory) ?_
+        rintro _ ⟨_, st, mem⟩
+        rw [sep_assoc] at mem
+        exact ih ok st mem
       | load p f =>
         dsimp only at ok
         split at ok

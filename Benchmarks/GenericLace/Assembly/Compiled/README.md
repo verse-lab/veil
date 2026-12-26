@@ -3,8 +3,9 @@
 After `#gen_spec`, use [`#model_check assembly {}`](../../../../docs/ModelChecker-Guide.md#generating-an-assembly-proof-task)
 for safety or [`#temporal_check assembly {}`](../../../../docs/TemporalChecker-Guide.md#generating-an-assembly-proof-task)
 for temporal properties. Both commands compile the model through Lean's C
-backend and run the host x86-64 or ARM64 search loop. They also print a
-prompt for replacing the compiled model with a verified assembly plug-in.
+backend and run the host x86-64 or ARM64 search loop. They also generate
+an assembly proof workspace under `assembly/`. Give its `AGENT.md` to
+an agent to replace the compiled model with a verified assembly plug-in.
 Use `set_option veil.assembly.proofOnly true` to skip the native run.
 
 **Lace.** The [compiled model](../../../../Veil/Core/Tools/ModelChecker/Concrete/Assembly.lean)
@@ -31,8 +32,12 @@ required mark. A violating run is recovered as a stem and a closed walk.
 **Trust boundary.** The default commands trust the compiled model, C
 adapters, memory allocation and trace recovery. Kraken proofs for the
 generic loops assume a conforming plug-in. They do not prove these C
-callbacks or certify the default run. The linked plug-in proof workflows
-are described in the guides above.
+callbacks or certify the default run. The proofs permit private memory
+for a model stack or cache, as long as every request restores its
+invariant and preserves the checker and caller data. The Lean theorem
+`reportedLoop_correct` proves the conversion from a projected closed walk
+to Lasso's trace format at every time index. Correct recovery of the walk
+itself remains a separate obligation in this path.
 
 ## Checks
 

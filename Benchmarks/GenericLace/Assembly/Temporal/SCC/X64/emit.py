@@ -58,10 +58,10 @@ def proof(k):
     instruction = ops[k]
     op, *args = instruction
     memory = op in ("store", "load")
-    additional = " (provider : Provides step edges)" if op == "edge" else ""
+    additional = " (provider : ProvidesWithPrivate step edges orig I)" if op == "edge" else ""
     steps = f"""-- {' '.join(instruction)}
 #guard_msgs (drop info) in
-private theorem check{k}{additional} : Sim (cpuFor step orig) edges {k} op{k} := by
+private theorem check{k}{additional} : Sim (cpuFor step orig) edges {k} op{k} I := by
   simp only [op{k}, Sim, cpuFor]
   rintro r m ⟨t, pc⟩ {'w ' if memory else ''}⟨hpc, hm, fr, hb, hv, ht, hn, ha, hi, hj, hx, hy⟩{' ⟨_, mem⟩' if memory else ''}
   dsimp only at hpc hm hb hv ht hn ha hi hj hx hy
@@ -101,20 +101,21 @@ private theorem check{k}{additional} : Sim (cpuFor step orig) edges {k} op{k} :=
 """
         return steps
     elif op == "edge":
-        steps += """  refine eventually_trans _ (enter orig ⟨r.b,r.v,r.t,r.n,r.a⟩ r.i r.j r.x r.y t.dmem) _ _ ?_ ?_
+        steps += """  intro F framed
+  refine eventually_trans _ (enter orig ⟨r.b,r.v,r.t,r.n,r.a⟩ r.i r.j r.x r.y t.dmem) _ _ ?_ ?_
   · apply lift
     clear lift
     sym => kstep 1; tactic =>
     exact .done _ ⟨rfl, rfl, fr, ⟨hb, hv, ht, hn, ha⟩, hi, hj, hx, hy⟩
   intro u hu
-  refine eventually_trans _ _ _ _ (provider _ _ _ _ _ _ _ _ hu) ?_
-  rintro ⟨u, pc⟩ ⟨hpc, hm, fr', ⟨hb', hv', ht', hn', ha'⟩, hi', hj', hx'⟩
+  refine eventually_trans _ _ _ _ (provider _ _ _ _ _ _ _ hu F framed) ?_
+  rintro ⟨u, pc⟩ ⟨m2, ⟨hpc, hm, fr', ⟨hb', hv', ht', hn', ha'⟩, hi', hj', hx'⟩, after⟩
   dsimp only at hpc hm
   subst pc
   apply lift
   clear lift
   sym => kstep 1; tactic =>
-  exact .done _ ⟨rfl, hm, fr', hb', hv', ht', hn', ha', hi', hj', hx', rfl⟩
+  exact .done _ ⟨m2, ⟨rfl, hm, fr', hb', hv', ht', hn', ha', hi', hj', hx', rfl⟩, after⟩
 """
         return steps
     else:
@@ -138,13 +139,13 @@ def kernel():
     proofs += """
 /-- The linked engine implements all abstract instructions. The only model
 obligation is the existing packed edge interface. The final state is at ret. -/
-private theorem verifiedFor (h : Provides step edges) :
-    Implements (cpuFor step orig) edges program := by
+private theorem verifiedFor (h : ProvidesWithPrivate step edges orig I) :
+    Implements (cpuFor step orig) edges program I := by
   apply implements_of_valid
 """
     for k, op in enumerate(ops):
         extra = " h" if op == ["edge"] else ""
-        proofs += f"  refine checked_cons (check{k} step lift orig edges{extra}) ?_\n"
+        proofs += f"  refine checked_cons (check{k} step lift orig edges I{extra}) ?_\n"
     proofs += "  exact checked_nil\n"
     return (template.replace("@EDGE@", str(lines.index("lasso_edge:")))
             .replace("@RESUME@", str(lines.index("lasso_resume:")))

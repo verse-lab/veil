@@ -126,14 +126,21 @@ private theorem scratch :
 
 /-- Execute the checker using only the three argument registers. The remaining
 registers are unconstrained, and the caller chooses the table address. -/
-theorem Implements.call (impl : Implements d edges program)
+theorem Implements.callWithPrivate {I : Mem 64 → Prop} (impl : Implements d edges program I)
     (ok : run program edges 0 fuel 0 (initial 0 root count) words = some out)
-    (start : d.atOp 0 ⟨base,root,count,n,a,i,j,x,y⟩ m s) (memory : (wordsAt base words.toList ⋆ R) m) :
-    Eventually d.step (Exit d base out R) s := by
+    (start : d.atOp 0 ⟨base,root,count,n,a,i,j,x,y⟩ m s) (memory : (wordsAt base words.toList ⋆ (R ⋆ I)) m) :
+    Eventually d.step (Exit d base out (R ⋆ I)) s := by
   have move := move_table (edges := edges) (fuel := fuel) (pc := 0)
     (r := ⟨0,root,count,n,a,i,j,x,y⟩) (words := words) base
   simp [shift] at move
   exact impl.execute (move.trans (scratch.trans ok)) start memory
+
+theorem Implements.call (impl : Implements d edges program)
+    (ok : run program edges 0 fuel 0 (initial 0 root count) words = some out)
+    (start : d.atOp 0 ⟨base,root,count,n,a,i,j,x,y⟩ m s) (memory : (wordsAt base words.toList ⋆ R) m) :
+    Eventually d.step (Exit d base out R) s := by
+  have framed : (wordsAt base words.toList ⋆ (R ⋆ emp)) m := by simpa only [sep_emp]
+  simpa only [sep_emp] using impl.callWithPrivate ok start framed
 
 theorem Implements.invoke (impl : Implements d edges program)
     (ok : run program edges 0 fuel 0 (initial 0 root count) words = some out)

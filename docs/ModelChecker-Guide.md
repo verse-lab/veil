@@ -130,13 +130,21 @@ fingerprints as they are discovered. The assembly FIFO owns traversal,
 duplicate detection and the discovery log. On failure, compiled Veil code
 uses the logged indices to recover the trace and picks.
 
-The command also prints a correctness theorem and a prompt to generate a
-model-specific plug-in. The default C bridge is outside the Kraken proof.
-The run requires no assembly submission or Kraken installation. Use
-`set_option veil.assembly.proofOnly true` to capture a target and print the
-prompt without running the native checker. The plug-in verification tools
-use this mode automatically when re-elaborating the model. For several
-configurations, give each one a name.
+The command also creates `assembly/<qualified declaration>/` and prints
+the proof target and verification commands. Give the generated `AGENT.md`
+to an agent. The workspace contains a shared model proof and separate
+`Actions.s`, `Proof.lean` and fixed `Check.lean` files for both architectures.
+Re-elaboration preserves edits. If another source or an older template
+already occupies the directory, choose a new name with `as`.
+
+The default run trusts the [compiled model and C bridge](../Benchmarks/GenericLace/Assembly/Compiled/README.md).
+It requires no assembly submission or Kraken installation. The separate
+plug-in verification step checks the theorem against a linked ELF.
+`set_option veil.assembly.proofOnly true` generates the task without running
+the native checker. Use `set_option veil.assembly.workspaceDir "my-tasks"`
+to change the directory or `""` to suppress file generation. The proof
+tools disable both execution and generation when re-elaborating the model.
+For several configurations, give each one a name.
 
 ```lean
 #model_check assembly { node := Fin 3 } { leader := 0 } as threeNodes
@@ -164,8 +172,8 @@ python3 "$tool" check "$model" Flip.assemblyModel --arch x86_64
 python3 "$tool" check "$model" Flip.assemblyModel --arch arm64
 ```
 
-For your own model, copy the `init` command from Lean and give your agent
-the generated `AGENT.md`. The task includes the model name, exact commands,
+For your own model, use the workspace printed by Lean. The `init` command
+above is for manual setup. The task includes the model name, exact commands,
 register conventions, proof obligations and a worked example. You can
 start with one architecture. A suggested prompt follows.
 

@@ -66,12 +66,12 @@ def sim(index, op):
     code, *args = op
     n = len(assemble(op))
     mem = code in ("load", "store")
-    plugin = " (provider : Provides step edges)" if code == "edge" else ""
+    plugin = " (provider : ProvidesWithPrivate step edges orig I)" if code == "edge" else ""
     witness = " w" if mem else ""
     cell = " ⟨_, hcell⟩" if mem else ""
     proof = f"""
 -- {' '.join(op)}
-private theorem check{index}{plugin} : Sim (cpuFor step orig) edges {index} op{index} := by
+private theorem check{index}{plugin} : Sim (cpuFor step orig) edges {index} op{index} I := by
   rintro r m ⟨t, pc⟩{witness} ⟨hpc, hm, fr, hb, hv, ht, hn, ha, hi, hj, hx, hy⟩{cell}
   change pc = LaceImage.code.toExecutable.addrOf {pcs[index]} at hpc
   dsimp only at hm hb hv ht hn ha hi hj hx hy
@@ -79,20 +79,21 @@ private theorem check{index}{plugin} : Sim (cpuFor step orig) edges {index} op{i
   dsimp only [cpuFor]
 """
     if code == "edge":
-        return proof + """  refine eventually_trans _ (request orig ⟨r.b,r.v,r.t,r.n,r.a⟩ r.i r.j r.x r.y t.dmem) _ _ ?_ ?_
+        return proof + """  intro F framed
+  refine eventually_trans _ (request orig ⟨r.b,r.v,r.t,r.n,r.a⟩ r.i r.j r.x r.y t.dmem) _ _ ?_ ?_
   · apply lift
     clear lift
     sym => kstep 1; tactic =>
     exact .done _ ⟨rfl, rfl, fr, ⟨hb, hv, ht, hn, ha⟩, hi, hj, hx, hy⟩
   intro u hu
-  refine eventually_trans _ _ _ _ (provider _ _ _ _ _ _ _ _ hu) ?_
-  rintro ⟨u, pc⟩ ⟨hpc, hm, fr, ⟨hb, hv, ht, hn, ha⟩, hi, hj, hx⟩
+  refine eventually_trans _ _ _ _ (provider _ _ _ _ _ _ _ hu F framed) ?_
+  rintro ⟨u, pc⟩ ⟨m2, ⟨hpc, hm, fr, ⟨hb, hv, ht, hn, ha⟩, hi, hj, hx⟩, after⟩
   dsimp only at hpc hm hb hv ht hn ha hi hj hx
   subst pc
   apply lift
   clear lift
   sym => kstep 1; tactic =>
-  exact .done _ ⟨rfl, hm, fr, hb, hv, ht, hn, ha, hi, hj, hx, rfl⟩
+  exact .done _ ⟨m2, ⟨rfl, hm, fr, hb, hv, ht, hn, ha, hi, hj, hx, rfl⟩, after⟩
 """
     proof += "  apply lift\n  clear lift\n"
     if mem:
@@ -152,13 +153,13 @@ def kernel():
     text = "".join(sim(index, op) for index, op in enumerate(ops))
     text += """
 /-- The complete SCC instruction simulation, including the final return. -/
-private theorem verifiedFor (h : Provides step edges) :
-    Implements (cpuFor step orig) edges program := by
+private theorem verifiedFor (h : ProvidesWithPrivate step edges orig I) :
+    Implements (cpuFor step orig) edges program I := by
   apply implements_of_valid
 """
     for index, op in enumerate(ops):
         provider = " h" if op[0] == "edge" else ""
-        text += f"  refine checked_cons (check{index} step lift orig edges{provider}) ?_\n"
+        text += f"  refine checked_cons (check{index} step lift orig edges I{provider}) ?_\n"
     text += "  exact checked_nil\n"
     return template.substitute(edge=lines.index("lasso_edge:"), resume=lines.index("lasso_resume:"),
                                pcs=pcs, proofs=text)

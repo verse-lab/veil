@@ -587,8 +587,8 @@ trace. See the [Model Checker Guide](ModelChecker-Guide.md) for execution modes,
 options, deadlocks, state constraints, and performance tuning.
 
 Use `#model_check assembly` after `#gen_spec` to run the assembly FIFO
-with the compiled model. It prints the theorem and a prompt to generate
-model-specific x86-64 or ARM64 assembly. The optional `as` clause
+with the compiled model. It generates an agent workspace with a fixed
+theorem and files for x86-64 and ARM64 assembly. The optional `as` clause
 names the instance. See the [assembly workflow](ModelChecker-Guide.md#generating-an-assembly-proof-task).
 
 ```lean
@@ -664,9 +664,12 @@ an enabled action, so liveness properties usually need fairness assumptions, as
 in `electsLeader`. See the [Temporal Checker Guide](TemporalChecker-Guide.md).
 
 Use `#temporal_check assembly` to run the assembly SCC checker with the
-compiled model and selected temporal properties. It also prints the
-plug-in setup command. For either checker, `set_option veil.assembly.proofOnly true`
-skips the run. Choose the interned DFS with a Lean frame handler
+compiled model and selected temporal properties. It generates a proof
+workspace for the SCC checker and the full Lasso product. For either checker,
+`set_option veil.assembly.proofOnly true` skips the run and
+`set_option veil.assembly.workspaceDir ""` suppresses file generation.
+Default runs trust the compiled model and C bridge. The separate proof
+commands check the linked assembly plug-in. Choose the interned DFS with a Lean frame handler
 for exact results, or plug one product edge routine into the shared
 native cycle search for a proof about all runs and any reported witness.
 For the cycle search, use the default interface for state eventualities

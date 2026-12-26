@@ -7,12 +7,17 @@ Every search starts from initialization at runtime. There is no stored
 graph, answer, fuel threshold or table of local Paxos transitions.
 
 Use [`#model_check assembly`](../../docs/ModelChecker-Guide.md#generating-an-assembly-proof-task)
-to capture a Veil model and prepare a proof task. [Flip](Assembly/Example)
+to run the assembly FIFO with [compiled Veil actions](Assembly/Compiled/README.md)
+and generate a proof workspace. [Flip](Assembly/Example)
 provides a complete solution for both architectures. Run
 `python3 Benchmarks/GenericLace/Assembly/test.py` from the repository root
 to check both solutions and exercise rejected submissions.
 
 Kraken verifies the **sequential assembly checker** described below.
+Its model contract allows a disjoint private stack or cache via
+`implements_lace_with_private`. The default C adapter still needs its
+own proof of this contract. The assembly examples supply register-only
+providers and prove their implementation of the captured model.
 The parallel C benchmark uses a different memory layout and scheduler.
 
 ## Comparing the three versions of each checker

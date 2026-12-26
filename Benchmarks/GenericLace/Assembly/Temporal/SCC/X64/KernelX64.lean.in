@@ -38,6 +38,20 @@ def Provides (step : MachineState → @Post MachineState → Prop) (edges : Edge
   ∀ orig v k i x j m s, enter orig v k i x j m s →
     Eventually step (resume orig v k i (edges x j) m) s
 
+open Std.ExtHashMap
+
+/-- At each edge request the plug-in may use a private memory region
+described by I. The table and caller data remain in a disjoint frame. -/
+def ProvidesWithPrivate (step : MachineState → @Post MachineState → Prop) (edges : Edges)
+    (orig : MachineData) (I : Mem 64 → Prop) : Prop :=
+  ∀ v k i x j m s, enter orig v k i x j m s → ∀ F, (F ⋆ I) m →
+    Eventually step (fun u => ∃ m', resume orig v k i (edges x j) m' u ∧ (F ⋆ I) m') s
+
+theorem Provides.withPrivate {step edges} (h : Provides step edges)
+    (orig : MachineData) (I : Mem 64 → Prop) : ProvidesWithPrivate step edges orig I := by
+  intro v k i x j m s enter F mem
+  exact eventually_weaken _ _ _ _ (fun _ res => ⟨m, res, mem⟩) (h orig v k i x j m s enter)
+
 abbrev EdgeProvider := Provides (step1 LaceImage.code.toExecutable)
 
 /-- Kraken directive of each abstract operation, counting zero-size labels. -/
@@ -91,7 +105,7 @@ section
 
 variable (step : MachineState → @Post MachineState → Prop)
   (lift : ∀ {p s}, Eventually (step1 LaceImage.code.toExecutable) p s → Eventually step p s)
-  (orig : MachineData) (edges : Edges)
+  (orig : MachineData) (edges : Edges) (I : Mem 64 → Prop)
 include lift
 
 @PROOFS@
@@ -101,7 +115,7 @@ end
 /-- A raw Kraken proof for the complete image including a linked provider. -/
 theorem verified {edges : Edges} (h : EdgeProvider edges) (orig : MachineData) :
     Implements (cpu orig) edges program :=
-  verifiedFor _ (fun h => h) orig edges h
+  verifiedFor _ (fun h => h) orig edges emp (h.withPrivate orig emp)
 
 /-- All engine steps, including ret, remain valid when linking at the end. -/
 theorem extend (model : Program) [layout : Kraken.WellFormedLayout (LaceImage.code ++ model)]
@@ -122,6 +136,15 @@ theorem verified_extension (model : Program) [layout : Kraken.WellFormedLayout (
       LaceImage.code.toExecutable)
     (h : Provides (step1 (LaceImage.code ++ model).toExecutable) edges) (orig : MachineData) :
     Implements (cpuFor (step1 (LaceImage.code ++ model).toExecutable) orig) edges program :=
-  verifiedFor _ (extend model prefix_eq) orig edges h
+  verifiedFor _ (extend model prefix_eq) orig edges emp (h.withPrivate orig emp)
+
+theorem verified_private_extension (model : Program)
+    [layout : Kraken.WellFormedLayout (LaceImage.code ++ model)]
+    {edges : Edges} {I : Mem 64 → Prop} {orig : MachineData}
+    (prefix_eq : (letI := layout.take LaceImage.code; LaceImage.code.toExecutable) =
+      LaceImage.code.toExecutable)
+    (h : ProvidesWithPrivate (step1 (LaceImage.code ++ model).toExecutable) edges orig I) :
+    Implements (cpuFor (step1 (LaceImage.code ++ model).toExecutable) orig) edges program I :=
+  verifiedFor _ (extend model prefix_eq) orig edges I h
 
 end GenericLasso.Packed.X64

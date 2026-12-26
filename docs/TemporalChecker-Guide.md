@@ -42,13 +42,22 @@ it encounters them and evaluates rows on demand. It handles multiple
 roots, fairness and deadlock stuttering. Products with more than four
 acceptance sets track the next required mark in the vertex.
 
-The command prints the selected properties and a prompt to replace the
-compiled model with an optimized assembly plug-in. Run the suggested
-setup command and give the generated `AGENT.md` to an agent. The C
-bridge and compiled model are outside the Kraken proof. No agent, proof
-submission or Kraken installation is needed for the default run.
-`set_option veil.assembly.proofOnly true` keeps just the proof target
-and prompt. The proof tools use this mode during model elaboration.
+The command generates `assembly/<qualified declaration>-scc-product/`.
+Give its `AGENT.md` to an agent to implement the model, property atoms
+and acceptance marks as an optimized assembly plug-in. The generated
+`Check.lean` in each architecture directory fixes the theorem for the
+selected properties. The commands printed by Lean verify this workspace
+with `--scc --product`. Re-elaboration preserves edits. Use
+`set_option veil.assembly.workspaceDir "my-tasks"` to change the directory
+or `""` to suppress file generation.
+
+The default run trusts the [C bridge, compiled model and host recovery](../Benchmarks/GenericLace/Assembly/Compiled/README.md).
+It skips the independent certificate pass and needs no agent or Kraken
+installation. `set_option veil.assembly.proofOnly true` generates the
+workspace without executing the checker. The proof tools disable execution
+and generation during model elaboration. The native adapter supports
+16,777,215 product IDs. The proof workspace currently supports 4,095
+product IDs and up to four acceptance sets.
 
 | Version | What executes | What agrees with Lean |
 | --- | --- | --- |
