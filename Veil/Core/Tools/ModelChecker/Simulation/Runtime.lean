@@ -8,7 +8,7 @@ public section
 
 namespace Veil.ModelChecker.Simulation
 
-private def noInitialStatesResult {ρ σ κ : Type} (cfg : SimulateConfig) : SimulateResult ρ σ κ := {
+private def noInitialStatesResult {σ κ : Type} (cfg : SimulateConfig) : SimulateResult σ κ := {
   result := none
   tracesRun := 0
   numTraces := cfg.numTraces
@@ -38,7 +38,7 @@ private def simulateLoopM {m : Type → Type} [Monad m] {ρ σ κ : Type} {th₀
   (cfg : SimulateConfig)
   (remaining : Nat)
   (traceIndex : Nat)
-  : m (SimulateResult ρ σ κ) := do
+  : m (SimulateResult σ κ) := do
   if ← hooks.shouldStop traceIndex then
     return {
       result := some .cancelled
@@ -82,7 +82,7 @@ private def simulateRunM {m : Type → Type} [Monad m] {ρ σ κ : Type} {th₀ 
   (params : SearchParameters ρ σ)
   (th : ρ)
   (cfg : SimulateConfig)
-  : m (SimulateResult ρ σ κ) := do
+  : m (SimulateResult σ κ) := do
   match params.violatedAssumptions th with
   | violates@(_ :: _) =>
       hooks.onViolation
@@ -106,7 +106,7 @@ def simulateCommandSemantics {ρ σ κ : Type} {th₀ : ρ}
   (th : ρ)
   (shouldStop : Nat → Bool)
   (cfg : SimulateConfig)
-  : SimulateResult ρ σ κ :=
+  : SimulateResult σ κ :=
   simulateRunM
     ({ shouldStop } : SimulationHooks Id)
     sys params th cfg
@@ -117,7 +117,7 @@ def simulateCore {ρ σ κ : Type} {th₀ : ρ}
   (params : SearchParameters ρ σ)
   (th : ρ)
   (cfg : SimulateConfig)
-  : SimulateResult ρ σ κ :=
+  : SimulateResult σ κ :=
   simulateCommandSemantics sys params th (fun _ => false) cfg
 
 @[inline, specialize]
@@ -128,7 +128,7 @@ def simulateWithProgress {ρ σ κ : Type} {th₀ : ρ}
   (cfg : SimulateConfig)
   (progressInstanceId : Nat)
   (cancelToken : IO.CancelToken)
-  : IO (SimulateResult ρ σ κ) := do
+  : IO (SimulateResult σ κ) := do
   let actualSeed ← if cfg.seed == 0 then IO.rand 0 0xFFFFFFFFFFFFFFFF else pure cfg.seed
   let cfg := { cfg with seed := actualSeed }
   let startMs ← IO.monoMsNow
@@ -166,13 +166,11 @@ def simulate {ρ σ κ : Type} {th₀ : ρ}
   (params : SearchParameters ρ σ)
   (th : ρ)
   (cfg : SimulateConfig)
-  : IO (SimulateResult ρ σ κ) := do
+  : IO (SimulateResult σ κ) := do
   let cancelToken ← IO.CancelToken.new
   simulateWithProgress sys params th cfg 0 cancelToken
 
 private theorem simulateLoopM_id_sound {ρ σ κ : Type}
-  [DecidableEq σ] [DecidableEq κ]
-  [Inhabited σ] [Inhabited (κ × σ)]
   (th : ρ)
   (sys : EnumerableTransitionSystem ρ (List ρ) σ (List σ) Int κ (Transitions κ Int σ) th)
   (params : SearchParameters ρ σ)
@@ -202,11 +200,9 @@ private theorem simulateLoopM_id_sound {ρ σ κ : Type}
             | none => contradiction
             | some result =>
                 simpa [simulateLoopM, hStop, hRun, bind, pure] using
-                  simulateTraceAtIndex_sound th sys params cfg traceIndex result hRun
+                  hRun ▸ simulateTraceAtIndex_sound sys params cfg traceIndex
 
 theorem simulateCommandSemantics_sound {ρ σ κ : Type}
-  [DecidableEq σ] [DecidableEq κ]
-  [Inhabited σ] [Inhabited (κ × σ)]
   (th : ρ)
   (sys : EnumerableTransitionSystem ρ (List ρ) σ (List σ) Int κ (Transitions κ Int σ) th)
   (params : SearchParameters ρ σ)
@@ -228,8 +224,6 @@ theorem simulateCommandSemantics_sound {ρ σ κ : Type}
             simulateLoopM_id_sound th restrictedSys params cfg shouldStop cfg.numTraces 0
 
 theorem simulateCore_sound {ρ σ κ : Type}
-  [DecidableEq σ] [DecidableEq κ]
-  [Inhabited σ] [Inhabited (κ × σ)]
   (th : ρ)
   (sys : EnumerableTransitionSystem ρ (List ρ) σ (List σ) Int κ (Transitions κ Int σ) th)
   (params : SearchParameters ρ σ)
