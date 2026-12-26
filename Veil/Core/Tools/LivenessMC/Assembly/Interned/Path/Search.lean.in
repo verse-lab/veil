@@ -115,7 +115,7 @@ theorem execute {a : Buffer σ} {out : Cursor × Event} {answer : Option (List �
   induction plan generalizing t ra external s with
   | empty same => exact .empty same reuse ret
   | found same chain => exact .found same chain reuse ret
-  | @probe a x v known here rest ih =>
+  | @probe a x v known here _ rest ih =>
     refine .probe v known here reuse ret ?_
     intro t' ra' extra call
     have step : Invoke c x (buffer q x a extra) (fun u => replyArgs u c (q.target v))

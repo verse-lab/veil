@@ -57,6 +57,7 @@ inductive Remaining (answer : Option (List σ)) : Buffer σ → Cursor × Event 
       Remaining answer a (x,.found)
   | probe {a x v} (known : v ∈ q.keys)
       (here : ∃ R, a.pool = wordAt x.probe (q.ptr v) ⋆ R)
+      (hit : q.target v → ∃ path, answer = some path ∧ path.getLast? = some v)
       (rest : Remaining answer a (x.answer (q.target v))) :
       Remaining answer a (x,.probe)
   | expand {a x v} (nz : x.head ≠ 0) (known : v ∈ q.keys)
@@ -80,8 +81,12 @@ private theorem scan_found {v : σ} {path : List σ}
   | cons pair front ih =>
     obtain ⟨z,zs⟩ := pair
     cases win
-    rename_i nz known here chain tail
-    refine .probe known here ?_
+    rename_i nz known here chain head tail
+    refine .probe known here ?_ ?_
+    · intro yes
+      simp [yes] at hit
+      refine ⟨_,rfl,?_⟩
+      rw [←hit.2,List.getLast?_reverse,head]
     rw [List.find?_cons] at hit
     rw [List.length_cons,endAt_succ] at endp
     rw [List.length_cons] at small
@@ -108,12 +113,12 @@ private theorem scan_miss
   | cons pair front ih =>
     obtain ⟨z,zs⟩ := pair
     cases win
-    rename_i nz known here chain tail
-    refine .probe known here ?_
+    rename_i nz known here chain head tail
     rw [List.find?_cons] at miss
     rw [List.length_cons,endAt_succ] at endp
     rw [List.length_cons] at small
     have no : ¬q.target z := by intro yes; simp [yes] at miss
+    refine .probe known here (fun h => (no h).elim) ?_
     simp only [Bool.eq_false_iff.mpr no] at miss
     rw [Cursor.answer,ite_eq_right no]
     by_cases empty : front = []
@@ -158,7 +163,7 @@ private theorem expand_level {suffix : Frontier σ} (free : q.Free x a)
     have ne : x.head ≠ x.stop := by rw [endp];exact end_ne (by simp) small
     rw [dispatch,ite_eq_right ne]
     cases win
-    rename_i nz known here chain rest
+    rename_i nz known here chain head rest
     let r := q.expand a x v
     let b := q.update a x.tail x.head r
     let y := {x with head := x.head+16,tail := endAt x.tail r.2.length 16}

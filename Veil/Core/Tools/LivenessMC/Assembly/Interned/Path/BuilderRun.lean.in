@@ -1,0 +1,134 @@
+module
+
+public import PathBuilderTest
+public import PathBuilderSeed
+public import PathSearch
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path.Build
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Stitch
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+open GenericLasso.Interned.Boundary
+open GenericLasso.Interned.Stack (endAt)
+
+/-- An activation keeps its incoming registers, return address, header,
+and the caller's row storage together. Each answer may use new storage. -/
+structure Activation where
+  orig : MachineData
+  ra : Int64
+  phase : W
+  mode : W
+  addr : W
+  len : Nat
+  extra : Region
+
+def entry (t : MachineData) : MachineState := ⟨t,code.toExecutable.addrOf @pc:lasso_reconstruct@⟩
+
+namespace Activation
+variable (a : Activation) (p : W)
+
+def caller : Caller := ⟨a.orig,a.ra,p⟩
+def dataAt := input (a.caller p) a.addr a.len a.extra
+def frame := saveArea a.orig a.ra p a.phase a.mode ⋆ a.dataAt p
+
+def Called (R : Region) :=
+  @ABI@.Call 32 (header p a.phase a.mode ⋆ (R ⋆ a.dataAt p)) a.ra a.orig ∧ ArgU64 a.orig p
+
+def Returned (out mode : W) (R : Region) (s : MachineState) :=
+  s.pc = a.ra ∧ @ABI@.Ret 32 (header p out mode ⋆ (R ⋆ a.dataAt p)) a.ra a.orig s.data ∧
+  RetU64 s.data out
+
+def ActiveAt (R : Region) (s : MachineState) :=
+  s.pc = resumePC a.phase ∧ (a.caller p).Live a.mode (R ⋆ a.frame p) s.data
+
+theorem activate {R : Region} (call : a.Called p R) :
+    Eventually (step1 code.toExecutable) (a.ActiveAt p R) (entry a.orig) := by
+  have work := (linked_entry a.ra p a.phase a.mode (R ⋆ a.dataAt p)).2
+  rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl] at work
+  refine eventually_trans _ _ _ _ (work _ call) ?_
+  rintro s ⟨pc,active⟩
+  rw [inside_iff,sep_comm_l _ R] at active
+  exact .done _ ⟨pc,active⟩
+
+theorem request {mode out : W} {R : Region} :
+    ∀ s, Asked (a.caller p) mode out (R ⋆ a.frame p) s →
+      Eventually (step1 code.toExecutable) (a.Returned p out mode R) s := by
+  rintro ⟨u,pc⟩ ⟨⟨hpc,ready⟩,ret⟩
+  dsimp only at hpc ready ret
+  subst pc
+  have work := (linked_return a.orig a.ra p a.phase a.mode mode out (R ⋆ a.dataAt p)).2
+  rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl] at work
+  apply work
+  rw [inside_iff,sep_comm_l _ R]
+  exact ⟨ready,ret⟩
+
+theorem finish {mode : W} {R : Region} :
+    ∀ s, (a.caller p).At @pc:reconstruct_full@ mode (R ⋆ a.frame p) s →
+      Eventually (step1 code.toExecutable) (a.Returned p 4 mode R) s := by
+  rintro ⟨u,pc⟩ ⟨hpc,ready⟩
+  dsimp only at hpc ready
+  subst pc
+  have work := (linked_full a.orig a.ra p a.phase a.mode mode (R ⋆ a.dataAt p)).2
+  rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl] at work
+  apply work
+  rw [inside_iff,sep_comm_l _ R]
+  exact ready
+
+end Activation
+
+variable {σ : Type u} [BEq σ] [Hashable σ] (g : Graph σ) (ptr : σ → W) (p : W)
+
+def orderedRow (v : σ) (addr : W) : Region :=
+  row ptr (g.labels v) addr (g.succs v).toList
+
+def supplied (out mode : W) (v : σ) (addr : W) (extra : Region) (t : MachineData) (ra : Int64) :
+    Activation :=
+  ⟨t,ra,out,mode,addr,(g.succs v).toList.length,orderedRow g ptr v addr ⋆ extra⟩
+
+def rowAddresses (v : σ) (addr : W) :=
+  ∀ i < (g.succs v).toList.length, endAt addr i 24 ≠ 0
+
+abbrev Goal := Activation → MachineState → Prop
+
+/-- Only expansion crosses this boundary. In particular there are no
+oracles for BFS, mark selection, connector paths, or output contents. -/
+inductive Run (post : Goal) : Activation → MachineState → Prop
+  | done {a s} (ok : post a s) : Run post a s
+  | step {a s} (mid : MachineState → Prop)
+      (one : step1 code.toExecutable s mid)
+      (rest : ∀ z, mid z → Run post a z) : Run post a s
+  | ask {a s mode out body} (v : σ) (known : v ∈ g.scc)
+      (which : out = 1 ∨ out = 2)
+      (ret : a.Returned p out mode (wordAt (p+24) (ptr v) ⋆ body) s)
+      (reply : ∀ addr extra t ra, rowAddresses g v addr →
+        let b := supplied g ptr out mode v addr extra t ra
+        b.Called p (wordAt (p+24) (ptr v) ⋆ body) →
+        Run post b (entry t)) : Run post a s
+
+variable {g ptr p} {a : Activation} {s : MachineState} {post next : Goal}
+
+theorem Run.chain {mid : MachineState → Prop}
+    (run : Eventually (step1 code.toExecutable) mid s)
+    (rest : ∀ z, mid z → Run g ptr p post a z) : Run g ptr p post a s := by
+  induction run with
+  | done z hit => exact rest z hit
+  | step z test one _ ih => exact .step test one ih
+
+theorem linked_reconstruct_run (run : Run g ptr p post a s)
+    (rest : ∀ b z, post b z → Run g ptr p next b z) : Run g ptr p next a s := by
+  induction run with
+  | done ok => exact rest _ _ ok
+  | step mid one _ ih => exact .step mid one ih
+  | ask v known which ret _ ih => exact .ask v known which ret ih
+
+end GenericLasso.Interned.@ARCH@.Path.Build

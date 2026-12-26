@@ -56,6 +56,7 @@ inductive Window (ptr : σ → W) (keys : List σ) (pool : Region) : W → Front
   | nil {p} : Window ptr keys pool p []
   | cons {p q qs path} (nz : p ≠ 0) (known : q ∈ keys)
       (here : ∃ R, pool = wordAt p (ptr q) ⋆ R)
+      (head : path.head? = some q)
       (chain : Chain ptr pool p path)
       (tail : Window ptr keys pool (p+16) qs) :
       Window ptr keys pool p ((q,path)::qs)
@@ -67,18 +68,18 @@ theorem Window.frame (w : Window ptr keys pool p xs) :
     Window ptr keys (pool ⋆ extra) p xs := by
   induction w with
   | nil => exact .nil
-  | cons nz known here chain tail ih =>
+  | cons nz known here head chain tail ih =>
     obtain ⟨R,eq⟩ := here
-    exact .cons nz known ⟨R ⋆ extra,by rw [eq,sep_assoc]⟩ chain.frame ih
+    exact .cons nz known ⟨R ⋆ extra,by rw [eq,sep_assoc]⟩ head chain.frame ih
 
 theorem Window.append (a : Window ptr keys pool p xs)
     (b : Window ptr keys pool (endAt p xs.length 16) ys) :
     Window ptr keys pool p (xs ++ ys) := by
   induction a with
   | nil => simpa [endAt] using b
-  | cons nz known here chain tail ih =>
+  | cons nz known here head chain tail ih =>
     rw [List.length_cons,endAt_succ] at b
-    exact .cons nz known here chain (ih b)
+    exact .cons nz known here head chain (ih b)
 
 theorem Window.pushed {parent : W} {path : List σ} (src : Chain ptr pool parent path)
     (xs : List σ) (covered : xs ⊆ keys) (clear : Clear p xs.length) :
@@ -94,7 +95,7 @@ theorem Window.pushed {parent : W} {path : List σ} (src : Chain ptr pool parent
       unfold full pushes tail
       rw [List.map_cons,queue]
       ac_rfl
-    refine .cons nz (covered List.mem_cons_self) ⟨_,shape⟩ (.cons nz shape src.frame) ?_
+    refine .cons nz (covered List.mem_cons_self) ⟨_,shape⟩ rfl (.cons nz shape src.frame) ?_
     have rest : Clear (p+16) qs.length := by
       intro i hi
       have := clear (i+1) (by simpa using hi)
