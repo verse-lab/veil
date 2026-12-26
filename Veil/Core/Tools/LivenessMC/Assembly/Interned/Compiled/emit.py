@@ -6,6 +6,9 @@ import re
 import sys
 import tempfile
 
+if sys.version_info < (3, 10):
+    sys.exit("Lasso assembly requires Python 3.10 or later")
+
 HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
 sys.path.insert(0, str(BASE))
