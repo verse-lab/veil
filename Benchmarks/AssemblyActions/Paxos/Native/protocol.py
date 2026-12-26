@@ -81,6 +81,10 @@ def prove(arch,root,paths,exe):
     dispatch.intern.verify(arch,root,paths,exe,snapshots)
     local = os.pathsep.join([str(out),str(root),str(snapshots),
                              str(root/(arch+'Expand')),str(root/(arch+'State')),paths])
+    model,routines = program(arch)
+    symbols = {name:name.split('_')[1].capitalize()+'Image' for _,name,_ in routines}
+    dispatch.prove_embeddings(arch,model,routines,symbols,out,local)
+    dispatch.prove_wrapper(arch,out,local)
     source = out / 'Execution.lean'
     source.write_text(fused.render(arch,'Execution'))
     fused.library.compile_module(source,out,local,quiet=False)

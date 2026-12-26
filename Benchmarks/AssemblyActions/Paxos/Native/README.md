@@ -55,9 +55,10 @@ model from its initial states. [protocol.py](protocol.py) compares the
 number of distinct states for four runtime configurations, including
 3,921 states for the command above. It also checks both forms of
 exhaustion. [Execution.lean.in](Execution.lean.in) proves `linked_model`
-for the actual function images extracted from the checker executable
-and checks the encoding of the complete assembly image, including the
-controller and FIFO. The theorem covers initialization, the two
+using the Kraken step relation for the complete assembly program,
+including the controller and FIFO. The generated `LinkedImage.lean`
+checks that each function has the same directives, labels, addresses
+and instruction sizes in that image as in its standalone proof. The theorem covers initialization, the two
 invariants, the ordered list of labeled successors and construction
 of each successor. The generic interner has its own `linked_table`
 theorem. The composition of those calls through the assembly controller
