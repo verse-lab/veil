@@ -103,7 +103,7 @@ def render(arch, module):
     text = text.replace("@ABI@", "SysV" if x else "AAPCS64")
     lines = code(arch).splitlines()
     text = re.sub(r"@pc:(\w+)@", lambda m: str(lines.index(m[1] + ":")), text)
-    return re.sub(r"@\{(.*?)\|(.*?)\}@", lambda m: m[1] if x else m[2], text)
+    return re.sub(r"@\{(.*?)\|(.*?)\}@", lambda m: m[1] if x else m[2], text, flags=re.DOTALL)
 
 
 def verify(arch, root, paths, cross, qemu):
@@ -113,7 +113,7 @@ def verify(arch, root, paths, cross, qemu):
     exe = build(arch, out, cross)
     subprocess.run([*([qemu] if cross else []), exe], check=True)
     library.compile_module(out / 'ExpandImage.lean', out, paths, quiet=True)
-    for name in ('FusedResponses', 'FusedRequest', 'FusedReply', 'FusedAllowed', 'FusedAudit'):
+    for name in ('FusedResponses', 'FusedRequest', 'FusedReply', 'FusedAllowed', 'Carry', 'Single', 'Domain', 'Moves', 'Cases', 'Iterate', 'Enter', 'Exit', 'ExpandLink', 'FusedAudit'):
         source = out / (name + '.lean')
         source.write_text(render(arch, name))
         library.compile_module(source, out, paths, quiet=name != 'FusedAudit')

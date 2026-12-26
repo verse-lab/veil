@@ -1,6 +1,6 @@
 module
 
-public import Expand
+public import Batch
 import all Kraken.Separation
 
 @[expose] public section

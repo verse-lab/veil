@@ -1,0 +1,143 @@
+module
+
+public import Enter
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Fused
+open GenericLace.Native Input ExpandImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+theorem leave (s t : MachineData) (ra : Int64) (F : Heap) (last : W)
+    (protect : Protected s ra t) (align : EntryAligned s)
+    (out : t.regs.@D@.toBitVec = last) (mem : reserve s ra F t.dmem) :
+    Runs t @pc:expand_done@
+      (fun z => z.pc = ra ∧ @ABI@.Ret 48 F ra s z.data ∧ RetU64 z.data last) := by
+  obtain ⟨sp, abi@{|,h25,h26,h27,h28,h29}@⟩ := protect
+  obtain ⟨⟨_,r0⟩,⟨_,r1⟩,⟨_,r2⟩,⟨_,r3⟩,⟨_,r4⟩,⟨_,r5⟩,ret⟩ := Input.restore mem
+  @{rw [sep_comm_l] at ret|have aligned : (BitVec.extractLsb' 0 64 t.regs.SP.toBitVec % 16#64 != 0#64) = false := by
+    have eq : BitVec.extractLsb' 0 64 t.regs.SP.toBitVec % 16#64 = 0#64 := by
+      apply BitVec.eq_of_toNat_eq
+      simp [sp, BitVec.toNat_sub]
+      change s.regs.SP.toBitVec.toNat % 16 = 0 at align
+      simp at align
+      omega
+    rw [eq]; rfl}@
+  unfold Runs
+  sym only =>
+  kstep @{3|2
+  tactic =>
+  simp only [aligned, Bool.false_eq_true, ite_false]
+  sym only =>
+  kstep 0}@
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [sp, -BitVec.toNat_sub, -BitVec.toInt_sub]
+    exact r0
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1@{|
+  tactic =>
+  simp only [aligned, Bool.false_eq_true, ite_false]
+  sym only =>
+  kstep 0}@
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [sp, -BitVec.toNat_sub, -BitVec.toInt_sub]
+    exact r1
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1@{|
+  tactic =>
+  simp only [aligned, Bool.false_eq_true, ite_false]
+  sym only =>
+  kstep 0}@
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [sp, -BitVec.toNat_sub, -BitVec.toInt_sub]
+    exact r2
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1@{|
+  tactic =>
+  simp only [aligned, Bool.false_eq_true, ite_false]
+  sym only =>
+  kstep 0}@
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [sp, -BitVec.toNat_sub, -BitVec.toInt_sub]
+    exact r3
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1@{|
+  tactic =>
+  simp only [aligned, Bool.false_eq_true, ite_false]
+  sym only =>
+  kstep 0}@
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [sp, -BitVec.toNat_sub, -BitVec.toInt_sub]
+    exact r4
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1@{|
+  tactic =>
+  simp only [aligned, Bool.false_eq_true, ite_false]
+  sym only =>
+  kstep 0}@
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [sp, -BitVec.toNat_sub, -BitVec.toInt_sub]
+    exact r5
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  @{case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [sp, -BitVec.toNat_sub, -BitVec.toInt_sub,
+      BitVec.add_comm (48#64), BitVec.sub_add_cancel]
+    exact ret
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0|}@
+  tactic =>
+  refine .done _ ⟨?_, ⟨?_, @{abi, |}@⟨?_,?_,?_,?_,?_,?_@{|,h25,h26,h27,h28,h29}@⟩, ?_⟩, ?_⟩
+  · @{simp only [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]|simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, abi]
+    apply Int64.toBitVec_inj.mp
+    simp [Int64.ofInt]}@
+  · simp (config := {zetaDelta := true}) [sp, -BitVec.toNat_sub, -BitVec.toInt_sub,
+      BitVec.add_comm (48#64), BitVec.sub_add_cancel]
+  all_goals try (simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]; done)
+  · @{exact Owned.intro ret (Int.toBytes_length _ _)|exact ret}@
+  · simp (config := {zetaDelta := true}) [RetU64,out]
+
+/-- Every label and Phase 2a choice is enumerated between this one ABI
+call and its return. No subroutine call or loop proof is a hypothesis. -/
+theorem linked_expand {d : View} {ls : List Action} (valid : d.Valid ls)
+    (dst : W) (spare : List Row) (space : d.params.capacity d.messages.length ls ≤ spare.length)
+    (F : Heap) (ra : Int64) :
+    let ys := d.params.expand d.messages ls
+    GenericLace.Native.@ISA@.encoding code = some bytes ∧
+    CallSpec code "paxos_expand" ra
+      (fun s => @ABI@.Call 48 (d.live dst spare F) ra s ∧ ArgU64 s d.header ∧
+        s.regs.@R1@.toBitVec = dst)
+      (fun s u => @ABI@.Ret 48 (d.live dst (overwritten spare ys) F) ra s u ∧ RetU64 u (endAt dst ys))
+      (by decide) := by
+  intro ys
+  refine ⟨encoded, ?_⟩
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro s ⟨call,arg,out⟩
+  refine eventually_trans _ _ _ _ (enter valid s dst spare F ra call arg out) ?_
+  rintro ⟨a,pc⟩ ⟨here, protect, start⟩
+  dsimp only at here
+  subst pc
+  refine eventually_trans _ _ _ _ (enumerate valid space start) ?_
+  rintro ⟨u,pc⟩ ⟨there,keep,_,last,_,mem⟩
+  dsimp only at there last mem
+  subst pc
+  apply leave s u ra _ _ (preserve protect keep) call.1 last
+  have post := (congrFun (filled d dst spare ys (reserve s ra F)) u.dmem).mpr mem
+  simp only [View.live, reserve, sep_assoc, sep_comm, sep_comm_l] at post ⊢
+  exact post
+
+end PaxosNative.@ISA@.Fused

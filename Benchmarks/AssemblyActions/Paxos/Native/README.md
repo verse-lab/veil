@@ -42,10 +42,14 @@ kind and a ballot or pointer to the current acceptor slot.
 [Expand.lean](Expand.lean) proves that decoding these rows, including
 the action labels read directly from the rows, gives exactly the ordered
 transitions of the original Veil model. [ExpandMemory.lean](ExpandMemory.lean)
-describes the read-only input and disjoint output storage. The linked-byte
-proofs for the three inner loops are checked against the combined image.
-The proof of their composition with the outer enumeration and procedure
-entry and exit is in progress. [ExpandTest.c](ExpandTest.c) compares the
+describes the read-only input and disjoint output storage. [The linked theorem](ExpandLink.lean.in) proves one ABI call of the entire
+combined image using the [four nested loops](Iterate.lean.in), [entry](Enter.lean.in)
+and [return](Exit.lean.in). Given a descriptor for the current snapshot,
+readable parameters, 48 bytes of stack and disjoint output storage, the
+binary returns the end of the exact change list and preserves all unused
+output slots. The capacity bound in [Batch.lean](Batch.lean) reserves one
+row per prepare, one per triple of Phase 2a choices, and one per input
+message for each promise and vote label. [ExpandTest.c](ExpandTest.c) compares the
 executable against an independent implementation of the original ballot
 condition for 8,192 randomized expansion requests.
 
@@ -62,7 +66,7 @@ preserve untouched slots. One call implements the complete 1a, 1b or 2b
 action for a fixed label. Phase 2a uses both the eligibility test and request
 function for the candidate combinations.
 
-## What remains in Lean
+## Scope of the proofs
 
 For the individual routines, [Quorum.lean](Quorum.lean) enumerates action labels and the outer Phase 2a
 choices of value, quorum and selected acceptor set. [PaxosRows.lean](PaxosRows.lean)
