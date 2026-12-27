@@ -10,9 +10,12 @@ Use `set_option veil.assembly.proofOnly true` to skip the native run.
 
 **Lace.** The [compiled model](../../Assembly.lean)
 interns fingerprints and generates one ordered successor row per expansion.
-The [C adapter](Bridge.c) passes those IDs to the assembly FIFO. The FIFO
-records the first root or parent and success index. On failure, Veil
-reconstructs the states, labels and picks along that path.
+At index zero the [adapter](Bridge.c) calls C to request the row and
+validate its one-based IDs. Later requests read the retained Lean array
+directly in assembly. The adapter preserves duplicate positions and
+releases the array on the next expansion or at shutdown. The FIFO records
+the first root or parent and success index. On failure, Veil reconstructs
+the states, labels and picks along that path.
 
 The adapter reserves a zero-filled mapping before entering the FIFO.
 Addresses stay fixed. Capacity starts at 2³⁰ distinct fingerprints, using

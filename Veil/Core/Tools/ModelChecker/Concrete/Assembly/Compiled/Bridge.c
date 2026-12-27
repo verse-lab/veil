@@ -3,6 +3,7 @@
    allocation, Lean ABI and model callback are outside that proof. */
 #include <lean/lean.h>
 #include <stdint.h>
+#include <stddef.h>
 
 /* leanc's minimal sysroot omits sys/mman.h. The supported Linux and
    Darwin targets all use 64-bit off_t. */
@@ -19,7 +20,12 @@ extern int munmap(void *, size_t);
 #define VEIL_LACE_SYM(name) #name
 #endif
 
-/* Both adapters spill the live registers in this order. The callback
+/* Index zero calls C to expand the state and validate its row. Later
+   indices read the retained Lean array directly through marks[0].
+   Lean tags a small Nat n as 2*n+1, so (slot-1)*4 gives the byte key
+   8*n expected by the FIFO. An exhausted row returns zero.
+
+   Both adapters spill the live registers in this order. The callback
    leaves the spilled registers and all three buffers unchanged. */
 typedef struct {
     uint64_t fuel;
@@ -109,6 +115,17 @@ __asm__(
     "Lveil_lace_next:\n"
     /* END X64 */
     VEIL_LACE_SIZE
+    "  testq %r10, %r10\n"
+    "  jz Lveil_lace_expand\n"
+    "  movq (%rdx), %r11\n"
+    "  xorl %eax, %eax\n"
+    "  cmpq (%r11), %r10\n"
+    "  jae Lveil_lace_accept\n"
+    "  movq 8(%r11), %r11\n"
+    "  movq (%r11,%r10,8), %rax\n"
+    "  leaq -4(,%rax,4), %rax\n"
+    "  jmp Lveil_lace_accept\n"
+    "Lveil_lace_expand:\n"
     "  pushq %r10\n"
     "  pushq %r9\n"
     "  pushq %r8\n"
@@ -187,6 +204,17 @@ __asm__(
     "Lveil_lace_next:\n"
     /* END Arm64 */
     VEIL_LACE_SIZE
+    "  cbz x6, Lveil_lace_expand\n"
+    "  ldr x8, [x2]\n"
+    "  ldp x7, x8, [x8]\n"
+    "  cmp x6, x7\n"
+    "  mov x7, #0\n"
+    "  b.hs Lveil_lace_accept\n"
+    "  ldr x7, [x8, x6, lsl #3]\n"
+    "  sub x7, x7, #1\n"
+    "  lsl x7, x7, #2\n"
+    "  b Lveil_lace_accept\n"
+    "Lveil_lace_expand:\n"
     "  stp x0, x1, [sp, #-64]!\n"
     "  stp x2, x3, [sp, #16]\n"
     "  stp x4, x5, [sp, #32]\n"
@@ -208,11 +236,17 @@ __asm__(
 #undef VEIL_LACE_SIZE
 
 typedef struct {
+    size_t length;
+    lean_object **items;
     lean_object *expand, *row, *error;
     uint64_t *marks, *queue, *initial;
     size_t capacity, bytes, roots, distinct;
 } VeilLaceContext;
 
+_Static_assert(offsetof(VeilLaceContext, length) == 0 && offsetof(VeilLaceContext, items) == 8,
+               "Lace adapter requires the row length and data pointer in the first two words");
+
+__attribute__((cold, noinline))
 static lean_object *veil_lace_error(const char *msg) {
     return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string(msg)));
 }
@@ -249,7 +283,7 @@ static bool veil_lace_reserve(VeilLaceContext *ctx) {
     return false;
 }
 
-static uint64_t veil_lace_key(VeilLaceContext *ctx, lean_object *id) {
+static inline uint64_t veil_lace_key(VeilLaceContext *ctx, lean_object *id) {
     if (!lean_is_scalar(id) || !lean_unbox(id) || lean_unbox(id) > ctx->distinct + 1) {
         ctx->error = veil_lace_error("Invalid interned Lace state ID");
         return 1;
@@ -263,37 +297,40 @@ static uint64_t veil_lace_key(VeilLaceContext *ctx, lean_object *id) {
     return 8 * index;
 }
 
-/* Index zero computes the whole row exactly once. Subsequent requests
-   consume it in declaration order, including all duplicate positions. */
+/* Keep the array alive until the next expansion or final cleanup.
+   Validate IDs in order before exposing the row to either adapter.
+   Shared rows are read-only and duplicate positions are significant. */
 __attribute__((used, noinline, visibility("hidden")))
 uint64_t veil_lace_row(const VeilLaceFrame *frame) {
     VeilLaceContext *ctx = (VeilLaceContext *)(uintptr_t)frame->marks[0];
-    if (frame->index == 0) {
-        lean_inc(ctx->expand);
-        lean_object *result = lean_apply_2(ctx->expand, lean_box(frame->key / 8), lean_box(0));
-        if (lean_io_result_is_error(result)) {
-            ctx->error = result;
-            return 1;
-        }
-        lean_object *reply = lean_io_result_get_value(result);
-        if (lean_is_scalar(reply)) {
-            lean_dec(result);
-            return 1;
-        }
-        ctx->row = lean_ctor_get(reply, 0);
-        lean_inc(ctx->row);
-        lean_dec(result);
-        if (lean_array_size(ctx->row) >= (1u << 24)) {
-            ctx->error = veil_lace_error("Lace assembly requires fewer than 2^24 successes per row");
-            return 1;
-        }
-    }
-    if (frame->index == lean_array_size(ctx->row)) {
+    if (ctx->row) {
         lean_dec(ctx->row);
         ctx->row = NULL;
-        return 0;
     }
-    return veil_lace_key(ctx, lean_array_get_core(ctx->row, frame->index));
+    lean_inc(ctx->expand);
+    lean_object *result = lean_apply_2(ctx->expand, lean_box(frame->key / 8), lean_box(0));
+    if (lean_io_result_is_error(result)) {
+        ctx->error = result;
+        return 1;
+    }
+    lean_object *reply = lean_io_result_get_value(result);
+    if (lean_is_scalar(reply)) {
+        lean_dec(result);
+        return 1;
+    }
+    ctx->row = lean_ctor_get(reply, 0);
+    lean_inc(ctx->row);
+    lean_dec(result);
+    ctx->length = lean_array_size(ctx->row);
+    if (ctx->length >= (1u << 24)) {
+        ctx->error = veil_lace_error("Lace assembly requires fewer than 2^24 successes per row");
+        return 1;
+    }
+    ctx->items = lean_array_cptr(ctx->row);
+    if (!ctx->length) return 0;
+    for (size_t i = 0; i < ctx->length; ++i)
+        if (veil_lace_key(ctx, ctx->items[i]) == 1) return 1;
+    return 8 * lean_unbox(ctx->items[0]);
 }
 
 /* Extract only the failing ancestry. The compiled model recovers the
