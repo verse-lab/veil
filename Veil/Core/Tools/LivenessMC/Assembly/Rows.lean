@@ -18,7 +18,7 @@ open Lasso
 open Lasso.InternNat (IdTable Vertex)
 
 /-- Native entry point for one search or one dispatch by lasso_branches. -/
-abbrev Invoke := Array UInt64 → (Array UInt64 → IO ByteArray) → IO (Array UInt64)
+abbrev Invoke := Array UInt64 → (ByteArray → IO ByteArray) → IO (Array UInt64)
 
 namespace Rows
 
@@ -81,11 +81,11 @@ private def tooLarge := "Lasso assembly requires vertex IDs that fit in 64 bits"
 @[inline] private def pushHash (words : Words) (v : V) : Words :=
   words.push (Std.DHashMap.Internal.scrambleHash (hash v))
 
-private def Keys.read (keys : Keys V) (words : Words) (i : Nat) : IO V := do
+@[inline] private def Keys.read (keys : Keys V) (word : Nat → UInt64) (i : Nat) : IO V := do
   match keys with
-  | .pairs h => return cast h.symm (words[i]!.toNat, words[i+1]!.toNat)
+  | .pairs h => return cast h.symm ((word i).toNat, (word (i+1)).toNat)
   | .numbered ids =>
-    let some v := ids.states[words[i]!.toNat]?
+    let some v := ids.states[(word i).toNat]?
       | throw <| IO.userError "Lasso assembly returned an unknown product vertex"
     return v
 
@@ -133,13 +133,14 @@ private def config (task : Task V τ) (keys : Keys V) : IO (Words × Keys V) := 
 /-- Successors retain their original multiplicity and order. The linked
 controller filters to the candidate after receiving this row. Dispatch on
 the representation once per expansion, outside the successor loop. -/
-private def expand (task : Task V τ) (request : Words) (db : Keys V × τ) :
+private def expand (task : Task V τ) (request : ByteArray) (db : Keys V × τ) :
     Except String ByteArray × (Keys V × τ) := Id.run do
   let (keys, state) := db
   match keys with
   | .pairs h =>
-    let source := (request[1]!.toNat, request[2]!.toNat)
-    let ((targets, marks, options), state) := task.expand state (cast h.symm source) request[3]!.toNat
+    let source := ((readWord request 1).toNat, (readWord request 2).toNat)
+    let ((targets, marks, options), state) :=
+      task.expand state (cast h.symm source) (readWord request 3).toNat
     let mut words := ByteArray.emptyWithCapacity (targets.size * 40)
     for dst in targets, ms in marks, i in [:targets.size] do
       let dst := cast h dst
@@ -148,9 +149,9 @@ private def expand (task : Task V τ) (request : Words) (db : Keys V × τ) :
       words := pushEdge head dst (options.getD i 0) ms
     return (.ok words, .pairs h, state)
   | .numbered vertices =>
-    let some v := vertices.states[request[1]!.toNat]?
+    let some v := vertices.states[(readWord request 1).toNat]?
       | return (.error "Lasso assembly requested an unknown source", .numbered vertices, state)
-    let ((targets, marks, options), state) := task.expand state v request[2]!.toNat
+    let ((targets, marks, options), state) := task.expand state v (readWord request 2).toNat
     let mut ids := vertices
     let mut words := ByteArray.emptyWithCapacity (targets.size * 32)
     for dst in targets, ms in marks, i in [:targets.size] do
@@ -162,23 +163,23 @@ private def expand (task : Task V τ) (request : Words) (db : Keys V × τ) :
 
 /-- Freeze the graph at a hit. Streett and Dijkstra use different initial
 hash set capacities when materializing the SCC, which affects root order. -/
-private def prepare (task : Task V τ) (keys : Keys V) (state : τ) (request : Words) :
+private def prepare (task : Task V τ) (keys : Keys V) (state : τ) (request : ByteArray) :
     IO (ByteArray × Snapshot V) := do
   let width := keys.width
   let start := 3 + width -- tag, committed, selected and anchor
-  let size := (request.size - start) / width
+  let size := (request.size / 8 - start) / width
   let mut component := Std.HashSet.emptyWithCapacity (if task.mode == 4 then size else 0)
   for i in [:size] do
-    component := component.insert (← keys.read request (start + width * i))
-  let snapshot := task.snapshot state request[1]!.toNat request[2]!.toNat component.contains
+    component := component.insert (← keys.read (readWord request) (start + width * i))
+  let snapshot := task.snapshot state (readWord request 1).toNat (readWord request 2).toNat component.contains
   let mut roots := pushWord (ByteArray.emptyWithCapacity (8 * (1 + width * size))) snapshot.count.toUInt64
   for v in component.toList do
     roots ← keys.write roots v
   return (roots, snapshot)
 
-private def path (keys : Keys V) (snapshot : Snapshot V) (request : Words) : IO ByteArray := do
-  let source ← keys.read request 1
-  match request[0]! with
+private def path (keys : Keys V) (snapshot : Snapshot V) (request : ByteArray) : IO ByteArray := do
+  let source ← keys.read (readWord request) 1
+  match readWord request 0 with
   | 2 =>
     let mut row := ByteArray.empty
     for (dst, marks) in snapshot.cycle source do
@@ -190,8 +191,8 @@ private def path (keys : Keys V) (snapshot : Snapshot V) (request : Words) : IO 
       row ← keys.write row dst (skipUnknown := true)
     return row
   | 4 =>
-    let target ← keys.read request (1 + keys.width)
-    let result := snapshot.checkEdge source target (request[1 + 2 * keys.width]! == 1)
+    let target ← keys.read (readWord request) (1 + keys.width)
+    let result := snapshot.checkEdge source target (readWord request (1 + 2 * keys.width) == 1)
     return result.foldl pushWord (ByteArray.emptyWithCapacity (8 * result.size))
   | _ => throw <| IO.userError "Lasso assembly sent an unknown witness query"
 
@@ -201,7 +202,7 @@ private def search (invoke : Invoke) (task : Task V τ) (initial : τ)
   let db ← IO.mkRef (ids, initial)
   let report ← IO.mkRef (none : Option (Snapshot V))
   let answer ← invoke words fun request => do
-    match request[0]! with
+    match readWord request 0 with
     | 0 => IO.ofExcept (← db.modifyGet (expand task request))
     | 1 =>
       let (ids, state) ← db.get
@@ -221,7 +222,7 @@ private def decode (keys : Keys V) (answer : Words) : IO (EmptinessResult V) := 
   let length := (answer.size - 2) / width
   if answer[0]? != some 1 || split == 0 || split + 2 > length || 2 + width * length != answer.size then
     throw <| IO.userError "Malformed Lasso assembly witness"
-  let read := fun i => keys.read answer (2 + width * i)
+  let read := fun i => keys.read (answer[·]!) (2 + width * i)
   let stem ← (Array.range split).mapM read
   let loop ← (Array.range' split (length - split)).mapM read
   return .nonEmpty stem.toList loop.toList

@@ -26,8 +26,16 @@ static lean_obj_res veil_lasso_words(const Word *xs, size_t n) {
 static int veil_lasso_query(void *ctx, const Word *request, size_t n, const Word **data, size_t *len) {
     VeilLassoModel *model = ctx;
     if (model->error) return 0;
+    /* One packed buffer, including for masks with their high bit set. */
+    if (n > (SIZE_MAX - sizeof(lean_sarray_object)) / sizeof(Word)) {
+        model->error = veil_lasso_error("Lasso assembly sent an oversized request");
+        return 0;
+    }
+    size_t size = n * sizeof(Word);
+    lean_object *query = lean_alloc_sarray(1, size, size);
+    if (size) memcpy(lean_sarray_cptr(query), request, size);
     lean_inc(model->invoke);
-    lean_object *r = lean_apply_2(model->invoke, veil_lasso_words(request, n), lean_io_mk_world());
+    lean_object *r = lean_apply_2(model->invoke, query, lean_io_mk_world());
     if (lean_io_result_is_error(r)) {
         model->error = r;
         return 0;
@@ -81,7 +89,7 @@ static lean_obj_res veil_lasso_result(const VeilJob *job) {
                 lean_dec(arr);
                 return veil_lasso_error("Lasso assembly returned an unknown product vertex");
             }
-            lean_array_set_core(arr, pos++, lean_box_uint64(v->system));
+            lean_array_set_core(arr, pos++, lean_box_uint64(veil_pair_system(job->products, v)));
             lean_array_set_core(arr, pos++, lean_box_uint64(v->property));
         } else {
             lean_array_set_core(arr, pos++, lean_box_uint64(id));

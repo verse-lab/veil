@@ -32,10 +32,12 @@ bitmask without constructing a list. It applies only in the adapter.
 ### Keys at the compiled model boundary
 
 The Streett search uses the model state ID and property automaton state
-as its key. For example, `(42, 0)` and `(42, 1)` have independent DFS
-status even though both represent the same Veil state. Lean keeps the
-usual table that maps Veil states to model IDs. The callback no longer
-maintains a second hash table or a reverse array for the pairs.
+as its key. A single property can produce several pairs for the same
+model state. For example, with `X p`, a step that leaves the model
+unchanged can advance the automaton from waiting for the next step
+to checking `p`. The two pairs need independent DFS status. Lean keeps
+the usual table that maps Veil states to model IDs. The callback needs
+no second hash table or reverse array for the pairs.
 
 The first word of the compiled descriptor selects the representation.
 Each field in this table is one unsigned 64-bit word. The first word of
@@ -47,19 +49,31 @@ an expansion request is always zero.
 | 1 or 2, crossing | ID, hash | 0, ID, restriction | ID, hash, options, marks |
 | 0, original Streett interface | ID, hash | 0, ID, restriction | ID, hash, options, marks |
 
-The compiled model returns one packed `ByteArray` per query. Each
-successor occupies 40 bytes for descriptor 4 and 32 bytes otherwise.
-[The word writer](../../Packed.lean) preserves all 64 bits of each
-little-endian field. The bridge checks the byte length and copies the
-reply into a reusable native buffer before releasing the Lean object.
-Configuration, requests and the final answer still use `Array UInt64`.
+The bridge exchanges one packed `ByteArray` in each direction per query,
+including during witness recovery. It copies the request in one block.
+The callback reads individual fields by word index. An expansion request
+occupies 32 bytes for descriptor 4 and 24 bytes otherwise. Each successor
+occupies 40 or 32 bytes respectively. [`packedRequest_eq`](../../Packed.lean)
+proves that packing and reading preserve the length and every 64-bit
+field, including masks with bit 63 set. The bridge checks the byte length
+and copies the reply into a reusable native buffer before releasing the
+Lean object. Configuration and the final answer still use `Array UInt64`.
 
 For descriptor 4, use dense model IDs as assigned by `InternNat.internSys`.
-The native adapter indexes a paged array by model ID. Its page directory
-grows with the largest ID, so a 64-bit state hash is unsuitable here.
-Each entry points to the search records for the property states actually
-seen at that model state. Lookup scans that list, so its cost depends
-on the number of such states. The hash determines the order of fairness
+The native adapter assigns path IDs to new pairs in first-seen order.
+While each new pair's model ID equals the next path ID, a 48-byte
+record holds the search fields and property ID. A gap or a second
+property state at the same model ID ends this prefix permanently.
+Later pairs use 64-byte records with an explicit model ID and a link
+to the next record for that model ID. Only these records need a
+directory of list heads. Its size depends on the largest model ID,
+so a 64-bit state hash is unsuitable here.
+
+[`Records.lean`](../../Records.lean) proves that the two representations
+together give the same IDs and forward and reverse lookups as Lasso's
+interner. It also proves that live record locations remain stable and
+disjoint within the paged storage model. C layout assertions check
+the offsets that the assembly reads. The hash determines the order of fairness
 rechecks. Equality uses both key words, even if hashes collide. Duplicate
 roots and successors retain their original order. Descriptor 3 is
 reserved for branch control. The assembly entry points and the proof
@@ -100,6 +114,9 @@ Run the command regressions and workspace tests from the project root.
 ```sh
 lake build VeilTest.Regression.AssemblyCompiled VeilTest.Regression.TemporalCheckAssembly
 python3 -B Veil/Core/Tools/Assembly/test_workspace.py
+dir=Veil/Core/Tools/LivenessMC/Assembly/Interned/Compiled
+out=$(mktemp -d)
+clang -std=c11 -O2 "$dir/RecordsTest.c" -o "$out/records" && "$out/records"
 ```
 
 For a differential test on Linux, load the emitted C and assembly as a

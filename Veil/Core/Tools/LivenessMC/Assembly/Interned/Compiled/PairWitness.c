@@ -1,12 +1,6 @@
 /* Only reached on a hit. Witness.c indexes its BFS slots by the search's
    private cell numbers. Translate just the requested vertices using the
    cells retained by the search, without building another product table. */
-static VeilPairCell *veil_pair_by_id(const VeilProducts *p, Word id) {
-    if (id >= p->count) return NULL;
-    VeilPairCell *page = p->cells.pages[id / VEIL_PAGE];
-    return &page[id % VEIL_PAGE];
-}
-
 typedef struct {
     const VeilJob *source;
     Word *words;
@@ -55,7 +49,7 @@ static int veil_pair_query(void *ctx, const Word *req, size_t n,
     for (size_t i = 0; i < keys; ++i) {
         const VeilPairCell *v = veil_pair_by_id(job->products, req[header + i]);
         if (!v) return 0;
-        p->words[header + 2*i] = v->system;
+        p->words[header + 2*i] = veil_pair_system(job->products, v);
         p->words[header + 2*i + 1] = v->property;
     }
     if (kind == 4) p->words[5] = req[3];

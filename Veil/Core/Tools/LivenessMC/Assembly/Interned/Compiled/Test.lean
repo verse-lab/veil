@@ -40,15 +40,22 @@ private def same : EmptinessResult (Nat × Nat) → EmptinessResult (Nat × Nat)
 -- partial word before interpreting it as an empty successor row.
 private def checkPacking (invoke : Invoke) : IO Unit := do
   let hash : UInt64 := 0x7ff0000000000001
-  let config := #[4, 1, 2, 0, 0, 0, 0, 0, 0, hash]
-  let row := #[0, 0, hash, 0, 0].foldl Rows.pushWord (ByteArray.emptyWithCapacity 40)
+  let property : UInt64 := 0xffffffffffffffff
+  let config := #[4, 1, 2, 0, 0, 0, 0, 0, property, hash]
+  let row := #[0, property, hash, 0, 0].foldl Rows.pushWord (ByteArray.emptyWithCapacity 40)
   unless row.size == 40 && row.extract 16 24 == ⟨#[1,0,0,0,0,0,240,127]⟩ do
     throw <| IO.userError "Lasso changed a 64-bit successor field"
   let extended := Rows.pushWord row 0xffffffffffffffff
   unless extended.size == 48 && extended.extract 0 40 == row &&
       (extended.extract 40 48).toUInt64LE! == 0xffffffffffffffff do
     throw <| IO.userError "Growing a shared Lasso row changed its contents"
-  let answer ← invoke config fun _ => pure row
+  let answer ← invoke config fun request => do
+    unless request.size == 32 && Rows.readWord request 0 == 0 &&
+        Rows.readWord request 1 == 0 && Rows.readWord request 2 == property &&
+        Rows.readWord request 3 == 0 && Rows.readWord request 4 == 0 &&
+        Rows.readWord request (2^64) == 0 do
+      throw <| IO.userError "Lasso changed a packed expansion request"
+    return row
   unless answer == #[0, 1] do throw <| IO.userError "Lasso lost a packed successor"
   if let .ok _ ← (invoke config fun _ => pure (row.push 0)).toBaseIO then
     throw <| IO.userError "Lasso accepted a partial successor word"
@@ -63,8 +70,8 @@ private def checkPairs : IO Unit := do
   let expanded ← IO.mkRef (#[] : Array UInt64)
   let invoke : Invoke := fun config cb => native config fun request => do
     unless config[0]! == 4 do throw <| IO.userError "Expected direct pair queries"
-    if request[0]! == 0 && request[1]! == 256 then
-      expanded.modify (·.push request[2]!)
+    if Rows.readWord request 0 == 0 && Rows.readWord request 1 == 256 then
+      expanded.modify (·.push (Rows.readWord request 2))
     cb request
   let expected := InternNat.checkFair φ roots stutter isEdge
   let actual ← Veil.LivenessMC.Assembly.checkFair invoke φ roots stutter isEdge
@@ -78,7 +85,7 @@ def main : IO Unit := do
   let rechecked ← IO.mkRef 0
   let invoke : Invoke := fun config cb => native config fun request => do
     -- A component snapshot with a nonzero restriction comes from a recheck.
-    if request[0]! == 1 && request[1]! != 0 then rechecked.modify (· + 1)
+    if Rows.readWord request 0 == 1 && Rows.readWord request 1 != 0 then rechecked.modify (· + 1)
     cb request
   let seeds := 160
   for seed in [:seeds] do

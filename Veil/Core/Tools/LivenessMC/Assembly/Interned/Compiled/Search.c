@@ -11,17 +11,31 @@ Word lasso_cross(Pass *);
    Lean's scrambled product hash, which determines candidate root order. */
 typedef struct { Word status, generation, hash, link, id; } VeilCell;
 enum { VEIL_PAGE = 256 };
-_Static_assert(offsetof(VeilCell, id) == 32, "vertex layout");
+_Static_assert(offsetof(VeilCell, status) == 0 && offsetof(VeilCell, generation) == 8 &&
+               offsetof(VeilCell, hash) == 16 && offsetof(VeilCell, link) == 24 &&
+               offsetof(VeilCell, id) == 32, "assembly vertex layout");
 
-/* Search records never move. During pruning, a system ID directly
-   indexes the head of the list of records for that system state. Store
-   both key words in the record itself. The private cell index lets the
-   existing path routines use compact queues and visit stamps on a hit. */
-typedef struct VeilPairCell {
+/* For a dense prefix of pairs, path ID = system ID. Store only the
+   property alongside the cell. The first gap or second property ends
+   the prefix permanently. All later pairs keep both keys and link
+   into a list per system, including systems already in the prefix.
+   Neither insertion nor the switch moves a live status pointer. */
+typedef struct {
     VeilCell cell;
-    Word system, property;
-    struct VeilPairCell *next;
+    Word property;
 } VeilPairCell;
+
+typedef struct VeilExtraPair {
+    VeilPairCell pair;
+    Word system;
+    struct VeilExtraPair *next;
+} VeilExtraPair;
+
+_Static_assert(offsetof(VeilPairCell, cell) == 0 && offsetof(VeilPairCell, property) == 40 &&
+               sizeof(VeilPairCell) == 48, "dense product layout");
+_Static_assert(offsetof(VeilExtraPair, pair) == 0 && offsetof(VeilExtraPair, system) == 48 &&
+               offsetof(VeilExtraPair, next) == 56 && sizeof(VeilExtraPair) == 64,
+               "overflow product layout");
 
 typedef struct {
     void **pages;
@@ -29,8 +43,8 @@ typedef struct {
 } VeilPages;
 
 struct VeilProducts {
-    VeilPages heads, cells;
-    size_t count;
+    VeilPages direct, heads, extra;
+    size_t prefix, count;
 };
 
 typedef struct VeilBatches {
@@ -85,27 +99,59 @@ static void veil_free_pages(VeilPages *storage) {
     free(storage->pages);
 }
 
+static VeilPairCell *veil_direct_pair(const VeilProducts *p, Word id) {
+    VeilPairCell *page = p->direct.pages[id / VEIL_PAGE];
+    return &page[id % VEIL_PAGE];
+}
+
+static VeilPairCell *veil_pair_by_id(const VeilProducts *p, Word id) {
+    if (id >= p->count) return NULL;
+    if (id < p->prefix) return veil_direct_pair(p, id);
+    id -= p->prefix;
+    VeilExtraPair *page = p->extra.pages[id / VEIL_PAGE];
+    return &page[id % VEIL_PAGE].pair;
+}
+
+static Word veil_pair_system(const VeilProducts *p, const VeilPairCell *v) {
+    return v->cell.id < p->prefix ? v->cell.id : ((const VeilExtraPair *)v)->system;
+}
+
 static VeilPairCell *veil_find_pair(const VeilProducts *p, Word system, Word property) {
+    if (system < p->prefix) {
+        VeilPairCell *v = veil_direct_pair(p, system);
+        if (v->property == property) return v;
+    }
     size_t i = system / VEIL_PAGE;
     if (i >= p->heads.capacity) return NULL;
-    VeilPairCell **page = p->heads.pages[i];
-    VeilPairCell *v = page ? page[system % VEIL_PAGE] : NULL;
-    while (v && v->property != property) v = v->next;
-    return v;
+    VeilExtraPair **page = p->heads.pages[i];
+    VeilExtraPair *v = page ? page[system % VEIL_PAGE] : NULL;
+    while (v && v->pair.property != property) v = v->next;
+    return v ? &v->pair : NULL;
 }
 
 static const char *veil_pair_cell(VeilProducts *p, const Word *key, Word **result) {
     Word system = key[0], property = key[1], hash = key[2];
     VeilPairCell *v = veil_find_pair(p, system, property);
     if (!v) {
-        VeilPairCell **heads = veil_page(&p->heads, system / VEIL_PAGE, sizeof(*heads));
-        if (!heads || p->count >= PTRDIFF_MAX / sizeof(*v)) return veil_no_room;
-        VeilPairCell *page = veil_page(&p->cells, p->count / VEIL_PAGE, sizeof(*page));
-        if (!page) return veil_no_room;
-        v = &page[p->count % VEIL_PAGE];
-        *v = (VeilPairCell){.cell = {.id = p->count, .hash = hash},
-                            .system = system, .property = property, .next = heads[system % VEIL_PAGE]};
-        heads[system % VEIL_PAGE] = v;
+        if (p->count >= PTRDIFF_MAX / sizeof(VeilExtraPair)) return veil_no_room;
+        VeilPairCell pair = {.cell = {.id = p->count, .hash = hash}, .property = property};
+        if (p->count == p->prefix && system == p->prefix) {
+            VeilPairCell *page = veil_page(&p->direct, system / VEIL_PAGE, sizeof(*page));
+            if (!page) return veil_no_room;
+            v = &page[system % VEIL_PAGE];
+            *v = pair;
+            ++p->prefix;
+        } else {
+            VeilExtraPair **heads = veil_page(&p->heads, system / VEIL_PAGE, sizeof(*heads));
+            if (!heads) return veil_no_room;
+            size_t i = p->count - p->prefix;
+            VeilExtraPair *page = veil_page(&p->extra, i / VEIL_PAGE, sizeof(*page));
+            if (!page) return veil_no_room;
+            VeilExtraPair *x = &page[i % VEIL_PAGE];
+            *x = (VeilExtraPair){.pair = pair, .system = system, .next = heads[system % VEIL_PAGE]};
+            heads[system % VEIL_PAGE] = x;
+            v = &x->pair;
+        }
         ++p->count;
     }
     if (v->cell.hash != hash) return "Lasso assembly received inconsistent product hashes";
@@ -251,7 +297,7 @@ static const char *veil_supply(VeilWorkspace *w, VeilJob *job) {
     size_t keys = job->products ? 2 : 1;
     if (job->products) {
         const VeilPairCell *source = (const VeilPairCell *)status;
-        query[1] = source->system;
+        query[1] = veil_pair_system(job->products, source);
         query[2] = source->property;
     } else {
         query[1] = veil_product_id(status);
@@ -389,7 +435,8 @@ static const char *veil_run_search(VeilJob *job) {
 static void veil_free_search(VeilJob *job) {
     if (job->products) {
         veil_free_pages(&job->products->heads);
-        veil_free_pages(&job->products->cells);
+        veil_free_pages(&job->products->direct);
+        veil_free_pages(&job->products->extra);
     }
     free(job->stem);
     free(job->scc);
