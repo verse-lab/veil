@@ -63,6 +63,8 @@ instance {ρ σ κ σₕ : Type} [Display ρ] [Display σ] [Display κ] [Lace.St
 violates any, nothing is explored. The state constraints apply before the search, so a state whose
 successors are all dropped has none, which can be a deadlock. The search reports to the progress
 instance `progressInstanceId`, and `finish` gets the result, with `pickSource` restricted in the same way. -/
+-- As a compile-time constant, `params` has no reference counts for the workers to contend for.
+@[specialize params]
 def findReachableThen {ρ σ κ σₕ α : Type} {m : Type → Type}
   [Monad m] [MonadLiftT BaseIO m] [MonadLiftT IO m]
   [∀ α, Lean.Order.CCPO (m α)] [Lean.Order.MonoBind m]
