@@ -35,10 +35,10 @@ variable {σ κ σₕ ν : Type}
 @[expose] def logLookup [BEq σₕ] [Hashable σₕ] (m : Std.HashMap σₕ (LogEntry σₕ)) : LogLookup σₕ :=
   fun y => m[y]?
 
-@[simp] theorem logLookup_apply [BEq σₕ] [Hashable σₕ]
+theorem logLookup_apply [BEq σₕ] [Hashable σₕ]
     {m : Std.HashMap σₕ (LogEntry σₕ)} {y : σₕ} : logLookup m y = m[y]? := rfl
 
-attribute [scoped grind =] logLookup_apply
+attribute [scoped simp, scoped grind =] logLookup_apply
 
 theorem logLookup_insert [BEq σₕ] [Hashable σₕ] [LawfulBEq σₕ] [LawfulHashable σₕ]
     {m : Std.HashMap σₕ (LogEntry σₕ)} {x : σₕ} {e : LogEntry σₕ} :
