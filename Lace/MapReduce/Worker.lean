@@ -9,7 +9,7 @@ namespace Lace
 attribute [local grind =] ShardedUSize.contains_iff_mem
 
 variable {σ κ σₕ ν : Type} {T : Type → Type} [fp : StateFingerprint σ σₕ] [LabelTable κ T]
-  {Shard : Type} [Membership σₕ Shard] [MapShard σₕ (LogEntry σₕ κ) Shard] {numShards : PosUSize}
+  {Shard : Type} [Membership σₕ Shard] [MapShard σₕ (LogEntry σₕ) Shard] {numShards : PosUSize}
 
 @[inline]
 def MapReduceSearchContextLocal.hasFinished (lctx : MapReduceSearchContextLocal σ κ σₕ ν T) : Bool :=
@@ -17,7 +17,7 @@ def MapReduceSearchContextLocal.hasFinished (lctx : MapReduceSearchContextLocal 
 
 section
 
-variable (globalSeen : MapReduceGlobalSeen σₕ κ Shard numShards)
+variable (globalSeen : MapReduceGlobalSeen σₕ Shard numShards)
 
 -- FIXME: The logic of `tryExploreNeighbor`, `processSuccessors`, and `processState`
 -- seems very similar to the sequential processing logic. We should try to unify them
@@ -39,7 +39,7 @@ def MapReduceSearchContextLocal.tryExploreNeighbor
   if globalSeen.contains fingerprint || seen.contains fingerprint then
     ⟨ctx, generated, seen, q⟩
   else
-    ⟨ctx, generated, seen.insert fingerprint, ⟨fingerprint, succ, .step fpSt label idx⟩ :: q⟩
+    ⟨ctx, generated, seen.insert fingerprint, .step fingerprint succ (.step fpSt idx) label :: q⟩
 
 /-- Process all successors of a state in the local context, recording their indices from `start`. -/
 @[inline]
@@ -75,7 +75,7 @@ section
 
 variable {sys : System σ κ ν}
   {lctx : MapReduceSearchContextLocal σ κ σₕ ν T}
-  {globalSeen : MapReduceGlobalSeen σₕ κ Shard numShards}
+  {globalSeen : MapReduceGlobalSeen σₕ Shard numShards}
 
 theorem MapReduceSearchContextLocalInvariants.processSuccessors_preserves_invs
   {p : MapReduceQueueItem σₕ σ κ → Prop}
@@ -126,23 +126,23 @@ theorem MapReduceSearchContextLocalInvariants.processSuccessors_successors_colle
 
 theorem MapReduceSearchContextLocalInvariants.processState_progress
   {p : MapReduceQueueItem σₕ σ κ → Prop}
-  (fpSt : σₕ) (curr : σ) (entry : LogEntry σₕ κ)
-  (h_reachable : sys.reachable curr)
+  (item : MapReduceQueueItem σₕ σ κ)
+  (h_reachable : sys.reachable item.state)
   (h_not_finished : lctx.base.finished = .none)
   (lctx_invs : MapReduceSearchContextLocalInvariants sys globalSeen p lctx) :
-  MapReduceSearchContextLocalInvariants sys globalSeen (fun x => p x ∨ x = ⟨fpSt, curr, entry⟩)
-    (MapReduceSearchContextLocal.processState globalSeen fpSt (sys.expand curr) lctx) := by
+  MapReduceSearchContextLocalInvariants sys globalSeen (fun x => p x ∨ x = item)
+    (MapReduceSearchContextLocal.processState globalSeen item.fingerprint (sys.expand item.state) lctx) := by
   rcases lctx with ⟨ctx, generated, seen, q⟩ ; rcases lctx_invs with ⟨⟨h_q_sound, h_vis_sound⟩, h_not_explored_all, h_dj, h_succ_coll⟩ ; dsimp only at *
 
   dsimp [MapReduceSearchContextLocal.processState]
-  fun_cases BaseSearchContext.processState fpSt (sys.expand curr) ctx
+  fun_cases BaseSearchContext.processState item.fingerprint (sys.expand item.state) ctx
   on_goal 1=>
     -- a violation ends the search
     dsimp ; constructor ; on_goal 1=> constructor
     all_goals dsimp only at * ; try solve | assumption | grind
   dsimp ; rw [h_not_finished]
   -- normal case
-  apply MapReduceSearchContextLocalInvariants.progress_by_one_state (p := p) (curr := curr) (fpSt := fpSt) (e := entry)
+  apply MapReduceSearchContextLocalInvariants.progress_by_one_state (p := p) (curr := item)
   · apply MapReduceSearchContextLocalInvariants.processSuccessors_preserves_invs
     · rfl
     · exact h_reachable
@@ -225,7 +225,7 @@ private theorem processWorkQueue.subproof6 {α : Type u} {l : List α} :
 
 def processWorkQueue
   {sys : System σ κ ν}
-  {globalSeen : MapReduceGlobalSeen σₕ κ Shard numShards}
+  {globalSeen : MapReduceGlobalSeen σₕ Shard numShards}
   (queue : List (MapReduceQueueItem σₕ σ κ))
   {p q : MapReduceQueueItem σₕ σ κ → Prop} (h : ∀ x, q x ↔ p x ∨ x ∈ queue)
   (h_inqueue_reachable : ∀ item ∈ queue, sys.reachable item.state)
@@ -239,24 +239,23 @@ def processWorkQueue
     then ⟨v, hl.1.finished_change_visited_pred_in_invs h_finished,
       fun rep hrep => hl.2 rep fun c hc => hrep c ((h c).mpr (.inl hc))⟩
     else
-      let ⟨fpSt, curr, entry⟩ := item
-      let v' := v.processState globalSeen fpSt (sys.expand curr)
+      let v' := v.processState globalSeen item.fingerprint (sys.expand item.state)
       -- CHECK Is this proper tail-recursive?
       processWorkQueue rest
         (by exact processWorkQueue.subproof2 h)
         (by exact processWorkQueue.subproof4 h_inqueue_reachable)
-        <| Subtype.mk v' ⟨hl.1.processState_progress fpSt curr entry
+        <| Subtype.mk v' ⟨hl.1.processState_progress item
           (by exact processWorkQueue.subproof5 (α := MapReduceQueueItem σₕ σ κ) h_inqueue_reachable)
           (by exact processWorkQueue.subproof3 h_finished),
           fun rep hrep => MapReduceSearchContextLocal.processState_log_sound
-            (hl.2 rep fun c hc => hrep c (.inl hc)) (hrep ⟨fpSt, curr, entry⟩ (.inr rfl))⟩
+            (hl.2 rep fun c hc => hrep c (.inl hc)) (hrep item (.inr rfl))⟩
 
 /-- Main worker entry point. Creates a neutral context and processes the work queue.
     This function is called by each parallel task. -/
 def bfsBigStep
   [Monad m] [MonadLiftT BaseIO m] [MonadLiftT IO m]
   (sys : System σ κ ν)
-  (globalSeen : MapReduceGlobalSeen σₕ κ Shard numShards)
+  (globalSeen : MapReduceGlobalSeen σₕ Shard numShards)
   (completedDepth : Nat)
   (queue : List (MapReduceQueueItem σₕ σ κ))
   (h_inqueue_reachable : ∀ item ∈ queue, sys.reachable item.state) :

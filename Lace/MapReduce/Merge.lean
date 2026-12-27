@@ -10,7 +10,7 @@ public section
 namespace Lace
 
 variable {σ κ σₕ ν : Type} {T : Type → Type} [fp : StateFingerprint σ σₕ] [LabelTable κ T]
-  {Shard : Type} [Membership σₕ Shard] [MapShard σₕ (LogEntry σₕ κ) Shard] {numShards : PosUSize}
+  {Shard : Type} [Membership σₕ Shard] [MapShard σₕ (LogEntry σₕ) Shard] {numShards : PosUSize}
 
 /-! ### The merge of a layer, shard by shard
 
@@ -186,21 +186,20 @@ structure ShardMerge (Shard : Type) (T : Type → Type) (n : Nat) where
   kept : IndexArray n
   /-- The shard with the log entries of the kept items. -/
   shard : Shard
-  /-- The kept items counted as distinct states, by the labels of their log entries. -/
+  /-- The kept items counted as distinct states, by their incoming labels. -/
   distinctStates : T Nat
 
-/-- Count the state of a log entry as a distinct state of the label of its transition. An initial
-state has no transition. -/
+/-- Count a kept item under its incoming label. Initial states have no label. -/
 @[inline]
-def LogEntry.countDistinct (e : LogEntry σₕ κ) (distinctStates : T Nat) : T Nat :=
-  match e with
-  | .step _ label _ => LabelTable.modify label (· + 1) distinctStates
-  | .init _ => distinctStates
+def MapReduceQueueItem.countDistinct (item : MapReduceQueueItem σₕ σ κ) (distinctStates : T Nat) : T Nat :=
+  match item with
+  | .step _ _ _ label _ => LabelTable.modify label (· + 1) distinctStates
+  | .init .. => distinctStates
 
 /-- Merge a bucket into its shard of the seen set: add each item whose fingerprint the shard does
-not have yet, with its log entry, keep its number, and count it as a distinct state of the label
-of its entry. A state that several workers found in the round is thus counted once, as the log
-records it. -/
+not have yet, with its log entry, keep its number, and count it under its incoming label.
+A state that several workers found in the round is thus counted once, under the label of the
+transition the log records. -/
 @[inline]
 def mergeShard (items : Array (MapReduceQueueItem σₕ σ κ))
     (bucket : IndexArray items.size) (shard : Shard) : ShardMerge Shard T items.size :=
@@ -210,7 +209,7 @@ def mergeShard (items : Array (MapReduceQueueItem σₕ σ κ))
     if KeyShard.contains acc.shard x.fingerprint then acc
     else
       ⟨⟨acc.kept.val.push i, fun j hj => (Array.mem_push.mp hj).elim (acc.kept.property j) (· ▸ hlt)⟩,
-        MapShard.insert acc.shard x.fingerprint x.entry, x.entry.countDistinct acc.distinctStates⟩
+        MapShard.insert acc.shard x.fingerprint x.entry, x.countDistinct acc.distinctStates⟩
 
 /-- The kept items of `m`, last first. This is a spec only. -/
 def ShardMerge.keptItems (items : Array (MapReduceQueueItem σₕ σ κ)) (m : ShardMerge Shard T items.size) :
@@ -235,7 +234,7 @@ theorem mergeShard_description (items : Array (MapReduceQueueItem σₕ σ κ))
   · simp [← MapShard.mem_iff_isSome_get?] at h
     open Classical in simp [KeyShard.contains_iff_mem, h]
   · have hc : KeyShard.contains acc.shard (items[i]'(bucket.property i hi)).fingerprint = false := by
-      rw [Bool.eq_false_iff, ne_eq, KeyShard.contains_iff_mem, MapShard.mem_iff_isSome_get? (β := LogEntry σₕ κ)]
+      rw [Bool.eq_false_iff, ne_eq, KeyShard.contains_iff_mem, MapShard.mem_iff_isSome_get? (β := LogEntry σₕ)]
       simp only [Function.comp_apply] at h ; simp [h]
     simp only [hc, Bool.false_eq_true, ite_false, Function.comp_apply, id, MapShard.get?_insert, implies_true,
       and_true]
@@ -256,13 +255,13 @@ theorem mergeShard_kept (items : Array (MapReduceQueueItem σₕ σ κ))
 open ShardedSetUInt in
 /-- Each merged shard of the seen set `gs` holds the keys of its own index only. -/
 theorem mergeShards_keys {numShards : PosUSize} {lists : List (List (MapReduceQueueItem σₕ σ κ))}
-    (gs : MapReduceGlobalSeen σₕ κ Shard numShards) (i : USize) (hi : i < numShards) (k : σₕ)
+    (gs : MapReduceGlobalSeen σₕ Shard numShards) (i : USize) (hi : i < numShards) (k : σₕ)
     (hk :
       let b := lawfulBucketsOf numShards lists
       let res := b.boundedBuckets.zipPar gs.shards (mergeShard b.val.items)
       k ∈ (res.uget i hi).shard) :
     shardIdxOfUSize numShards k = i := by
-  simp only [VectorUSize.uget_zipPar, MapShard.mem_iff_isSome_get? (β := LogEntry σₕ κ), Option.isSome_iff_exists] at hk
+  simp only [VectorUSize.uget_zipPar, MapShard.mem_iff_isSome_get? (β := LogEntry σₕ), Option.isSome_iff_exists] at hk
   obtain ⟨v, hv⟩ := hk
   obtain ⟨pfx, -, -, -, h_inQ, h_content⟩ :=
     mergeShard_description _
@@ -347,7 +346,7 @@ def reorderUsingMarks (items : Array (MapReduceQueueItem σₕ σ κ)) (kept : A
 def flattenNestedIndexArray (arr : Array (IndexArray n)) : List Nat :=
   arr.toList.flatMap (·.val.toList)
 
-omit fp [Membership σₕ Shard] [MapShard σₕ (LogEntry σₕ κ) Shard] in
+omit fp [Membership σₕ Shard] [MapShard σₕ (LogEntry σₕ) Shard] in
 /-- Reordering by marks preserves the kept items when their indices are distinct. -/
 theorem reorderUsingMarks_perm (items : Array (MapReduceQueueItem σₕ σ κ))
     (kept : Array (IndexArray items.size)) (init : List (MapReduceQueueItem σₕ σ κ))
@@ -397,7 +396,7 @@ def MapReduceSearchContextMain.mergeLayer (mctx : MapReduceSearchContextMain σ 
   let size := globalSeen.size
   let b := lawfulBucketsOf numShards lists
   let merges := b.boundedBuckets.zipPar globalSeen.shards (mergeShard b.val.items)
-  let seen : MapReduceGlobalSeen σₕ κ Shard numShards := .ofMap merges ShardMerge.shard (mergeShards_keys globalSeen)
+  let seen : MapReduceGlobalSeen σₕ Shard numShards := .ofMap merges ShardMerge.shard (mergeShards_keys globalSeen)
   let dist := merges.val.foldl (init := dist) (addLabelCountsOf (κ := κ) (·.distinctStates))
   ⟨ctx, generated, dist, len + (seen.size - size),
     reorderUsingMarks b.val.items (merges.val.map (·.kept)) q, seen⟩

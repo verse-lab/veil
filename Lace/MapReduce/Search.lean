@@ -23,7 +23,7 @@ def ParallelConfig.numShards (cfg : ParallelConfig) : PosUSize :=
   ⟨USize.ofNat (max 1 (min cfg.numSubTasks 4294967295)), (not_too_small_not_too_large cfg.numSubTasks).1⟩
 
 variable {σ κ σₕ ν : Type} {T : Type → Type} [fp : StateFingerprint σ σₕ] [LabelTable κ T]
-  {Shard : Type} [Membership σₕ Shard] [MapShard σₕ (LogEntry σₕ κ) Shard] {numShards : PosUSize}
+  {Shard : Type} [Membership σₕ Shard] [MapShard σₕ (LogEntry σₕ) Shard] {numShards : PosUSize}
 
 /-- Merge a worker's outcome and found states into the main context's. -/
 @[inline]
@@ -38,7 +38,7 @@ def MapReduceSearchContextMain.mergeWithLocalOnes
   {sys : System σ κ ν}
   (mctx : MapReduceSearchContextMain σ κ σₕ ν T Shard numShards)
   {preds : List (MapReduceQueueItem σₕ σ κ → Prop)}
-  {globalSeen : MapReduceGlobalSeen σₕ κ Shard numShards}
+  {globalSeen : MapReduceGlobalSeen σₕ Shard numShards}
   (lctxs : IteratedProd (preds.map fun P => LawfulMapReduceSearchContextLocal (κ := κ) sys globalSeen P)) :
   MapReduceSearchContextMain σ κ σₕ ν T Shard numShards :=
   let workers := IteratedProd.subtypesToList lctxs
@@ -51,12 +51,12 @@ def MapReduceSearchContextMain.mergeWithLocalOnes
 fingerprint and an `init` entry recording its position in `initStates`. -/
 @[expose] def initialMapReduceQueueItems (initStates : List σ) : Nat × List (MapReduceQueueItem σₕ σ κ) :=
   Lace.List.foldlIdxWithLengthReturned
-    (f := fun i items s => items.push ⟨fp.view s, s, .init i⟩)
+    (f := fun i items s => items.push (.init (fp.view s) s (.init i)))
     (init := #[]) (final := fun len items => (len, items.toList)) initStates
 
 theorem initialMapReduceQueueItems_eq_mapIdx (initStates : List σ) :
     initialMapReduceQueueItems (κ := κ) initStates =
-      (initStates.length, initStates.mapIdx fun i s => ⟨fp.view s, s, .init i⟩) := by
+      (initStates.length, initStates.mapIdx fun i s => .init (fp.view s) s (.init i)) := by
   rw [initialMapReduceQueueItems, Lace.List.foldlIdxWithLengthReturned_eq_foldlIdx,
     List.foldlIdx_eq_foldl_zipIdx]
   simp [List.foldl_push_eq_append, List.mapIdx_eq_zipIdx_map]
@@ -92,7 +92,7 @@ theorem MapReduceSearchContextMainInvariants.of_mergeLayer_initialMapReduceQueue
   constructor ; on_goal 1=> constructor
   all_goals (try simp [h_seen, h_fin]) ; try grind
   intro s hs ; obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hs
-  exact h_cov ⟨fp.view sys.initStates[i], sys.initStates[i], .init i⟩ i hi rfl
+  exact h_cov (.init (fp.view sys.initStates[i]) sys.initStates[i] (.init i)) i hi rfl
 
 theorem MapReduceSearchContextMainInvariants.initial
     (sys : System σ κ ν) :
@@ -232,7 +232,7 @@ theorem MapReduceSearchContextMain.mergeWithLocalOnes_preserves_invs
 
   constructor ; on_goal 1=> constructor
   · simp [h_fps]
-    intro fpSt curr e hh
+    rintro _ _ item hh rfl rfl
     specialize h_inQ _ hh
     rcases h_inQ with ⟨_, ⟨lctx, h_in_lctxs', rfl⟩, h_in_q⟩
     -- This is annoying ...
@@ -242,12 +242,12 @@ theorem MapReduceSearchContextMain.mergeWithLocalOnes_preserves_invs
     rw [h_getElem] at h_in_zip
     specialize h_local_invs _ _ h_in_zip
     rcases h_local_invs with ⟨⟨h_q_sound, h_vis_sound⟩, h_not_explored_all, h_dj, h_same_dom, h_succ_coll⟩
-    have := h_q_sound fpSt curr ⟨e, h_in_q⟩
+    have := h_q_sound _ _ ⟨item, h_in_q, rfl, rfl⟩
     grind
   · simp [h_fps]
     intro x hh ; rcases hh with hh | hh
     · grind
-    · rcases hh with ⟨⟨fpSt, curr, e⟩, hh, heq⟩ ; dsimp at heq ; subst fpSt
+    · rcases hh with ⟨item, hh, rfl⟩
       -- NOTE: This is repeating
       specialize h_inQ _ hh
       rcases h_inQ with ⟨_, ⟨lctx, h_in_lctxs', rfl⟩, h_in_q⟩
@@ -257,7 +257,7 @@ theorem MapReduceSearchContextMain.mergeWithLocalOnes_preserves_invs
       rw [h_getElem] at h_in_zip
       specialize h_local_invs _ _ h_in_zip
       rcases h_local_invs with ⟨⟨h_q_sound, h_vis_sound⟩, h_not_explored_all, h_dj, h_same_dom, h_succ_coll⟩
-      exact h_vis_sound x ⟨curr, e, h_in_q⟩
+      exact h_vis_sound _ ⟨item, h_in_q, rfl⟩
   · simp [h_fps] ; grind
   · simp ; grind
   · whnf ; simp [h_fps]
@@ -268,12 +268,11 @@ theorem MapReduceSearchContextMain.mergeWithLocalOnes_preserves_invs
     · by_cases h_in_tovisit? : (∀ item ∈ tovisit, item.fingerprint ≠ StateView.view u)
       · grind  -- easy case
       · clear h_closed
-        simp at h_in_tovisit? ; rcases h_in_tovisit? with ⟨⟨fpSt, curr, ent⟩, h_in_tovisit, heq⟩
-        dsimp at heq ; subst fpSt
-        have := hinj h_reachable (h_q_sound _ _ ⟨ent, h_in_tovisit⟩ |>.left)
-          (h_q_sound _ _ ⟨ent, h_in_tovisit⟩ |>.right.right) ; subst curr -- unify `curr` with `u`
+        simp at h_in_tovisit? ; rcases h_in_tovisit? with ⟨item, h_in_tovisit, heq⟩
+        have h_item := h_q_sound _ _ ⟨item, h_in_tovisit, rfl, rfl⟩
+        have := hinj h_reachable h_item.left (heq.symm.trans h_item.right.right) ; subst u -- unify `item.state` with `u`
         -- here, need the split covering theorem
-        obtain ⟨chunk, h_chunk_in, h_in_chunk⟩ := ListSplit.splitList_mem numSplits chunkSize numLarge tovisit ⟨fp.view u, u, ent⟩ h_in_tovisit
+        obtain ⟨chunk, h_chunk_in, h_in_chunk⟩ := ListSplit.splitList_mem numSplits chunkSize numLarge tovisit item h_in_tovisit
         rw [List.mem_iff_getElem] at h_chunk_in
         rcases h_chunk_in with ⟨j, h_j, h_getElem_chunk⟩
         have h_in_zip := List.zip_mem (by apply Nat.le_of_eq ; symm ; apply h_length_eq) (by simpa using h_j)
@@ -287,8 +286,9 @@ theorem MapReduceSearchContextMain.mergeWithLocalOnes_preserves_invs
               BaseSearchContext.hasFinished, Option.isSome_iff_ne_none]
         rcases h_local_invs with ⟨_, _, h_dj, h_same_dom, h_succ_coll⟩
         specialize h_succ_coll (h_unfinished _ (List.getElem_mem _))
-          (fp.view u) u ent (h_getElem_chunk ▸ h_in_chunk)
-        grind
+          item (h_getElem_chunk ▸ h_in_chunk)
+        intro l v hv
+        rcases h_succ_coll l v hv with h | h <;> grind
     · grind
   · rfl
 
@@ -340,11 +340,12 @@ theorem MapReduceSearchContextMain.mergeWithLocalOnes_log_sound
   -- each kept item is new, is a transition from the old frontier, and has its fingerprint
   have h_items : ∀ item ∈ pfx, mctx.globalSeen.get? item.fingerprint = none ∧
       fp.view item.state = item.fingerprint ∧ ∃ p l i sp,
-      item.entry = .step p l i ∧ rep p = some sp ∧ (sys.expand sp).succs[i]? = some (l, item.state) := by
+      item.entry = .step p i ∧ rep p = some sp ∧ (sys.expand sp).succs[i]? = some (l, item.state) := by
     intro item hitem
     obtain ⟨⟨_, ⟨lctx, h_in, rfl⟩, h_q⟩, h_new⟩ := h_inQ item hitem
     obtain ⟨⟨_, h_inv⟩, h_sound⟩ := h_workers lctx h_in
-    exact ⟨h_new, (h_inv.queue_sound _ _ ⟨item.entry, h_q⟩).2.2.symm, h_sound.entries_sound item h_q⟩
+    obtain ⟨p, l, i, sp, he, hr, hi⟩ := h_sound.entries_sound item h_q
+    exact ⟨h_new, (h_inv.queue_sound _ _ ⟨item, h_q, rfl, rfl⟩).2.2.symm, p, l, i, sp, congrArg (·.entry) he, hr, hi⟩
   obtain ⟨rep', dep', hinv, hitems, hmono⟩ := hls.log_invs.update_layer sys pfx h_nodup
     (fun item hi => (h_items item hi).1) (fun item hi => (h_items item hi).2.1)
     (fun item hi => (h_items item hi).2.2)
@@ -362,13 +363,13 @@ private theorem breadthFirstSearchParallel.subproof1 {σₕ σ : Type}
   {sys : System σ κ ν}
   {seen : σₕ → Prop}
   {tovisit : List (MapReduceQueueItem σₕ σ κ)}
-  (h : ∀ x st, (∃ e, ⟨x, st, e⟩ ∈ tovisit) → sys.reachable st ∧ seen x ∧ x = fp.view st)
+  (h : ∀ x st, (∃ item ∈ tovisit, item.fingerprint = x ∧ item.state = st) → sys.reachable st ∧ seen x ∧ x = fp.view st)
   (splitLists : List (List (MapReduceQueueItem σₕ σ κ)))
   (h_mem_inv : ∀ item, (∃ l ∈ splitLists, item ∈ l) → item ∈ tovisit) :
   ∀ sublist ∈ splitLists,
     ∀ item ∈ sublist, sys.reachable item.state := by
   intro sublist h_sublist_in item h_item_in
-  exact (h item.fingerprint item.state ⟨item.entry, h_mem_inv _ ⟨sublist, h_sublist_in, h_item_in⟩⟩).1
+  exact (h item.fingerprint item.state ⟨item, h_mem_inv _ ⟨sublist, h_sublist_in, h_item_in⟩, rfl, rfl⟩).1
 
 /-- `mctx` marked as cancelled, which finishes it. -/
 def LawfulMapReduceSearchContextMain.setCancelled

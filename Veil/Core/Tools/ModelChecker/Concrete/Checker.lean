@@ -73,8 +73,8 @@ def findReachableThen {ρ σ κ σₕ α : Type} {m : Type → Type}
   -- the search runs without: the picks of a counterexample trace come from it. It is a thunk, so
   -- that it is built only when there is a trace.
   (pickSource : Unit → PickSource σ κ)
-  [fp : Lace.StateFingerprint σ σₕ] {ShardOf : Type → Type} [Membership σₕ (ShardOf (Lace.LogEntry σₕ κ))]
-  [MapShard σₕ (Lace.LogEntry σₕ κ) (ShardOf (Lace.LogEntry σₕ κ))]
+  [fp : Lace.StateFingerprint σ σₕ] {ShardOf : Type → Type} [Membership σₕ (ShardOf (Lace.LogEntry σₕ))]
+  [MapShard σₕ (Lace.LogEntry σₕ) (ShardOf (Lace.LogEntry σₕ))]
   (params : SearchParameters ρ σ)
   (parallelCfg : Option Lace.ParallelConfig)
   (progressInstanceId : Nat)

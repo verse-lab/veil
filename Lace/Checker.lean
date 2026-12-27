@@ -27,8 +27,8 @@ variable {σ κ σₕ ν α : Type} {m : Type → Type}
   [∀ α, Lean.Order.CCPO (m α)] [Lean.Order.MonoBind m]
   {T : Type → Type} [LabelTable κ T]
   (sys : System σ κ ν)
-  [fp : StateFingerprint σ σₕ] {ShardOf : Type → Type} [Membership σₕ (ShardOf (LogEntry σₕ κ))]
-  [MapShard σₕ (LogEntry σₕ κ) (ShardOf (LogEntry σₕ κ))]
+  [fp : StateFingerprint σ σₕ] {ShardOf : Type → Type} [Membership σₕ (ShardOf (LogEntry σₕ))]
+  [MapShard σₕ (LogEntry σₕ) (ShardOf (LogEntry σₕ))]
   (parallelCfg : Option ParallelConfig)
   [monitor : Monitor κ]
 
@@ -40,7 +40,7 @@ map type of the shards of the parallel search's seen set, which also holds its l
 def findReachableThen (finish : Result σ κ σₕ ν → m α) : m α := do
   match parallelCfg with
   | some cfg => do
-    let ⟨mctx, h_fin⟩ ← breadthFirstSearchParallel (σₕ := σₕ) (Shard := ShardOf (LogEntry σₕ κ)) sys cfg
+    let ⟨mctx, h_fin⟩ ← breadthFirstSearchParallel (σₕ := σₕ) (Shard := ShardOf (LogEntry σₕ)) sys cfg
     let result := searchResult sys mctx.val.base mctx.val.globalSeen.get? mctx.val.globalSeen.size
       (mctx.property.2.elim fun rep h => h.elim fun dep h => ⟨rep, dep, h.log_invs, h.termination_sound⟩) h_fin
     return (← keepingThen mctx (finish result)).1

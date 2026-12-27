@@ -44,14 +44,12 @@ instance StateFingerprint.ofHashNat (σ : Type) [Hashable σ] : StateFingerprint
 /-- How the search first reached a state, recorded against the state's fingerprint. Trace
 recovery re-executes the system along these entries, so they hold positions in `sys.initStates`
 and in `Expansion.succs` rather than fingerprints of post-states: the position does not depend on
-fingerprints being injective. The label is redundant with the position, but lets a
-path be displayed from the log alone. -/
-inductive LogEntry (σₕ κ : Type) where
+fingerprints being injective. Replaying a step recovers both its label and its post-state. -/
+inductive LogEntry (σₕ : Type) where
   /-- The state is `sys.initStates[idx]`. -/
   | init (idx : Nat)
-  /-- The state is the post-state of `(sys.expand parent).succs[idx]`, a transition labelled
-  `label`. -/
-  | step (parent : σₕ) (label : κ) (idx : Nat)
+  /-- The state is the `idx`-th successor of the state with fingerprint `parent`. -/
+  | step (parent : σₕ) (idx : Nat)
 deriving Repr, Inhabited
 
 /-- What the search has found with one action label. -/

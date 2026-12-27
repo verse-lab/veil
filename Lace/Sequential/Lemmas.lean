@@ -16,20 +16,20 @@ variable {σ κ σₕ ν : Type} {T : Type → Type}
 
 @[expose, inline]
 def initialLogAndRepresentativesCoreSequential (i : Nat)
-    (acc : (List (QueueItem σₕ σ)) × Std.HashMap σₕ (LogEntry σₕ κ)) (s : σ) :=
+    (acc : (List (QueueItem σₕ σ)) × Std.HashMap σₕ (LogEntry σₕ)) (s : σ) :=
   let (a, l) := acc
   let x := fp.view s
   if l.contains x then (a, l) else (⟨x, s, 0⟩ :: a, l.insert x (.init i))
 
 @[expose, inline]
 def initialLogAndRepresentativesSequential (initialStates : List σ) :
-    Nat × (List (QueueItem σₕ σ)) × Std.HashMap σₕ (LogEntry σₕ κ) :=
+    Nat × (List (QueueItem σₕ σ)) × Std.HashMap σₕ (LogEntry σₕ) :=
   Lace.List.foldlIdxWithLengthReturned
     (f := initialLogAndRepresentativesCoreSequential)
     (init := ([], ∅)) (final := Prod.mk) initialStates
 
 theorem initialLogAndRepresentativesSequential_eq_dedupFold (initialStates : List σ) :
-    initialLogAndRepresentativesSequential (κ := κ) initialStates =
+    initialLogAndRepresentativesSequential initialStates =
       (initialStates.length,
         dedupFold (fun x : σ × Nat => fp.view x.1) (fun x => .init x.2)
           (fun x => (⟨fp.view x.1, x.1, 0⟩ : QueueItem σₕ σ)) initialStates.zipIdx) := by
@@ -38,7 +38,7 @@ theorem initialLogAndRepresentativesSequential_eq_dedupFold (initialStates : Lis
 
 /-- Sequential initialization keeps the initial-state indices only in the log. -/
 @[expose] def SequentialSearchContext.initial : SequentialSearchContext σ κ σₕ ν T :=
-  let (eq := hres) (len, reps, log) := initialLogAndRepresentativesSequential (κ := κ) sys.initStates
+  let (eq := hres) (len, reps, log) := initialLogAndRepresentativesSequential sys.initStates
   ⟨BaseSearchContext.initial len, LabelTable.replicate (κ := κ) default, log, SizedQueue.ofListWithKnownLength reps
     ⟨log.size, by
       rw [initialLogAndRepresentativesSequential_eq_dedupFold] at hres
@@ -47,7 +47,7 @@ theorem initialLogAndRepresentativesSequential_eq_dedupFold (initialStates : Lis
       rw [← Std.HashMap.length_keys]
       refine DedupFoldDescription.length_keys
         (dedupFold_description (fun x : σ × Nat => fp.view x.1)
-          (fun x => (LogEntry.init x.2 : LogEntry σₕ κ))
+          (fun x => (LogEntry.init x.2 : LogEntry σₕ))
           (fun x => (⟨fp.view x.1, x.1, 0⟩ : QueueItem σₕ σ)) sys.initStates.zipIdx)
         Std.HashMap.nodup_keys ?_
       intro k ; rw [Std.HashMap.mem_keys, Std.HashMap.mem_iff_isSome_getElem?]⟩⟩
@@ -57,14 +57,14 @@ theorem SequentialSearchContext.initial_invs :
     ∃ rep dep, (SequentialSearchContext.initial (fp := fp) sys).LogSound sys rep dep := by
   have h : DedupFoldDescription
       (key := fun x : σ × Nat => fp.view x.1)
-      (val := fun x => (LogEntry.init x.2 : LogEntry σₕ κ))
+      (val := fun x => (LogEntry.init x.2 : LogEntry σₕ))
       (proj := fun x => (⟨fp.view x.1, x.1, 0⟩ : QueueItem σₕ σ))
       (lst := Prod.fst) (look := fun acc y => acc.2[y]?)
-      sys.initStates.zipIdx (initialLogAndRepresentativesSequential (κ := κ) sys.initStates).2 := by
+      sys.initStates.zipIdx (initialLogAndRepresentativesSequential sys.initStates).2 := by
     rw [initialLogAndRepresentativesSequential_eq_dedupFold] ; apply dedupFold_description
   simp only [SequentialSearchContext.initial, SizedQueue.ofListWithKnownLength_eq_ofList,
     BaseSearchContext.initial]
-  generalize (initialLogAndRepresentativesSequential (κ := κ) (fp := fp) sys.initStates) = res at h ⊢
+  generalize (initialLogAndRepresentativesSequential (fp := fp) sys.initStates) = res at h ⊢
   rcases h with ⟨reps, h0, h1, h2, h3, h4⟩ ; rcases res with ⟨len, states, log⟩
   dsimp only at * ; subst h0 ; simp at h3 h4
   constructor ; on_goal 1=> constructor ; on_goal 1=> constructor
@@ -89,7 +89,7 @@ theorem SequentialSearchContext.initial_invs :
     · intros ; subst_vars ; simp [h4] ; grind
 
 theorem SequentialSearchContextInvariants.setCancelled
-  {ctx : BaseSearchContext σₕ ν} {stats : T ActionStat} {log : Std.HashMap σₕ (LogEntry σₕ κ)}
+  {ctx : BaseSearchContext σₕ ν} {stats : T ActionStat} {log : Std.HashMap σₕ (LogEntry σₕ)}
   {sq : SizedQueue (QueueItem σₕ σ)}
   (h : SequentialSearchContextInvariants sys .none ⟨ctx, stats, log, sq⟩) :
   SequentialSearchContextInvariants sys .none ⟨{ ctx with finished := some .cancelled }, stats, log, sq⟩ := by
@@ -98,7 +98,7 @@ theorem SequentialSearchContextInvariants.setCancelled
   all_goals dsimp only at * ; try solve | assumption | grind
 
 theorem SequentialSearchContext.LogSound.setCancelled
-  {ctx : BaseSearchContext σₕ ν} {stats : T ActionStat} {log : Std.HashMap σₕ (LogEntry σₕ κ)}
+  {ctx : BaseSearchContext σₕ ν} {stats : T ActionStat} {log : Std.HashMap σₕ (LogEntry σₕ)}
   {sq : SizedQueue (QueueItem σₕ σ)}
   {rep : σₕ → Option σ} {dep : σₕ → Nat}
   (h : SequentialSearchContext.LogSound sys ⟨ctx, stats, log, sq⟩ rep dep) :

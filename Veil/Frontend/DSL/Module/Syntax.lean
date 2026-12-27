@@ -466,9 +466,9 @@ object, so it uses more memory.
 `seenSet` picks the map type of the shards of the parallel search's seen set,
 which also records how the search first reached each state, to recover
 counterexample traces. It is a function of the fingerprint type, then of the type
-of the records: the checker uses `seenSet σₕ (Lace.LogEntry σₕ κ)` for fingerprints of
-type `σₕ` and labels of type `κ`, which needs a `MapShard` instance. Choose it by
-how much memory the search can spare:
+of the records. For fingerprints of type `σₕ`, the checker needs a `MapShard`
+instance for `seenSet σₕ (Lace.LogEntry σₕ)`. Choose it by how much memory
+the search can spare:
 * `TreeMapShard` (the default), a `Std.TreeMap`, usually takes the least memory. It needs
   a lawful `Ord` on fingerprints (`Std.TransOrd`, `Std.LawfulBEqOrd`).
 * `HAMTMapShard`, a verified HAMT, makes the parallel search faster but takes more

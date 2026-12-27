@@ -30,7 +30,7 @@ violation, or was cancelled. -/
 search's log `look`: for some representatives, the log is sound, and so is the reason that `ctx`
 records. The search has finished, so `ctx` records one. -/
 def searchResult [fp : StateFingerprint σ σₕ]
-  (ctx : BaseSearchContext σₕ ν) (look : LogLookup σₕ κ) (distinctCount : Nat)
+  (ctx : BaseSearchContext σₕ ν) (look : LogLookup σₕ) (distinctCount : Nat)
   (h : ∃ rep dep, LogInvariants sys look rep dep ∧ TerminationSound sys rep ctx.finished)
   (h_fin : ctx.finished.isSome) :
   Result σ κ σₕ ν :=
@@ -51,7 +51,7 @@ def searchResult [fp : StateFingerprint σ σₕ]
 /-- The result of a search is sound: a violation it reports comes with a trace that is valid in
 `sys` and ends at a state with that violation. -/
 theorem searchResult_sound [fp : StateFingerprint σ σₕ]
-  (ctx : BaseSearchContext σₕ ν) (look : LogLookup σₕ κ) (distinctCount : Nat)
+  (ctx : BaseSearchContext σₕ ν) (look : LogLookup σₕ) (distinctCount : Nat)
   (h : ∃ rep dep, LogInvariants sys look rep dep ∧ TerminationSound sys rep ctx.finished)
   (h_fin : ctx.finished.isSome) :
   ResultSound sys (searchResult sys ctx look distinctCount h h_fin) := by

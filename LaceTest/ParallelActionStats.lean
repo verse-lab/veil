@@ -5,10 +5,9 @@ public meta import Lace
 public meta section
 
 /-!
-For each action label, a search counts the post-states that the label generated, and the distinct
-states that it reached first: those whose log entries have the label. A state with predecessors in
-several chunks of a frontier is found by several workers of the parallel search in the same round;
-it is still one distinct state, counted under the label of the entry that the log keeps for it.
+For each action label, a search counts the post-states that the label generated and the distinct
+states that it reached first. Several workers can find the same state in one round. It counts once,
+under the label of the last transition of the trace recovered for that state.
 -/
 
 open Lace
@@ -42,20 +41,23 @@ instance : LabelTable (Fin nBits) (Vector · nBits) where
 def expect (message : String) (cond : Bool) : IO Unit :=
   unless cond do throw (IO.userError message)
 
-/-- Check the statistics of a search that explored all states against the entries of its log: each
-label generated a post-state from each of the `2 ^ (nBits - 1)` states without its bit, and has as
-many distinct states as log entries; each state but the initial one is distinct once. -/
+/-- Replay the log to check which label first reached each state. The fingerprints here are the
+states themselves. Each label generates a post-state from each state without its bit. -/
 def check {κ : Type} [BEq κ] (search : String) (label : Fin nBits → κ)
-    (stats : List (κ × ActionStat)) (entries : List (LogEntry Nat κ)) : IO Unit := do
+    (stats : List (κ × ActionStat)) (look : LogLookup Nat) : IO Unit := do
+  let mut labels := []
+  for s in [1:2 ^ nBits] do
+    let some (.step _ _ l last) := recoverTrace? (sys label) look s
+      | throw (IO.userError s!"{search}: missing trace for state {s}")
+    expect s!"{search}: trace for state {s} ends at {last}" (last == s)
+    labels := l :: labels
   let mut total := 0
   for i in List.finRange nBits do
     let stat := (stats.lookup (label i)).getD default
-    let logged := entries.countP fun
-      | .step _ l _ => l == label i
-      | .init _ => false
+    let logged := labels.count (label i)
     expect s!"{search}: label {i} generated {stat.statesGenerated} post-states, not {2 ^ (nBits - 1)}"
       (stat.statesGenerated == 2 ^ (nBits - 1))
-    expect s!"{search}: label {i} has {stat.distinctStates} distinct states, but {logged} log entries"
+    expect s!"{search}: label {i} has {stat.distinctStates} distinct states, but {logged} traces"
       (stat.distinctStates == logged)
     total := total + stat.distinctStates
   expect s!"{search}: {total} distinct states besides the initial one, not {2 ^ nBits - 1}"
@@ -66,18 +68,18 @@ def checkSequential {κ : Type} {T : Type → Type} [BEq κ] [LabelTable κ T]
   let res ← breadthFirstSearchSequential (fp := fingerprint) (T := T) (monitor := {}) (sys label) 60000
   let sctx := res.val.val
   check "sequential" label (LabelTable.toList (κ := κ) sctx.actionStats)
-    (sctx.log.toList.map Prod.snd)
+    (logLookup sctx.log)
 
 def checkParallel {κ : Type} {T : Type → Type} [BEq κ] [LabelTable κ T]
     (label : Fin nBits → κ) (numSubTasks : Nat) : IO Unit := do
   let res ← breadthFirstSearchParallel (fp := fingerprint) (T := T) (monitor := {})
-    (Shard := Std.HashMap Nat (LogEntry Nat κ)) (sys label)
+    (Shard := Std.HashMap Nat (LogEntry Nat)) (sys label)
     { numSubTasks, thresholdToParallel := 1 }
   let mctx := res.val.val
   check s!"parallel, {numSubTasks} workers" label
     (LabelTable.toList (κ := κ)
       (LabelTable.zipWith (κ := κ) ActionStat.mk mctx.statesGenerated mctx.distinctStates))
-    (mctx.globalSeen.toList.filterMap mctx.globalSeen.get?)
+    mctx.globalSeen.get?
 
 -- The statistics of `Fin nBits` labels are in the vector above; those of `Nat` labels are in Lace's
 -- own table, a hash map.

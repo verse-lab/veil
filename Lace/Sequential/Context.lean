@@ -22,7 +22,7 @@ structure SequentialSearchContext (σ κ σₕ ν : Type) (T : Type → Type) [f
   actionStats : T ActionStat
   /-- The seen set, with how each seen state was first reached; `recoverTrace` rebuilds a
   counterexample trace from it. -/
-  log : Std.HashMap σₕ (LogEntry σₕ κ)
+  log : Std.HashMap σₕ (LogEntry σₕ)
   queue : SizedQueue (QueueItem σₕ σ)
 
 /-! ### A log held in a hash map -/
@@ -32,22 +32,22 @@ section Log
 variable {σ κ σₕ ν : Type}
 
 /-- The log held in a hash map. -/
-@[expose] def logLookup [BEq σₕ] [Hashable σₕ] (m : Std.HashMap σₕ (LogEntry σₕ κ)) : LogLookup σₕ κ :=
+@[expose] def logLookup [BEq σₕ] [Hashable σₕ] (m : Std.HashMap σₕ (LogEntry σₕ)) : LogLookup σₕ :=
   fun y => m[y]?
 
 @[simp] theorem logLookup_apply [BEq σₕ] [Hashable σₕ]
-    {m : Std.HashMap σₕ (LogEntry σₕ κ)} {y : σₕ} : logLookup m y = m[y]? := rfl
+    {m : Std.HashMap σₕ (LogEntry σₕ)} {y : σₕ} : logLookup m y = m[y]? := rfl
 
 attribute [scoped grind =] logLookup_apply
 
 theorem logLookup_insert [BEq σₕ] [Hashable σₕ] [LawfulBEq σₕ] [LawfulHashable σₕ]
-    {m : Std.HashMap σₕ (LogEntry σₕ κ)} {x : σₕ} {e : LogEntry σₕ κ} :
+    {m : Std.HashMap σₕ (LogEntry σₕ)} {x : σₕ} {e : LogEntry σₕ} :
     logLookup (m.insert x e) = lookUpdate (logLookup m) x e := by
   funext y ; simp [logLookup, lookUpdate, Std.HashMap.getElem?_insert]
 
 /-- Every fingerprint with a representative is in the map. -/
 theorem LogInvariants.mem_of_rep_isSome [fp : StateFingerprint σ σₕ] (sys : System σ κ ν)
-    {m : Std.HashMap σₕ (LogEntry σₕ κ)} {rep : σₕ → Option σ} {dep : σₕ → Nat}
+    {m : Std.HashMap σₕ (LogEntry σₕ)} {rep : σₕ → Option σ} {dep : σₕ → Nat}
     (h : LogInvariants sys (logLookup m) rep dep) : ∀ x, (rep x).isSome → x ∈ m := by
   intro x hx ; exact Std.HashMap.mem_iff_isSome_getElem?.mpr (h.rep_mem x hx)
 

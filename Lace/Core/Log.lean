@@ -17,13 +17,13 @@ stores either; they exist only in the proofs*). None of this assumes `fp.view` t
 
 section Helpers
 
-variable {σ κ σₕ : Type}
+variable {σ σₕ : Type}
 
 /-- What a log records for a fingerprint, if anything. -/
-abbrev LogLookup (σₕ κ : Type) := σₕ → Option (LogEntry σₕ κ)
+abbrev LogLookup (σₕ : Type) := σₕ → Option (LogEntry σₕ)
 
 /-- `look` with `x` mapped to `e`. -/
-def lookUpdate [BEq σₕ] (look : LogLookup σₕ κ) (x : σₕ) (e : LogEntry σₕ κ) : LogLookup σₕ κ :=
+def lookUpdate [BEq σₕ] (look : LogLookup σₕ) (x : σₕ) (e : LogEntry σₕ) : LogLookup σₕ :=
   fun y => if x == y then some e else look y
 
 /-- `rep` with `x` mapped to `s`. -/
@@ -42,22 +42,22 @@ variable {σ κ σₕ ν : Type} [fp : StateFingerprint σ σₕ] (sys : System 
 fingerprint (`none` for fingerprints it has not seen), and `dep`, a depth that decreases from a
 state to its parent. Every entry is a true record about these representatives: the parent of a
 `step` entry is in the log, nearer to an initial state, and re-executing the recorded transition
-from the parent's representative yields the entry's own representative, with the recorded label. -/
-structure LogInvariants (look : LogLookup σₕ κ) (rep : σₕ → Option σ) (dep : σₕ → Nat) : Prop where
+from the parent's representative yields the entry's own representative. -/
+structure LogInvariants (look : LogLookup σₕ) (rep : σₕ → Option σ) (dep : σₕ → Nat) : Prop where
   rep_fp : ∀ x s, rep x = some s → fp.view s = x
   rep_mem : ∀ x, (rep x).isSome → (look x).isSome
   init_ok : ∀ x i, look x = some (.init i) → ∃ s, rep x = some s ∧ sys.initStates[i]? = some s
-  step_ok : ∀ x p l i, look x = some (.step p l i) →
+  step_ok : ∀ x p i, look x = some (.step p i) →
     dep p < dep x ∧
-    ∃ sp s, rep p = some sp ∧ rep x = some s ∧ (sys.expand sp).succs[i]? = some (l, s)
+    ∃ sp s l, rep p = some sp ∧ rep x = some s ∧ (sys.expand sp).succs[i]? = some (l, s)
 
 /-- Recording a fresh fingerprint `x` as reached from `p`, whose representative `sp` has
 `(l, s)` as its `i`-th successor, where `x` is the fingerprint of `s`. -/
-theorem LogInvariants.update_step {look : LogLookup σₕ κ} {rep : σₕ → Option σ} {dep : σₕ → Nat}
+theorem LogInvariants.update_step {look : LogLookup σₕ} {rep : σₕ → Option σ} {dep : σₕ → Nat}
     (h : LogInvariants sys look rep dep) {x p : σₕ} {l : κ} {i : Nat} {sp s : σ}
     (hx : look x = none) (hrp : rep p = some sp)
     (hi : (sys.expand sp).succs[i]? = some (l, s)) (hfp : fp.view s = x) :
-    LogInvariants sys (lookUpdate look x (.step p l i)) (repUpdate rep x s) (depUpdate dep x (dep p + 1)) := by
+    LogInvariants sys (lookUpdate look x (.step p i)) (repUpdate rep x s) (depUpdate dep x (dep p + 1)) := by
   rcases h with ⟨rep_fp, rep_mem, init_ok, step_ok⟩
   have hpx : p ≠ x := by grind
   constructor <;> (try unfold lookUpdate) <;> unfold repUpdate <;> (try unfold depUpdate) <;> grind

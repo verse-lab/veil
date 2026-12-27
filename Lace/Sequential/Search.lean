@@ -29,7 +29,7 @@ def SequentialSearchContext.tryExploreNeighbor
     ⟨ctx, LabelTable.modify label (ActionStat.increment false) stats, log, sq⟩
   else
     ⟨ctx, LabelTable.modify label (ActionStat.increment true) stats,
-      log.insert fingerprint (.step fpSt label idx), sq.enqueue ⟨fingerprint, succ, nextDepth⟩⟩
+      log.insert fingerprint (.step fpSt idx), sq.enqueue ⟨fingerprint, succ, nextDepth⟩⟩
 
 -- CHECK inline this later? seems a good target to inline
 -- @[inline, specialize]
@@ -211,7 +211,7 @@ theorem SequentialSearchContext.processSuccessors_log_sound
       on_goal 2=> unfold repUpdate ; grind [LogInvariants.mem_of_rep_isSome]
       constructor
       · exact hf.mono sys hle
-      · rw [logLookup_insert] ; apply hlog.update_step <;> try trivial
+      · rw [logLookup_insert] ; apply hlog.update_step (l := label) <;> try trivial
         all_goals grind [List.mem_zipIdx_iff_getElem?]
       · intro item hi ; rw [SizedQueue.mem_enqueue_iff] at hi ; unfold repUpdate ; grind [LogInvariants.mem_of_rep_isSome]
 

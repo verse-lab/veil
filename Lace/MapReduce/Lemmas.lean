@@ -15,7 +15,7 @@ section Log
 
 variable (sys : System σ κ ν)
 
-theorem LogInvariants.rep_isSome_iff {look : LogLookup σₕ κ} {rep : σₕ → Option σ} {dep : σₕ → Nat}
+theorem LogInvariants.rep_isSome_iff {look : LogLookup σₕ} {rep : σₕ → Option σ} {dep : σₕ → Nat}
     (h : LogInvariants sys look rep dep) {x : σₕ} : (look x).isSome = (rep x).isSome := by
   rw [Bool.eq_iff_iff] ; constructor
   on_goal 2=> apply h.rep_mem
@@ -24,19 +24,19 @@ theorem LogInvariants.rep_isSome_iff {look : LogLookup σₕ κ} {rep : σₕ �
   obtain ⟨e, he⟩ := hx
   cases e with
   | init i => obtain ⟨s, hs, _⟩ := h.init_ok x i he ; grind
-  | step p l i => obtain ⟨_, _, s, _, hs, _⟩ := h.step_ok x p l i he ; grind
+  | step p i => obtain ⟨_, _, s, _, _, hs, _⟩ := h.step_ok x p i he ; grind
 
 /-- Recording a layer of fresh fingerprints at once, as the parallel search does: `items` have
 pairwise distinct fingerprints that the log does not know, each reached from a representative
 the log knows, and `look'` is the log with their entries on top. -/
-theorem LogInvariants.update_layer {look : LogLookup σₕ κ} {rep : σₕ → Option σ} {dep : σₕ → Nat}
+theorem LogInvariants.update_layer {look : LogLookup σₕ} {rep : σₕ → Option σ} {dep : σₕ → Nat}
     (h : LogInvariants sys look rep dep) (items : List (MapReduceQueueItem σₕ σ κ))
     (hnodup : (items.map MapReduceQueueItem.fingerprint).Nodup)
     (hfresh : ∀ item ∈ items, look item.fingerprint = none)
     (hfp : ∀ item ∈ items, fp.view item.state = item.fingerprint)
-    (hstep : ∀ item ∈ items, ∃ p l i sp, item.entry = .step p l i ∧ rep p = some sp ∧
+    (hstep : ∀ item ∈ items, ∃ p l i sp, item.entry = .step p i ∧ rep p = some sp ∧
       (sys.expand sp).succs[i]? = some (l, item.state))
-    {look' : LogLookup σₕ κ}    -- The updated log after recording the new items
+    {look' : LogLookup σₕ}    -- The updated log after recording the new items
     (hl1 : ∀ item ∈ items, look' item.fingerprint = some item.entry)
     (hl2 : ∀ x, (∀ item ∈ items, item.fingerprint ≠ x) → look' x = look x) :
     ∃ rep' dep', LogInvariants sys look' rep' dep' ∧
@@ -97,7 +97,7 @@ end Log
 
 theorem MapReduceSearchContextLocalInvariants.initial
   (sys : System σ κ ν)
-  (globalSeen : MapReduceGlobalSeen σₕ κ Shard numShards) (completedDepth : Nat) :
+  (globalSeen : MapReduceGlobalSeen σₕ Shard numShards) (completedDepth : Nat) :
   MapReduceSearchContextLocalInvariants sys globalSeen (fun _ => False)
     (MapReduceSearchContextLocal.initial (fp := fp) completedDepth) := by
   simp [MapReduceSearchContextLocal.initial]
@@ -134,14 +134,14 @@ theorem MapReduceSearchContextMainInvariants.setCancelled
   constructor ; on_goal 1=> constructor
   all_goals (try dsimp only) ; try solve | assumption | grind
 
-theorem MapReduceSearchContextMain.LogSound.setExploredAll [MapShard σₕ (LogEntry σₕ κ) Shard]
+theorem MapReduceSearchContextMain.LogSound.setExploredAll [MapShard σₕ (LogEntry σₕ) Shard]
   {mctx : MapReduceSearchContextMain σ κ σₕ ν T Shard numShards} {rep : σₕ → Option σ} {dep : σₕ → Nat}
   (h : mctx.LogSound sys rep dep) :
   MapReduceSearchContextMain.LogSound sys
     { mctx with base := { mctx.base with finished := some .normal } } rep dep := by
   rcases h with ⟨_, hlog, hq⟩ ; exact ⟨by simp [TerminationSound], hlog, hq⟩
 
-theorem MapReduceSearchContextMain.LogSound.setCancelled [MapShard σₕ (LogEntry σₕ κ) Shard]
+theorem MapReduceSearchContextMain.LogSound.setCancelled [MapShard σₕ (LogEntry σₕ) Shard]
   {mctx : MapReduceSearchContextMain σ κ σₕ ν T Shard numShards} {rep : σₕ → Option σ} {dep : σₕ → Nat}
   (h : mctx.LogSound sys rep dep) :
   MapReduceSearchContextMain.LogSound sys
@@ -159,7 +159,7 @@ theorem MapReduceSearchContextMainInvariants.bfs_completeness
   induction h_reachable <;> grind
 
 theorem MapReduceSearchContextLocalInvariants.finished_change_visited_pred_in_invs
-  {globalSeen : MapReduceGlobalSeen σₕ κ Shard numShards}
+  {globalSeen : MapReduceGlobalSeen σₕ Shard numShards}
   {p q : MapReduceQueueItem σₕ σ κ → Prop}
   {lctx : MapReduceSearchContextLocal σ κ σₕ ν T}
   (h_finished : lctx.base.hasFinished = true)
@@ -171,12 +171,12 @@ theorem MapReduceSearchContextLocalInvariants.finished_change_visited_pred_in_in
   all_goals dsimp only ; try solve | assumption | grind
 
 theorem MapReduceSearchContextLocalInvariants.progress_by_one_state
-  {globalSeen : MapReduceGlobalSeen σₕ κ Shard numShards}
+  {globalSeen : MapReduceGlobalSeen σₕ Shard numShards}
   {p q : MapReduceQueueItem σₕ σ κ → Prop}
-  {lctx : MapReduceSearchContextLocal σ κ σₕ ν T} {e : LogEntry σₕ κ}
+  {lctx : MapReduceSearchContextLocal σ κ σₕ ν T} {curr : MapReduceQueueItem σₕ σ κ}
   (lctx_invs : MapReduceSearchContextLocalInvariants sys globalSeen p lctx)
-  (h : ∀ l v, (l, v) ∈ (sys.expand curr).succs → ((fp.view v) ∈ globalSeen ∨ (fp.view v) ∈ lctx.seen))
-  (hpq : ∀ item, q item ↔ p item ∨ item = ⟨fpSt, curr, e⟩) :
+  (h : ∀ l v, (l, v) ∈ (sys.expand curr.state).succs → ((fp.view v) ∈ globalSeen ∨ (fp.view v) ∈ lctx.seen))
+  (hpq : ∀ item, q item ↔ p item ∨ item = curr) :
   MapReduceSearchContextLocalInvariants sys globalSeen q lctx := by
   rcases lctx with ⟨ctx, gen, seen, q⟩ ; rcases lctx_invs with ⟨⟨h_q_sound, h_vis_sound⟩, h_not_explored_all, h_dj, h_same_dom, h_succ_coll⟩ ; dsimp only at *
   constructor ; on_goal 1=> constructor

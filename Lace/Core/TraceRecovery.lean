@@ -20,10 +20,10 @@ variable {σ κ σₕ ν : Type} (sys : System σ κ ν)
 initial state in `sys.initStates`, then the position of each transition among the successors of
 its pre-state, in path order. Looks only at the log, and needs no bound on the length of the path:
 `retrace_rebuild` shows it terminates on a log that satisfies the invariant. -/
-def retrace (look : LogLookup σₕ κ) (x : σₕ) (acc : List Nat) : Option (Nat × List Nat) :=
+def retrace (look : LogLookup σₕ) (x : σₕ) (acc : List Nat) : Option (Nat × List Nat) :=
   match look x with
   | some (.init i) => some (i, acc)
-  | some (.step p _ i) => retrace look p (i :: acc)
+  | some (.step p i) => retrace look p (i :: acc)
   | none => none
 partial_fixpoint
 
@@ -40,7 +40,7 @@ def rebuild (initIdx : Nat) (path : List Nat) : Option (Trace σ κ) := do
 
 /-- The trace from an initial state to the state the search explored for `x`, as the log
 records it. Pure; `recoverTrace` is the version that cannot fail. -/
-def recoverTrace? (look : LogLookup σₕ κ) (x : σₕ) : Option (Trace σ κ) :=
+def recoverTrace? (look : LogLookup σₕ) (x : σₕ) : Option (Trace σ κ) :=
   (retrace look x []).bind fun (i, path) => rebuild sys i path
 
 /-! ### Validity of rebuilt traces, unconditionally -/
@@ -62,7 +62,7 @@ theorem rebuild_isValid {initIdx : Nat} {path : List Nat} {t : Trace σ κ}
   obtain ⟨s, hs, h⟩ := Option.bind_eq_some_iff.mp h
   exact rebuildFrom_isValid sys _ (.init initIdx s) _ hs h
 
-theorem recoverTrace?_isValid {look : LogLookup σₕ κ} {x : σₕ} {t : Trace σ κ}
+theorem recoverTrace?_isValid {look : LogLookup σₕ} {x : σₕ} {t : Trace σ κ}
     (h : recoverTrace? sys look x = some t) : t.isValid sys := by
   unfold recoverTrace? at h
   simp only [Option.bind_eq_some_iff] at h
@@ -75,16 +75,16 @@ variable [fp : StateFingerprint σ σₕ]
 
 /-- Under the invariant, retracing `x` succeeds, and rebuilding the path ends at the
 representative of `x`. By induction on a bound on `dep x`. -/
-theorem retrace_rebuild {look : LogLookup σₕ κ} {rep : σₕ → Option σ} {dep : σₕ → Nat}
+theorem retrace_rebuild {look : LogLookup σₕ} {rep : σₕ → Option σ} {dep : σₕ → Nat}
     (h : LogInvariants sys look rep dep) :
-    ∀ (e : LogEntry σₕ κ) (x : σₕ) (acc : List Nat),
+    ∀ (e : LogEntry σₕ) (x : σₕ) (acc : List Nat),
       look x = some e →
       ∃ i path t s,
         retrace look x acc = some (i, path ++ acc) ∧
         rebuild sys i path = some t ∧
         rep x = some s ∧ t.lastState = s := by
   rcases h with ⟨rep_fp, rep_mem, init_ok, step_ok⟩
-  intro e x ; rcases e with i | ⟨p, l, i⟩
+  intro e x ; rcases e with i | ⟨p, i⟩
   on_goal 1=>
     intro acc hx
     obtain ⟨s, hs, hi⟩ := init_ok x i hx
@@ -92,17 +92,17 @@ theorem retrace_rebuild {look : LogLookup σₕ κ} {rep : σₕ → Option σ} 
     · rw [retrace, hx] ; rfl
     · simp [rebuild, hi, rebuildFrom]
   have (eq := hd) d := dep x
-  revert x hd ; induction d using Nat.strongRecOn generalizing p l i
+  revert x hd ; induction d using Nat.strongRecOn generalizing p i
   rename_i d ih ; intro x hd acc hx ; subst d
-  obtain ⟨hlt, sp, s, hsp, hs, hi⟩ := step_ok x p l i hx
-  rcases hp : look p with _ | (i' | ⟨p', l', i'⟩)
+  obtain ⟨hlt, sp, s, l, hsp, hs, hi⟩ := step_ok x p i hx
+  rcases hp : look p with _ | (i' | ⟨p', i'⟩)
   · grind [rep_mem p]
   · obtain ⟨sp_, hsp_, hi'⟩ := init_ok _ _ hp
     simp [hsp] at hsp_ ; subst sp_
     exists i', [i]
     simp [rebuild, hi', rebuildFrom, Trace.lastState, hi, hs]
     rw [retrace, hx] ; dsimp ; rw [retrace, hp]
-  · specialize ih (dep p) hlt _ _ _ _ rfl (i :: acc) hp
+  · specialize ih (dep p) hlt _ _ _ rfl (i :: acc) hp
     obtain ⟨ip, pathp, tp, sp_, hret, hreb, hsp_, hlast⟩ := ih
     simp [hsp] at hsp_ ; subst sp_
     exists ip, pathp ++ [i], .step tp i l s, s
@@ -115,7 +115,7 @@ theorem retrace_rebuild {look : LogLookup σₕ κ} {rep : σₕ → Option σ} 
       rw [List.foldlM_append, hreb]
       grind
 
-theorem recoverTrace?_complete {look : LogLookup σₕ κ} {rep : σₕ → Option σ} {dep : σₕ → Nat}
+theorem recoverTrace?_complete {look : LogLookup σₕ} {rep : σₕ → Option σ} {dep : σₕ → Nat}
     (h : LogInvariants sys look rep dep) {x : σₕ} (hx : (look x).isSome) :
     ∃ t s, recoverTrace? sys look x = some t ∧ rep x = some s ∧ t.lastState = s := by
   rw [Option.isSome_iff_exists] at hx
@@ -125,21 +125,21 @@ theorem recoverTrace?_complete {look : LogLookup σₕ κ} {rep : σₕ → Opti
 
 /-- The trace from an initial state to the state the search explored for `x`. Total: the invariant
 says the log records such a trace. -/
-def recoverTrace (look : LogLookup σₕ κ) (x : σₕ)
+def recoverTrace (look : LogLookup σₕ) (x : σₕ)
     (h : ∃ rep dep, LogInvariants sys look rep dep) (hx : (look x).isSome) : Trace σ κ :=
   (recoverTrace? sys look x).get (by
     obtain ⟨rep, dep, h⟩ := h
     obtain ⟨t, _, ht, -⟩ := recoverTrace?_complete sys h hx
     simp [ht])
 
-theorem recoverTrace_isValid {look : LogLookup σₕ κ} {x : σₕ}
+theorem recoverTrace_isValid {look : LogLookup σₕ} {x : σₕ}
     (h : ∃ rep dep, LogInvariants sys look rep dep) (hx : (look x).isSome) :
     (recoverTrace sys look x h hx).isValid sys :=
   recoverTrace?_isValid sys (Option.some_get _).symm
 
 /-- The recovered trace ends at the representative of `x`, for any representatives that the log
 is sound for. -/
-theorem recoverTrace_lastState {look : LogLookup σₕ κ} {rep : σₕ → Option σ} {dep : σₕ → Nat}
+theorem recoverTrace_lastState {look : LogLookup σₕ} {rep : σₕ → Option σ} {dep : σₕ → Nat}
     (hrep : LogInvariants sys look rep dep) {x : σₕ} {s : σ} (hs : rep x = some s)
     (h : ∃ rep dep, LogInvariants sys look rep dep) (hx : (look x).isSome) :
     (recoverTrace sys look x h hx).lastState = s := by
