@@ -2,6 +2,8 @@ module
 
 public import Veil
 import Veil.Core.Tools.LivenessMC.Assembly.Records
+import Veil.Core.Tools.ModelChecker.Concrete.Assembly.Frontier
+import Veil.Core.Tools.ModelChecker.Concrete.Assembly.Index
 
 /-!
 Run with `lake build VeilTest.Regression.AssemblyCompiled`.
@@ -14,16 +16,30 @@ set_option veil.assembly.workspaceDir ".lake/assembly-smoke"
 
 -- A dropped compiler rule would silently run the reference expansion and
 -- still pass every verdict and witness comparison below.
-open Veil.LivenessMC.Assembly Rows in
+open Veil.LivenessMC.Assembly Rows Veil.ModelChecker.Concrete.Assembly in
 run_meta do
   let rule := ``pruningRow_eq
   unless Lean.Compiler.hasCSimpAttribute (← Lean.getEnv) rule do
     throwError "The verified Lasso expansion is no longer enabled"
-  for name in [rule, ``marksToBitmask_eq, ``packedRequest_eq, ``Records.empty_agrees,
+  let lace := [``Frontier.seed_agrees, ``Frontier.Agrees.push, ``Frontier.Agrees.lookup,
+    ``Frontier.Agrees.advance, ``Index.empty_represents, ``Index.Represents.intern]
+  for name in lace ++ [rule, ``marksToBitmask_eq, ``packedRequest_eq, ``Records.empty_agrees,
       ``Records.Agrees.intern, ``Records.location_injective, ``Records.location_stable] do
     for axiomName in ← Lean.collectAxioms name do
       unless [``propext, ``Classical.choice, ``Quot.sound].contains axiomName do
         throwError "Unexpected axiom in {name}: {axiomName}"
+
+-- Key 9 first goes into the hash map. Growing past it must preserve its
+-- ID, even with two larger keys sharing its low 64 bits.
+open Veil.ModelChecker.Concrete.Assembly in
+#guard Id.run do
+  let mut index : Index := {}
+  let mut ids := #[]
+  for k in #[9, 2^64 + 9, 2^65 + 9, 0, 1, 2, 10, 9, 9, 2^64 + 9] do
+    let (i, next) := index.intern k
+    ids := ids.push i
+    index := next
+  return index.size == 7 && ids == #[1, 2, 3, 4, 5, 6, 7, 1, 1, 2]
 
 veil module AssemblySmoke
 
@@ -77,6 +93,42 @@ temporal (only := check) [fairProgress] 𝒲ℱ claim → □ (⌜ active ⌝ �
 #guard temporalAssemblyModel.properties.map (·.name) == [`restricted, `fairProgress]
 
 end AssemblySmoke
+
+-- The last distinct root is visited first. At the next level, visiting
+-- successors in discovery order makes one followed by two the first
+-- path to level 3. Both the initial choice and the path are observable.
+veil module AssemblyLevels
+individual root : Bool
+individual level : Nat
+#gen_state
+after_init {
+  let start ← pick Bool
+  let duplicate ← pick Bool
+  root := start && (duplicate || !duplicate)
+  level := 0
+}
+
+action stay { level := level }
+action one { level := level + 1 }
+action two { level := level + 2 }
+safety [bound] level < 3
+#gen_spec
+
+/--
+  State 0 (via init):
+    choices: start = false, duplicate = true
+    root = false
+    level = 0
+  State 1 (via one):
+    root = false
+    level = 1
+  State 2 (via two):
+    root = false
+    level = 3
+-/
+#guard_msgs (substring := true) in
+#model_check assembly {}
+end AssemblyLevels
 
 veil module AssemblyNegative
 

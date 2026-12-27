@@ -783,7 +783,9 @@ def elabModelCheckAssembly : CommandElab := fun stx => withStreamingInfo stx do
   let model ← mkExecutionCall em {} (← `(__veil_instantiation% $inst)) th fun ctx => do
     let picks ← mkPickSourceTerm em ctx.instSortArgs ctx.theoryArg
     `($(mkIdent ``LaceSpec.capture) $(ctx.sysWithoutLog) $(ctx.searchParams) (fun _ => $picks))
-  elabVeilCommand (← `(command| def $name := $model))
+  -- Inline the captured model into the compiled checker so Lean can specialize
+  -- fingerprinting to its concrete state type, just as in sequential Lace.
+  elabVeilCommand (← `(command| @[inline] def $name := $model))
   if (← get).messages.hasErrors then return
   let script ← assemblyScript
   let source := assemblyArg (← getFileName)

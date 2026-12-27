@@ -1,6 +1,8 @@
 module
 
 public import Veil.Core.Tools.ModelChecker.Concrete.LaceInput
+public import Veil.Core.Tools.ModelChecker.Concrete.Assembly.Frontier
+public import Veil.Core.Tools.ModelChecker.Concrete.Assembly.Index
 
 /-!
 Run the generic assembly FIFO with Veil's compiled actions. Fingerprints are
@@ -21,32 +23,26 @@ abbrev Bridge := Array Nat → (Nat → IO (Option (Array Nat))) → IO (Nat × 
 
 variable {ρ σ κ α : Type}
 
-/-- Retain the representative of each pending fingerprint until expansion.
-Expanded IDs keep their entry in the index, but release the concrete state. -/
 private structure Registry (σ : Type) where
-  ids : Std.HashMap Nat Nat := {}
-  states : Array (Option σ) := #[]
+  ids : Index := {}
+  frontier : Frontier σ := {}
   generated : Nat := 0
-  expanded : Nat := 0
-  depth : Nat := 0
-  levelEnd : Nat := 0
   cancelled : Bool := false
 
 @[inline] private def intern (fp : σ → Nat) (state : α → σ)
     (xs : List α) (r : Registry σ) : Array Nat × Registry σ := Id.run do
   let mut ids := r.ids
-  let mut states := r.states
+  let mut pending := r.frontier.pending
   let mut row := #[]
   for x in xs do
     let s := state x
-    let key := fp s
-    if let some i := ids[key]? then
-      row := row.push i
-    else
-      states := states.push (some s)
-      ids := ids.insert key states.size
-      row := row.push states.size
-  return (row, {r with ids, states, generated := r.generated + row.size})
+    let n := ids.size
+    let (i, updated) := ids.intern (fp s)
+    ids := updated
+    if i > n then pending := pending.push s
+    row := row.push i
+  let frontier := { r.frontier with pending }
+  return (row, {r with ids, frontier, generated := r.generated + row.size})
 
 /-- Use exactly the safety, assertion and deadlock precedence of Lace. The
 assembly command has no depth bound, so the depth argument is immaterial. -/
@@ -91,7 +87,7 @@ private def recover (m : LaceSpec.Model ρ σ κ) (indices : Array Nat) :
 
 /-- Compiled, sequential assembly search. The existing command workflow
 provides the native bridge and the normal result display continuation. -/
-def findReachableThen (bridge : Bridge) (m : LaceSpec.Model ρ σ κ)
+@[inline] def findReachableThen (bridge : Bridge) (m : LaceSpec.Model ρ σ κ)
     (_ : Option ParallelConfig) (progressInstanceId : Nat) (cancelToken : IO.CancelToken)
     (finish : ModelCheckingResult ρ σ κ Nat → IO α) : IO α := do
   let assumptions := m.params.violatedAssumptions m.theoryValue
@@ -101,34 +97,34 @@ def findReachableThen (bridge : Bridge) (m : LaceSpec.Model ρ σ κ)
   if ← shouldStop cancelToken progressInstanceId then return ← finish .cancelled
   let sys := restrictSystemByStateConstraints m.system m.params m.theoryValue
   let (roots, r) := intern m.fingerprint.view id sys.initStates {}
-  let registry ← IO.mkRef {r with levelEnd := r.states.size}
+  let registry ← IO.mkRef {r with frontier := .seed r.frontier.pending}
   let (code, indices) ← bridge roots fun key => do
     -- Give the callback exclusive ownership while updating both containers.
     let r ← registry.swap {}
-    let some (some s) := r.states[key - 1]? | throw (IO.userError "Invalid Lace FIFO entry")
-    if r.expanded % 4096 == 0 then
+    unless key == r.frontier.expected do
+      throw (IO.userError "Unexpected Lace FIFO order")
+    let some s := r.frontier.current.back? | throw (IO.userError "Invalid Lace FIFO entry")
+    if r.frontier.expanded % 4096 == 0 then
       if ← shouldStop cancelToken progressInstanceId then
         registry.set {r with cancelled := true}
         return none
-      updateModelCheckProgress progressInstanceId r.depth r.generated r.states.size
-        (r.states.size - r.expanded)
+      updateModelCheckProgress progressInstanceId r.frontier.depth r.generated r.ids.size
+        (r.ids.size - r.frontier.expanded)
     let trs := sys.tr m.theoryValue s
     if (issue m s trs).isSome then
       setViolationFound progressInstanceId
       return none
-    let (row, r) := intern m.fingerprint.view Prod.snd trs.successes
-      {r with states := r.states.set! (key - 1) none, expanded := r.expanded + 1}
-    registry.set (if r.expanded == r.levelEnd then
-        {r with depth := r.depth + 1, levelEnd := r.states.size} else r)
+    let (row, r) := intern m.fingerprint.view Prod.snd trs.successes r
+    registry.set {r with frontier := r.frontier.advance}
     return some row
   let r ← registry.get
   if r.cancelled then return ← finish .cancelled
   if code == 1 then
     let some result := recover m indices | throw (IO.userError "Invalid Lace discovery path")
     return ← finish result
-  unless code == r.states.size + 2 && r.expanded == r.states.size do
+  unless code == r.ids.size + 2 && r.frontier.expanded == r.ids.size do
     throw (IO.userError "Incomplete Lace assembly search")
-  updateModelCheckProgress progressInstanceId (r.depth - 1) r.generated r.states.size 0
+  updateModelCheckProgress progressInstanceId (r.frontier.depth - 1) r.generated r.ids.size 0
   finish (.noViolationFound (code - 2) .exploredAllReachableStates)
 
 end Veil.ModelChecker.Concrete.Assembly

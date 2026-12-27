@@ -17,6 +17,19 @@ releases the array on the next expansion or at shutdown. The FIFO records
 the first root or parent and success index. On failure, Veil reconstructs
 the states, labels and picks along that path.
 
+Lean specializes the fingerprint function when it compiles each model.
+The [index](../Index.lean) assigns consecutive IDs to first discoveries.
+Small numeric fingerprints can use a direct array. Larger ones use the
+hash map, which is also consulted for empty slots when the array grows.
+This keeps IDs stable even when a fingerprint moves into the array's range.
+
+The [frontier](../Frontier.lean) keeps concrete representatives only for
+the current and next levels. The FIFO requests distinct roots in reverse
+discovery order, then all further discoveries in increasing ID order.
+The callback checks each requested ID before taking a state. The Lean
+proofs relate this lookup to retaining every representative in a dense
+array indexed by discovery ID.
+
 The adapter reserves a zero-filled mapping before entering the FIFO.
 Addresses stay fixed. Capacity starts at 2³⁰ distinct fingerprints, using
 16 GiB of virtual address space plus 16 bytes per root and one reserved
