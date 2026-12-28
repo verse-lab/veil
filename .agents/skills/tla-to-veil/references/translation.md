@@ -206,7 +206,7 @@ Narrowing a choice needs an argument that the same successors remain reachable; 
 
 ## Sequences
 
-A TLA+ sequence can become a `List`, an `Array`, or Veil's `SizedQueue` (in `Lace/Util/SizedQueue.lean`). All three keep order and duplicates, and the model checker counts sequences with equal contents as one state, so the choice affects cost, not the state space. Choose by how the source adds and removes elements:
+A TLA+ sequence can become a `List`, an `Array`, or `SizedQueue` (available with `import Veil`, defined in the Lace library, in `.lake/packages/Lace/Lace/Util/SizedQueue.lean`). All three keep order and duplicates, and the model checker counts sequences with equal contents as one state, so the choice affects cost, not the state space. Choose by how the source adds and removes elements:
 
 | How the source uses it | Veil | Cheap operations |
 | --- | --- | --- |

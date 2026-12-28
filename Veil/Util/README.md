@@ -4,7 +4,8 @@ Generic helpers that are not specific to Veil. Some of them replace code Veil
 used to get from mathlib, since Veil no longer depends on mathlib.
 
 The model checker's sharded maps and sets, their backends, the functional queue
-`SizedQueue`, and the `VectorUSize` and `VectorModify` modules are in `Lace/Util`.
+`SizedQueue`, and the `VectorUSize` and `VectorModify` modules are in
+`.lake/packages/Lace/Lace/Util/`.
 Veil pins Lace in [lakefile.lean](../../lakefile.lean) and selects `TreeMapShard`
 by default for `#model_check`.
 
@@ -41,7 +42,7 @@ Baseline: mathlib `81a5d257c8e410db227a6665ed08f64fea08e997` (v4.32.0), the
 revision pinned before mathlib was dropped. Both projects are Apache-2.0; each
 file keeps the upstream copyright header. The `split_ifs`, `introv` and `whnf`
 tactics, `nodup_flatMap` and `InjectiveOn` come from the same baseline and are now
-in `Lace/Util`.
+in `.lake/packages/Lace/Lace/Util/`.
 
 ### Near-verbatim copies
 
