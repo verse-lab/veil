@@ -31,6 +31,30 @@ structure Catalog.Valid (u : Catalog) : Prop where
   first : ∀ {st k pre x xs}, Cursor u.rows u.roots st k pre →
     u.rows k = some (pre ++ x :: xs) → x ∉ st.seen → x = ordinal st.seen.length
 
+/-- Words occupied by the given snapshots, including size, link and key.
+This sum is used only to state the storage bound. -/
+def Catalog.recordWords (u : Catalog) (ks : List W) : Nat :=
+  (ks.map fun k => (u.payload k).length + 3).sum
+
+theorem Catalog.recordWords_mono (u : Catalog) {ks ls : List W}
+    (nd : ks.Nodup) (sub : ks ⊆ ls) : u.recordWords ks ≤ u.recordWords ls := by
+  induction ks generalizing ls with
+  | nil => exact Nat.zero_le _
+  | cons k ks ih =>
+    obtain ⟨absent,nd⟩ := List.nodup_cons.mp nd
+    obtain ⟨pre,post,rfl⟩ := List.append_of_mem (sub (List.mem_cons_self (a := k)))
+    have smaller : ks ⊆ pre ++ post := by
+      intro x hx
+      have h := sub (List.mem_cons_of_mem k hx)
+      simp only [List.mem_append,List.mem_cons] at h ⊢
+      rcases h with left | rfl | right
+      · exact .inl left
+      · contradiction
+      · exact .inr right
+    have := ih nd smaller
+    simp only [recordWords,List.map_append,List.map_cons,List.sum_append,List.sum_cons] at this ⊢
+    omega
+
 /-- Physical snapshots are adopted in place. The writable candidate
 area shrinks only after successful insertion. -/
 structure Store where
@@ -58,7 +82,9 @@ structure Valid (u : Catalog) (seen : List W) (s : Store) : Prop where
   pointer : s.p ≠ 0
   region : s.p.toNat + s.words.length * 8 < 2 ^ 64
   signed : s.words.length * 8 < 2 ^ 63
-  space : u.width * s.free.length ≤ s.words.length
+  /-- All remaining records and one worst-case candidate. A duplicate
+  still needs a writable candidate after the last insertion. -/
+  space : u.width + u.recordWords u.keys ≤ s.words.length + u.recordWords seen
 
 variable {u : Catalog} {seen : List W} {s : Store}
 
@@ -74,8 +100,10 @@ theorem Valid.nonempty (h : Valid u seen s) : 0 < s.free.length := by
   have := h.slots
   omega
 
-theorem Valid.capacity (h : Valid u seen s) : u.width ≤ s.words.length :=
-  Nat.le_trans (by simpa using Nat.mul_le_mul_left u.width h.nonempty) h.space
+theorem Valid.capacity (h : Valid u seen s) : u.width ≤ s.words.length := by
+  have := u.recordWords_mono h.nodup h.subset
+  have := h.space
+  omega
 
 theorem Valid.next_ne_zero (h : Valid u seen s) : s.d.next ≠ 0 := by
   rw [h.key]
@@ -146,15 +174,12 @@ theorem Valid.insert (h : Valid u seen s) (hu : Catalog.Valid u)
   have limit := h.region
   have signed := h.signed
   have step : s.d.next = k := h.key.trans key.symm
-  have width : (u.payload k).length + 3 ≤ u.width := hu.size k hk
   have addr : (s.p + (bytes (u.payload k) + 24)).toNat =
       s.p.toNat + (u.payload k).length * 8 + 24 := by
-    simp [BitVec.toNat_add,bytes,BitVec.toNat_ofNat]
+    simp [BitVec.toNat_add,bytes,BitVec.toNat_ofNat,Nat.mod_eq_of_lt (h.width hu k hk)]
     omega
   have lt : s.p.toNat < (s.p + (bytes (u.payload k) + 24)).toNat := by omega
   have free := h.endAt
-  have budget := h.space
-  rw [show s.free.length = s.free.tail.length + 1 by simp; omega,Nat.mul_succ] at budget
   have size := h.slots
   constructor
   · simp [Store.insert,newNode,step,h.keys]
@@ -192,7 +217,9 @@ theorem Valid.insert (h : Valid u seen s) (hu : Catalog.Valid u)
     omega
   · change tail.length * 8 < 2 ^ 63
     omega
-  · change u.width * s.free.tail.length ≤ tail.length
+  · have budget := h.space
+    change u.width + u.recordWords u.keys ≤
+      tail.length + ((u.payload k).length + 3 + u.recordWords seen)
     omega
 
 def record (link key : W) (ys tail : Payload) :=
