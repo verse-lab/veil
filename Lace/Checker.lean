@@ -32,22 +32,32 @@ variable {σ κ σₕ ν α : Type} {m : Type → Type}
   (parallelCfg : Option ParallelConfig)
   [monitor : Monitor κ]
 
-/-- Search `sys`, then `finish` on the result while the search's data structures (the seen
-set, the log for recovering traces) are still referenced; they are released only after `finish`
-returns. The caller picks the fingerprint type `σₕ` and its `StateFingerprint` instance, and the
+/-- Search `sys`, then call `finish` with the result and its proof while the search's seen set and
+trace log are still referenced. They are released only after `finish` returns.
+The caller picks the fingerprint type `σₕ` and its `StateFingerprint` instance, and the
 map type of the shards of the parallel search's seen set, which also holds its log, as a function
 `ShardOf` of the type of the values. Traces are recovered in `sys`, from the log of the search. -/
-def findReachableThen (finish : Result σ κ σₕ ν → m α) : m α := do
+def findReachableThen (finish : (result : Result σ κ σₕ ν) → ResultSound sys result → m α) : m α := do
   match parallelCfg with
   | some cfg => do
     let ⟨mctx, h_fin⟩ ← breadthFirstSearchParallel (σₕ := σₕ) (Shard := ShardOf (LogEntry σₕ)) sys cfg
-    let result := searchResult sys mctx.val.base mctx.val.globalSeen.get? mctx.val.globalSeen.size
-      (mctx.property.2.elim fun rep h => h.elim fun dep h => ⟨rep, dep, h.log_invs, h.termination_sound⟩) h_fin
-    return (← keepingThen mctx (finish result)).1
+    have h_log : ∃ rep dep, LogInvariants sys mctx.val.globalSeen.get? rep dep ∧
+        TerminationSound sys rep mctx.val.base.finished := by
+      obtain ⟨rep, dep, h⟩ := mctx.property.2
+      exact ⟨rep, dep, h.log_invs, h.termination_sound⟩
+    let result := searchResult sys mctx.val.base mctx.val.globalSeen.get? mctx.val.globalSeen.size h_log h_fin
+    have h_result : ResultSound sys result :=
+      searchResult_sound sys _ _ _ h_log h_fin mctx.property.1.no_violations_of_normal
+    return (← keepingThen mctx (finish result h_result)).1
   | none => do
     let ⟨sctx, h_fin⟩ ← breadthFirstSearchSequential (σₕ := σₕ) sys 60000
-    let result := searchResult sys sctx.val.base (logLookup sctx.val.log) sctx.val.log.size
-      (sctx.property.2.elim fun rep h => h.elim fun dep h => ⟨rep, dep, h.log_invs, h.termination_sound⟩) h_fin
-    return (← keepingThen sctx (finish result)).1
+    have h_log : ∃ rep dep, LogInvariants sys (logLookup sctx.val.log) rep dep ∧
+        TerminationSound sys rep sctx.val.base.finished := by
+      obtain ⟨rep, dep, h⟩ := sctx.property.2
+      exact ⟨rep, dep, h.log_invs, h.termination_sound⟩
+    let result := searchResult sys sctx.val.base (logLookup sctx.val.log) sctx.val.log.size h_log h_fin
+    have h_result : ResultSound sys result :=
+      searchResult_sound sys _ _ _ h_log h_fin (sctx.property.1.no_violations_of_normal sys)
+    return (← keepingThen sctx (finish result h_result)).1
 
 end Lace

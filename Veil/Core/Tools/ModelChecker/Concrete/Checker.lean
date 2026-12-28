@@ -87,7 +87,7 @@ def findReachableThen {ρ σ κ σₕ α : Type} {m : Type → Type}
     setViolationFound progressInstanceId
     return ← finish (.assumptionFailure assumptionViolations)
   Lace.findReachableThen (σₕ := σₕ) (ShardOf := ShardOf) (monitor := progressMonitor progressInstanceId cancelToken)
-    (toLace (restrictSystemByStateConstraints sys params th) params) parallelCfg fun result =>
+    (toLace (restrictSystemByStateConstraints sys params th) params) parallelCfg fun result _ =>
       finish <| .searched result th fun _ => (pickSource ()).restrictByStateConstraints params th
 
 end Veil.ModelChecker.Concrete

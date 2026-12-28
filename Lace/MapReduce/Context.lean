@@ -126,14 +126,14 @@ variable {σ κ σₕ ν : Type} {T : Type → Type}
 
 /-- A map-reduce main context is stable closed if for any reachable state `u`
 that has been seen (in globalSeen) and has been fully processed (i.e., not in the
-frontier array), then all its successors have also been seen. -/
+frontier), `u` has no violations and all its successors have been seen. -/
 abbrev MapReduceSearchContextMain.isStableClosed (mctx : MapReduceSearchContextMain σ κ σₕ ν T Shard numShards) : Prop :=
   Function.InjectiveOn fp.view sys.reachable →
     (mctx.base.finished = some .normal ∨ mctx.base.finished = none) →
       ∀ u, sys.reachable u → (fp.view u) ∈ mctx.globalSeen →
         (∀ item ∈ mctx.tovisit, item.fingerprint ≠ fp.view u) →
-          ∀ l v, (l, v) ∈ (sys.expand u).succs →
-            (fp.view v) ∈ mctx.globalSeen
+          (sys.expand u).violations = [] ∧
+          ∀ l v, (l, v) ∈ (sys.expand u).succs → (fp.view v) ∈ mctx.globalSeen
 
 structure MapReduceSearchContextMainInvariants
   (mctx : MapReduceSearchContextMain σ κ σₕ ν T Shard numShards)
@@ -169,7 +169,10 @@ where
   tovisit_globalSeen_disjoint : ∀ item ∈ lctx.queue, item.fingerprint ∉ globalSeen
   -- NOTE: This might be eventually removed
   tovisit_seen_same_domain : ∀ fpSt, fpSt ∈ lctx.seen ↔ ∃ item ∈ lctx.queue, item.fingerprint = fpSt
+  /-- If the worker has found no violation, every visited state passed its violation check
+  and all its successors were collected. -/
   successor_collected : lctx.base.finished = none → ∀ item, visited item →
+    (sys.expand item.state).violations = [] ∧
     ∀ (l : κ) (v : σ), (l, v) ∈ (sys.expand item.state).succs →
       ((fp.view v) ∈ globalSeen ∨
         fp.view v ∈ lctx.seen)

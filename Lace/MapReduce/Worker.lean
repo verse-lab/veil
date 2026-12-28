@@ -149,6 +149,7 @@ theorem MapReduceSearchContextLocalInvariants.processState_progress
     · introv ; rfl
     · constructor ; on_goal 1=> constructor
       all_goals dsimp only at * ; try solve | assumption | grind
+  · assumption
   · introv ; intro h1
     exact MapReduceSearchContextLocalInvariants.processSuccessors_successors_collected l v (.inl h1)
   · simp

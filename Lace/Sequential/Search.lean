@@ -173,6 +173,7 @@ theorem SequentialSearchContext.bfsStep_preserves_invs
     · introv ; rfl
     · constructor ; on_goal 1=> constructor
       all_goals dsimp only [isStableClosed] at * ; grind
+  · assumption
   · introv ; intro h1 ; apply SequentialSearchContext.processSuccessors_add_to_seen l v
     simp ; grind
 

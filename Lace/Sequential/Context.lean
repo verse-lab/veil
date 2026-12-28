@@ -62,7 +62,7 @@ variable {σ κ σₕ ν : Type} {T : Type → Type}
 
 /-- A sequential search context is stable closed if for any reachable state `u`
 that has been seen and has been fully processed (i.e., not in the queue, not being
-processed), then all its successors have also been seen. -/
+processed), `u` has no violations and all its successors have been seen. -/
 abbrev SequentialSearchContext.isStableClosed (sctx : SequentialSearchContext σ κ σₕ ν T)
   -- (Optional) state that is currently being processed
   (stateInTransit : Option σ) : Prop :=
@@ -70,8 +70,8 @@ abbrev SequentialSearchContext.isStableClosed (sctx : SequentialSearchContext σ
     (sctx.base.finished = some .normal ∨ sctx.base.finished = none) →
       ∀ u, sys.reachable u → u ∉ stateInTransit → (fp.view u) ∈ sctx.log →
         (∀ d : Nat, ⟨fp.view u, u, d⟩ ∉ sctx.queue) →
-          ∀ l v, (l, v) ∈ (sys.expand u).succs →
-            (fp.view v) ∈ sctx.log
+          (sys.expand u).violations = [] ∧
+          ∀ l v, (l, v) ∈ (sys.expand u).succs → (fp.view v) ∈ sctx.log
 
 -- TODO conjecture: executable things should not become part of this structure
 -- (e.g., arguments), otherwise some reference counting will boom?

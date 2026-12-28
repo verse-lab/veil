@@ -1,6 +1,7 @@
 module
 
 public import Lace.Core.TraceRecovery
+public import Lace.Util.Function
 
 public section
 
@@ -19,12 +20,14 @@ deriving Inhabited, Repr
 
 variable {σ κ σₕ ν : Type} (sys : System σ κ ν)
 
-/-- What a result of the search guarantees: a violation comes with a trace that is valid in `sys`
-and ends at a state with that violation. Nothing is claimed about a search that found no
-violation, or was cancelled. -/
-@[expose] def ResultSound : Result σ κ σₕ ν → Prop
+/-- A reported violation has a valid trace ending at a state with that violation. A normal
+result rules out violations at all reachable states if the fingerprint is injective there. -/
+@[expose] def ResultSound [fp : StateFingerprint σ σₕ] : Result σ κ σₕ ν → Prop
   | .foundViolation _ v t => t.isValid sys ∧ v ∈ (sys.expand t.lastState).violations
-  | .normal _ | .reachedDepthBound _ _ | .cancelled => True
+  | .normal _ =>
+    Function.InjectiveOn fp.view sys.reachable →
+    ∀ s, sys.reachable s → (sys.expand s).violations = []
+  | .reachedDepthBound _ _ | .cancelled => True
 
 /-- The result of a finished search, with a trace for a violation, recovered in `sys` from the
 search's log `look`: for some representatives, the log is sound, and so is the reason that `ctx`
@@ -48,18 +51,26 @@ def searchResult [fp : StateFingerprint σ σₕ]
   | some .normal => .normal distinctCount
   | none => absurd h_fin (by simp [hf])
 
-/-- The result of a search is sound: a violation it reports comes with a trace that is valid in
-`sys` and ends at a state with that violation. -/
+/-- The result of a finished search satisfies `ResultSound` given the log and termination
+invariants and the absence of violations after normal termination under injectivity. -/
 theorem searchResult_sound [fp : StateFingerprint σ σₕ]
   (ctx : BaseSearchContext σₕ ν) (look : LogLookup σₕ) (distinctCount : Nat)
   (h : ∃ rep dep, LogInvariants sys look rep dep ∧ TerminationSound sys rep ctx.finished)
-  (h_fin : ctx.finished.isSome) :
+  (h_fin : ctx.finished.isSome)
+  (h_normal : ctx.finished = some .normal →
+    Function.InjectiveOn fp.view sys.reachable →
+    ∀ s, sys.reachable s → (sys.expand s).violations = []) :
   ResultSound sys (searchResult sys ctx look distinctCount h h_fin) := by
   unfold searchResult ; split
   · rename_i x v hf
     refine ⟨recoverTrace_isValid .., ?_⟩
     obtain ⟨rep, dep, hinv, hterm⟩ := h ; rw [hf] at hterm ; obtain ⟨s, hs, hv⟩ := hterm
     rw [recoverTrace_lastState sys hinv hs] ; exact hv
-  all_goals first | trivial | (rename_i hnone ; simp [hnone] at h_fin)
+  · trivial
+  · trivial
+  · rename_i hf
+    exact h_normal hf
+  · rename_i h_none
+    simp [h_none] at h_fin
 
 end Lace

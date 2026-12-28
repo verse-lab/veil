@@ -106,22 +106,24 @@ theorem SequentialSearchContext.LogSound.setCancelled
   rcases h with ⟨_, hlog, hq⟩ ; exact ⟨by simp [TerminationSound], hlog, hq⟩
 
 /-- When finishing processing a state, we move from having that state `curr`
-in transit to having no state in transit, provided that all neighbors of `curr`
-have been seen. -/
+in transit to having no state in transit, provided that `curr` has no violations
+and all its neighbors have been seen. -/
 theorem SequentialSearchContextInvariants.finish_stateInTransit
   {sctx : SequentialSearchContext σ κ σₕ ν T}
   {curr : σ}
   (sctx_invs : SequentialSearchContextInvariants sys (.some curr) sctx)
+  (h_no_violations : (sys.expand curr).violations = [])
   (h_neighbors_seen : ∀ l v, (l, v) ∈ (sys.expand curr).succs →
     (fp.view v) ∈ sctx.log) :
   SequentialSearchContextInvariants sys .none sctx := by
   rcases sctx with ⟨ctx, stats, log, sq⟩ ; rcases sctx_invs with ⟨h1, h2, h3, h_closed⟩ ; dsimp only at *
   constructor <;> try assumption
   simp [SequentialSearchContext.isStableClosed] at h_closed ⊢
-  intro ha hb u h_reachable hc hd l v hin
+  intro ha hb u h_reachable hc hd
   by_cases heq : curr = u
   on_goal 2=> grind
-  subst u ; eapply h_neighbors_seen ; assumption
+  subst u
+  exact ⟨h_no_violations, h_neighbors_seen⟩
 
 theorem SequentialSearchContext.bfs_completeness
   {sctx : SequentialSearchContext σ κ σₕ ν T}
@@ -136,5 +138,17 @@ theorem SequentialSearchContext.bfs_completeness
   | step u v h_u_reach h_transition ih =>
     -- The key is to apply `stable_closed`, but `grind` is too powerful
     simp [SizedQueue.not_mem_iff_isEmpty] at h_q_emp ; grind
+
+theorem SequentialSearchContextInvariants.no_violations_of_normal
+  {sctx : SequentialSearchContext σ κ σₕ ν T}
+  (h_invs : SequentialSearchContextInvariants sys .none sctx)
+  (h_normal : sctx.base.finished = some .normal)
+  (h_inj : Function.InjectiveOn fp.view sys.reachable) :
+  ∀ s, sys.reachable s → (sys.expand s).violations = [] := by
+  intro s hs
+  have h_seen := SequentialSearchContext.bfs_completeness sys h_invs h_normal h_inj s hs
+  have h_empty := h_invs.terminate_empty_queue h_normal
+  exact (h_invs.stable_closed h_inj (.inl h_normal) s hs (by simp) h_seen
+    (fun d => (SizedQueue.not_mem_iff_isEmpty _).mp h_empty ⟨fp.view s, s, d⟩)).1
 
 end Lace

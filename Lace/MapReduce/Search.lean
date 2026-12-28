@@ -285,8 +285,9 @@ theorem MapReduceSearchContextMain.mergeWithLocalOnes_preserves_invs
             grind only [Option.bind_none, Option.bind_some, List.find?_eq_none, List.find?_some,
               BaseSearchContext.hasFinished, Option.isSome_iff_ne_none]
         rcases h_local_invs with ⟨_, _, h_dj, h_same_dom, h_succ_coll⟩
-        specialize h_succ_coll (h_unfinished _ (List.getElem_mem _))
-          item (h_getElem_chunk ▸ h_in_chunk)
+        obtain ⟨h_no_violations, h_succ_coll⟩ :=
+          h_succ_coll (h_unfinished _ (List.getElem_mem _)) item (h_getElem_chunk ▸ h_in_chunk)
+        refine ⟨h_no_violations, ?_⟩
         intro l v hv
         rcases h_succ_coll l v hv with h | h <;> grind
     · grind

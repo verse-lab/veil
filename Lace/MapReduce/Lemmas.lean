@@ -158,6 +158,17 @@ theorem MapReduceSearchContextMainInvariants.bfs_completeness
   intro s h_reachable
   induction h_reachable <;> grind
 
+theorem MapReduceSearchContextMainInvariants.no_violations_of_normal
+  {mctx : MapReduceSearchContextMain σ κ σₕ ν T Shard numShards}
+  (h_invs : MapReduceSearchContextMainInvariants sys mctx)
+  (h_normal : mctx.base.finished = some .normal)
+  (h_inj : Function.InjectiveOn fp.view sys.reachable) :
+  ∀ s, sys.reachable s → (sys.expand s).violations = [] := by
+  intro s hs
+  have h_empty : mctx.tovisit = [] := by simpa using h_invs.terminate_empty_queue h_normal
+  exact (h_invs.stable_closed h_inj (.inl h_normal) s hs
+    (h_invs.bfs_completeness h_normal h_inj s hs) (by simp [h_empty])).1
+
 theorem MapReduceSearchContextLocalInvariants.finished_change_visited_pred_in_invs
   {globalSeen : MapReduceGlobalSeen σₕ Shard numShards}
   {p q : MapReduceQueueItem σₕ σ κ → Prop}
@@ -175,6 +186,7 @@ theorem MapReduceSearchContextLocalInvariants.progress_by_one_state
   {p q : MapReduceQueueItem σₕ σ κ → Prop}
   {lctx : MapReduceSearchContextLocal σ κ σₕ ν T} {curr : MapReduceQueueItem σₕ σ κ}
   (lctx_invs : MapReduceSearchContextLocalInvariants sys globalSeen p lctx)
+  (h_no_violations : (sys.expand curr.state).violations = [])
   (h : ∀ l v, (l, v) ∈ (sys.expand curr.state).succs → ((fp.view v) ∈ globalSeen ∨ (fp.view v) ∈ lctx.seen))
   (hpq : ∀ item, q item ↔ p item ∨ item = curr) :
   MapReduceSearchContextLocalInvariants sys globalSeen q lctx := by
