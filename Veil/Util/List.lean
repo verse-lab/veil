@@ -29,8 +29,13 @@ open _root_.List
 def pi [DecidableEq ι] {α : ι → Type v} :
     (l : List ι) → (∀ i, List (α i)) → List (∀ i, i ∈ l → α i)
   | [], _ => [fun _ h => nomatch h]
-  | i :: l, fs => (fs i).flatMap fun a => (pi l fs).map fun f j h =>
-      if e : j = i then e ▸ a else f j (by simpa [e] using h)
+  | i :: l, fs =>
+    let choices := fs i
+    if choices.isEmpty then []
+    else
+      let tails := pi l fs
+      choices.flatMap fun a => tails.map fun f j h =>
+        if e : j = i then e ▸ a else f j (by simpa [e] using h)
 
 theorem mem_pi [DecidableEq ι] {α : ι → Type v} {l : List ι}
     (fs : ∀ i, List (α i)) (f : ∀ i, i ∈ l → α i) :
@@ -38,7 +43,12 @@ theorem mem_pi [DecidableEq ι] {α : ι → Type v} {l : List ι}
   induction l with
   | nil => simp [pi]; funext i h; cases h
   | cons i l ih =>
-    simp only [pi, List.mem_flatMap, List.mem_map]
+    by_cases h : fs i = []
+    · simp only [pi, h, List.isEmpty_nil, ite_true, List.not_mem_nil, false_iff]
+      intro hall
+      simpa [h] using (hall i (by simp))
+    have h' : (fs i).isEmpty = false := by simpa using h
+    simp only [pi, h', Bool.false_eq_true, ite_false, List.mem_flatMap, List.mem_map]
     constructor
     · rintro ⟨a, ha, g, hg, rfl⟩ j hj
       dsimp only
