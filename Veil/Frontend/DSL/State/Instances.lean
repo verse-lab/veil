@@ -192,6 +192,38 @@ instance instEnumerationForExtTreeSet [Ord α] [Veil.Enumeration α] [DecidableE
       rw [Std.ExtTreeSet.mem_ofList]
       grind
 
+private theorem insertIfNew_extTreeMap_ofList [Ord α] [DecidableEq α]
+    [Std.TransOrd α] [Std.LawfulEqOrd α] (a : α) (v : β) (l : List (α × β)) :
+    (Std.ExtTreeMap.ofList l).insertIfNew a v = Std.ExtTreeMap.ofList ((a, v) :: l) := by
+  apply Std.ExtTreeMap.ext_getElem?
+  intro k
+  rw [Std.ExtTreeMap.getElem?_insertIfNew, Std.ExtTreeMap.ofList_cons]
+  by_cases h : compare a k = .eq
+  · have eq : a = k := Std.LawfulEqCmp.eq_of_compare h
+    subst k
+    simp only [Std.ReflCmp.compare_self, true_and]
+    rw [Std.ExtTreeMap.ofList_eq_insertMany_empty]
+    simp only [Std.ExtTreeMap.getElem?_insertMany_list, Std.ExtTreeMap.getElem?_insert,
+      Std.ExtTreeMap.getElem?_empty, Option.or_none, Std.ReflCmp.compare_self, ite_true]
+    simp only [Std.ExtTreeMap.mem_iff_isSome_getElem?, Std.ExtTreeMap.getElem?_insertMany_list,
+      Std.ExtTreeMap.getElem?_empty, Option.or_none]
+    cases ho : l.findSomeRev? (fun p => if compare p.1 a = .eq then some p.2 else none) <;>
+      simp_all
+  · simp [h, Std.ExtTreeMap.ofList_eq_insertMany_empty, Std.ExtTreeMap.getElem?_insertMany_list]
+
+private theorem extTreeMap_foldr_eq [Ord α] [DecidableEq α]
+    [Std.TransOrd α] [Std.LawfulEqOrd α] (l : List (α × β)) :
+    l.foldr
+      (fun (k, v) maps => List.flatMap (fun m => [m, Std.ExtTreeMap.insertIfNew m k v]) maps)
+      [(∅ : Std.ExtTreeMap α β)] = l.sublists.map (Std.ExtTreeMap.ofList ·) := by
+  induction l with
+  | nil => simp [List.sublists]
+  | cons a l ih =>
+    rcases a with ⟨k, v⟩
+    simp only [List.sublists, List.foldr_cons] at ih ⊢
+    rw [ih, List.flatMap_map, List.map_flatMap]
+    simp [insertIfNew_extTreeMap_ofList]
+
 instance instEnumerationForExtTreeMap [Ord α]
   [DecidableEq α] [DecidableEq β]
   [Veil.Enumeration α] [Veil.Enumeration β]
@@ -200,10 +232,12 @@ instance instEnumerationForExtTreeMap [Ord α]
   : Veil.Enumeration (Std.ExtTreeMap α β) where
   allValues :=
     let pairs := Veil.List.dedup (Veil.Enumeration.allValues (α := α × β))
-    pairs.sublists.map (Std.ExtTreeMap.ofList ·)
+    -- A later pair for the same key retains its value in each sublist.
+    pairs.foldr
+      (fun (k, v) maps => List.flatMap (fun m => [m, Std.ExtTreeMap.insertIfNew m k v]) maps) [∅]
   complete := by
     intro m
-    rw [List.mem_map]
+    rw [extTreeMap_foldr_eq, List.mem_map]
     let pairs := Veil.List.dedup (Veil.Enumeration.allValues (α := α × β))
     let l := pairs.filter (· ∈ m.toList)
     refine ⟨l, Veil.List.mem_sublists.mpr List.filter_sublist, ?_⟩
