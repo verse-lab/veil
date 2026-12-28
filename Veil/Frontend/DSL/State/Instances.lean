@@ -175,13 +175,34 @@ instance instLawfulOrdExtTreeMap
   the comparison between elements is done with `=`.
 -/
 
+private theorem insert_extTreeSet_ofList [Ord α] [DecidableEq α]
+    [Std.TransOrd α] [Std.LawfulEqOrd α] (a : α) (l : List α) :
+    (Std.ExtTreeSet.ofList l).insert a = Std.ExtTreeSet.ofList (a :: l) := by
+  apply Std.ExtTreeSet.ext_mem
+  intro k
+  simp [Std.ExtTreeSet.mem_insert, Std.LawfulEqCmp.compare_eq_iff_eq, eq_comm (a := k)]
+
+private theorem extTreeSet_foldr_eq [Ord α] [DecidableEq α]
+    [Std.TransOrd α] [Std.LawfulEqOrd α] (l : List α) :
+    l.foldr
+      (fun a sets => List.flatMap (fun s => [s, Std.ExtTreeSet.insert s a]) sets)
+      [(∅ : Std.ExtTreeSet α)] =
+      l.sublists.map (Std.ExtTreeSet.ofList ·) := by
+  induction l with
+  | nil => simp [List.sublists]
+  | cons a l ih =>
+    simp only [List.sublists, List.foldr_cons] at ih ⊢
+    rw [ih, List.flatMap_map, List.map_flatMap]
+    simp [insert_extTreeSet_ofList]
+
 instance instEnumerationForExtTreeSet [Ord α] [Veil.Enumeration α] [DecidableEq α]
   [Std.TransOrd α] [Std.LawfulEqOrd α]
   : Veil.Enumeration (Std.ExtTreeSet α) where
-  allValues := (Veil.Enumeration.allValues (α := α)).sublists.map (Std.ExtTreeSet.ofList ·)
+  allValues := (Veil.Enumeration.allValues (α := α)).foldr
+    (fun a sets => List.flatMap (fun s => [s, Std.ExtTreeSet.insert s a]) sets) [∅]
   complete := by
     intro s
-    rw [List.mem_map]
+    rw [extTreeSet_foldr_eq, List.mem_map]
     let l := Veil.Enumeration.allValues.filter (· ∈ s)
     exists l
     constructor
