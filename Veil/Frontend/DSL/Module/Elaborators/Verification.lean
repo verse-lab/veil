@@ -221,10 +221,6 @@ def elabGenSpec : CommandElab := fun stx => do
       else mod.ensureVerificationSpec stx
     localEnv.modifyModule (fun _ => mod)
 
-private def proofHasSorryGoalCount (results : VerificationResults VCMetadata SmtResult) : Nat :=
-  results.vcs.foldl (init := 0) fun count vc =>
-    if vc.proofHasSorry then count + 1 else count
-
 private def trustedSmtWarning (count : Nat) : MessageData :=
   let goalWord := if count == 1 then "goal" else "goals"
   m!"Trusting SMT solver for {count} {goalWord}. `set_option veil.smt.trust false` to enable proof reconstruction."
@@ -254,7 +250,15 @@ def logVerificationResults (stx : Syntax) (results : VerificationResults VCMetad
     logErrorAt stx msg
   else
     logInfoAt stx msg
-  let trustedCount := proofHasSorryGoalCount results
+  let mut trustedCount := 0
+  for vc in results.vcs do
+    unless vc.proofHasSorry do continue
+    if vc.timing.dischargers.any fun d =>
+        some d.id == vc.timing.successfulDischargerId &&
+          d.result matches some (.proven _ (some (.unsat _)) _) then
+      trustedCount := trustedCount + 1
+    else
+      logWarningAt stx m!"Proof of `{vc.name}` depends on `sorry`."
   if trustedCount > 0 then
     logWarningAt stx (trustedSmtWarning trustedCount)
   addUndischargedTheoremSuggestion stx results
@@ -265,6 +269,7 @@ private def captureInvariantResults (managerId : ManagerId) (filter : VCMetadata
   let owner ← Verifier.getVCManagerOwner
   let getManager ← Verifier.captureVCManager
   let cache ← IO.mkRef ({} : VCFilterCache)
+  let dependencies ← ProofDependencyCache.new
   return do
     -- CAREFUL: do not hold the lock to print
     let mgr ← getManager
@@ -272,7 +277,7 @@ private def captureInvariantResults (managerId : ManagerId) (filter : VCMetadata
       throwError "verification interrupted: specification owner was canceled or reset"
     let ids ← mgr.matchingVCsCached filter cache
     let done := mgr.allDone ids
-    let results ← mgr.toResultsOf ids (includeTheoremText := done)
+    let results ← mgr.toResultsOf ids (includeTheoremText := done) (cache? := some dependencies)
     pure (results, if done then .done else .running)
 
 private def runFilteredInvariantCheck
