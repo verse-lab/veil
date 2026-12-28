@@ -3,15 +3,19 @@
 Generic helpers that are not specific to Veil. Some of them replace code Veil
 used to get from mathlib, since Veil no longer depends on mathlib.
 
+The model checker's sharded maps and sets, their backends, the functional queue
+`SizedQueue`, and the `VectorUSize` and `VectorModify` modules are in `Lace/Util`.
+Veil pins Lace in [lakefile.lean](../../lakefile.lean) and selects `TreeMapShard`
+by default for `#model_check`.
+
 ## Namespace rule
 
-**Nothing in this directory may declare into the root namespace, or into a
-namespace owned by another library (`List`, `Equiv`, `Function`, ...).**
+**Declare new helpers in Veil's namespaces.**
 
 Two libraries cannot be imported together if they declare the same name, so a
 `List.mem_sublists` here would stop a downstream project from importing Veil
-alongside mathlib. Helpers therefore live in `Veil.List`, `Veil.Tactic`,
-`Veil.Deriving`, `Veil.ProxyType`, `Veil.TermReduce`.
+alongside mathlib. Veil helpers live in namespaces such as `Veil.List`,
+`Veil.Tactic`, `Veil.Deriving`, `Veil.ProxyType` and `Veil.TermReduce`.
 
 Generated implementation helpers follow the same rule: use `Veil.generatedName` to
 construct names under `Veil.Generated.<family>.<fully-qualified-type>.<role>`.
@@ -26,21 +30,18 @@ The cost is that dot notation is unavailable for them: write
 `Veil.List.nodup_of_pairwise h`, not `h.nodup`. That is intentional -- dot
 notation would require declaring into `List`.
 
-Note that `namespace Veil.List` makes the bare name `List` refer to
-`Veil.List`, so these files say `open _root_.List` to reach the real one.
+Inside `Veil.List`, use `open _root_.List` to reach the standard list operations.
 
-Files predating the mathlib removal (`ListSplit.lean`, `Meta.lean`,
-`EnvExtensions.lean`, `ShardedSetUInt.lean`, `SortedArray.lean`,
-`SortedList.lean`, `TreeSetMisc.lean`) still declare into `OrdList`,
-`OrdArray`, `Array`, `Std.TreeSet` and `Lean`. Those names were already
-coexisting with mathlib before the migration, so they are left alone; do not
-add new ones.
+Existing namespaces outside `Veil` include `OrdArray`, `OrdList` and the extensions
+to `Array`, `Lean` and `Lace.IteratedProd`.
 
 ## Adapted from mathlib
 
 Baseline: mathlib `81a5d257c8e410db227a6665ed08f64fea08e997` (v4.32.0), the
 revision pinned before mathlib was dropped. Both projects are Apache-2.0; each
-file keeps the upstream copyright header.
+file keeps the upstream copyright header. The `split_ifs`, `introv` and `whnf`
+tactics, `nodup_flatMap` and `InjectiveOn` come from the same baseline and are now
+in `Lace/Util`.
 
 ### Near-verbatim copies
 
@@ -50,7 +51,6 @@ differ; `ProxyType.lean` also uses Veil-owned generated names, syntax, and traci
 | File | Upstream |
 | --- | --- |
 | `ProxyType.lean` | `Mathlib/Tactic/ProxyType.lean` |
-| `SplitIfs.lean` | `Mathlib/Tactic/SplitIfs.lean` |
 | `SetTactic.lean` | `Mathlib/Tactic/Set.lean` |
 | `TermReduce.lean` | `Mathlib/Util/TermReduce.lean` |
 
@@ -59,8 +59,6 @@ differ; `ProxyType.lean` also uses Veil-owned generated names, syntax, and traci
 | File | Upstream | What was taken |
 | --- | --- | --- |
 | `EnumList.lean` | `Mathlib/Tactic/DeriveFintype.lean` | `mkFintypeEnum`, renamed `mkEnumList`; it generates the constructor list and its lookup lemmas, and no longer produces a `Fintype` instance |
-| `Tactics.lean` | `Mathlib/Tactic/Basic.lean` | the `introv` elaborator |
-| `Tactics.lean` | `Mathlib/Tactic/DefEqTransformations.lean` | the `whnf` tactic |
 | `UnhygienicCasesM.lean` | `Mathlib/Tactic/CasesM.lean` | predates the migration; adds names for the new hypotheses |
 
 ### Restated
@@ -78,7 +76,7 @@ reference, not as something to copy from.
 | `List.lean` | `Data/List/Defs.lean` | `dedup` -- like mathlib, it keeps the **last** occurrence of a duplicate |
 | `List.lean` | `Data/List/Dedup.lean` | `mem_dedup`, `nodup_dedup` |
 | `List.lean` | `Data/List/Sublists.lean` | `mem_sublists` |
-| `List.lean` | `Data/List/Nodup.lean` | `nodup_of_pairwise` (`Pairwise.nodup`), `nodup_filter` (`Nodup.filter`), `nodup_flatMap` |
+| `List.lean` | `Data/List/Nodup.lean` | `nodup_of_pairwise` (`Pairwise.nodup`), `nodup_filter` (`Nodup.filter`) |
 | `List.lean` | `Data/List/Sort.lean` | `sublist_of_subperm_of_pairwise`, `eq_of_pairwise_of_mem_iff` (`Pairwise.eq_of_mem_iff`) |
 
 `List.filter_count_overlap` and `List.filter_count_mono` are Veil's own; they
@@ -86,11 +84,11 @@ replace the Finset cardinality arguments in the quorum proofs.
 
 ## Known overlap with mathlib: tactic syntax
 
-`set`, `split_ifs`, `introv`, `whnf`, `beta%` and `delta%` are
-declared here with the same tokens mathlib uses. The declarations live in
-Veil's namespaces, so importing both libraries is not an error, but each token
+`set`, `beta%` and `delta%` are declared here, and `split_ifs`, `introv` and `whnf`
+in Lace, with the same tokens mathlib uses. The declarations live in Veil or Lace
+namespaces, so importing Veil and mathlib together is not an error, but each token
 then parses into a choice node that Lean resolves by trying both elaborators.
 
 Keeping mathlib's spelling is deliberate: these are the names users already
 know, and the repository uses them in several dozen places. If the ambiguity
-ever becomes a problem, rename the tokens here rather than the declarations.
+ever becomes a problem, rename the tokens rather than the declarations.
