@@ -5,6 +5,31 @@ from [the original Paxos model](../../../../Examples/TLA/Paxos.lean). The same
 binaries work for different acceptor, value and ballot counts. No transition
 table or prior-vote summary is an input.
 
+## Verified Lace result
+
+Start with [`paxos_lace`](LinkedPaxos.lean.in). The same proof template is
+checked against the linked instructions for x86-64 and ARM64. Given the
+ABI layout and enough storage, execution from the Lace entry reaches the
+return instruction with a nonzero result. Its meaning is
+
+```lean
+code ≠ 1 ↔ ∀ s, (Runtime.model a v n).reachable s → holds s
+```
+
+Here `holds` is the conjunction of **Consistency** and **TypeOK** from
+the original model. On success the two return registers contain the number
+of distinct reachable states plus two and a zero violation key. See the
+machine postcondition in [ChecksSafety](Safety.lean.in).
+
+The executable has three runtime model parameters. [Instance.lean](Instance.lean)
+proves that the mask order, minimal majorities, slots, labels and buffer
+bounds agree with the Veil instantiation using `Fin`, `MinQuorum` and
+`OrdList`. It also proves quorum intersection for every positive acceptor
+count. [SnapshotEquality.lean](SnapshotEquality.lean) proves that reachable
+states are equal exactly when their packed snapshots agree. [Discovery.lean](../../../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Snapshots/Discovery.lean)
+assigns logical names in FIFO discovery order in the proof. Only the initial
+snapshot is present when the search starts.
+
 ## Running the checks
 
 From the repository root on Linux, run the native target with
@@ -70,8 +95,7 @@ same changes from scratch memory. The controller either reports a failed
 invariant, reports the end of the sequence, or writes a complete destination
 snapshot in the shared interner format. This proof assumes the four
 model function contracts and sufficient space for scratch and destination
-buffers. The C setup and the search over successive requests are outside
-this theorem.
+buffers.
 
 [ControlEffects.lean.in](ControlEffects.lean.in) proves `linked_response`
 by discharging all four contracts against the linked routines. Its input
@@ -90,6 +114,15 @@ restores the FIFO registers. The theorem preserves every disjoint caller
 frame. It assumes a valid runtime and parent, a cursor no further than
 the end of the row and sufficient storage. It includes a collision-safe
 interner lookup for both duplicate and newly discovered states.
+
+[ControlSequence.lean.in](ControlSequence.lean.in) connects successive
+requests to the generic online search. It preserves the model cache and
+the unused part of the arena through both insertion and reuse.
+[ControlLayout.lean.in](ControlLayout.lean.in) accounts for the domain
+descriptors across calls. [ControlInitial.lean.in](ControlInitial.lean.in)
+establishes the starting storage invariant with one root and an empty cache.
+The C launcher, memory allocation, loading and printing the result are
+outside the instruction proof.
 
 ## Lasso with Paxos assembly actions
 
@@ -256,9 +289,11 @@ with `Paxos.enumerableTransitionSystem` at the Lean level.
   `ordList_filter` discharges it by definition for the example's `OrdList`
   instance at arbitrary parameter sizes.
 
-The driver also checks the generic online FIFO storage theorem in
-[DispatchOnline.lean.in](../../../../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Snapshots/DispatchOnline.lean.in).
-To connect `linked_query` to an unbounded sequence of Paxos requests,
-the remaining model obligations include the catalog of keys in discovery
-order, the initial storage layout and preservation of the cache and
-writable candidate space between requests.
+For the linked Lace proof, fewer than `2^37` states may be reachable
+and [`rowBound`](Instance.lean) must be below `2^24`. Reserve at least one
+key slot beyond the reachable state count. The arena must fit each distinct
+snapshot once, plus scratch space for one candidate. A state with `m`
+messages and `a` acceptors occupies `32 + 32*a + 40*m` bytes in the arena.
+The sufficient scratch bound is `8*(4*a + 5*messageBound + 9)` bytes.
+A caller can choose smaller capacities to detect exhaustion, but the
+success theorem requires sufficient capacity.

@@ -71,7 +71,8 @@ def verify(arch,root,paths,cross,qemu,counts):
 def prepare(root,path):
     for name in ('Intern','InternTable'):
         fused.library.compile_module(dispatch.HERE / f'{name}.lean',root,path,quiet=True)
-    fused.library.compile_module(HERE / 'Payload.lean',root,path,quiet=True)
+    for name in ('Payload','SnapshotEquality','Instance'):
+        fused.library.compile_module(HERE / f'{name}.lean',root,path,quiet=True)
 
 
 def prove(arch,root,paths,exe):
@@ -86,12 +87,20 @@ def prove(arch,root,paths,exe):
     symbols = {name:name.split('_')[1].capitalize()+'Image' for _,name,_ in routines}
     dispatch.prove_embeddings(arch,model,routines,symbols,out,local)
     dispatch.prove_wrapper(arch,out,local)
+    prove_execution(arch,out,local)
+
+
+def prove_execution(arch,out,local):
     dispatch.prove_storage(arch,out,local)
+    fused.library.compile_module(dispatch.HERE.parent / 'FifoComplete.lean',out,local,quiet=True)
+    fused.library.compile_module(dispatch.HERE / 'Discovery.lean',out,local,quiet=True)
     for module in ['Execution','Control','ControlABI','ControlCheck','ControlCache',
                    'ControlApply','ControlFinish','ControlMemory','ControlDeliver',
                    'ControlHeader','ControlExpand','ControlRefresh','ControlChoose',
                    'ControlResponse','ControlEffects','ControlInterface','ControlDispatch',
-                   'ControlLink']:
+                   'ControlLink','ControlBuffers','ControlSequence','ControlLayout','ControlInitial',
+                   'Safety','LinkedPaxos']:
         source = out / (module+'.lean')
         source.write_text(fused.render(arch,module))
-        fused.library.compile_module(source,out,local,quiet=module not in ('Execution','ControlEffects','ControlLink'))
+        fused.library.compile_module(source,out,local,quiet=module not in (
+            'Execution','ControlEffects','ControlLink','ControlSequence','LinkedPaxos'))

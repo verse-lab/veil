@@ -31,26 +31,36 @@ def Images : Prop :=
   GenericLace.Native.@ISA@.encoding ConsistentImage.code = some ConsistentImage.bytes ∧
   GenericLace.Native.@ISA@.encoding InternImage.code = some InternImage.bytes
 
-def MapCall (op : Row) (xs ys : List Slot) (answer : W) : Prop :=
+def MapSpec (image : Program) [Kraken.WellFormedLayout image]
+    (op : Row) (xs ys : List Slot) (answer : W)
+    (entry : "paxos_maps" ∈ Kraken.Program.labels image := by decide) : Prop :=
   ∀ (p ptr dst : W) (spare : List Slot),
     spare.length = xs.length → spare.length < 2 ^ 64 → ∀ (F : Heap) (ra : Int64),
-      CallSpec machine "paxos_maps" ra
+      CallSpec image "paxos_maps" ra
         (fun a => @ABI@.Call 0 (Maps.region p ptr dst op xs spare ⋆ F) ra a ∧
           ArgU64 a p ∧ a.regs.@R1@.toBitVec = .ofNat 64 spare.length ∧
           a.regs.@R2@.toBitVec = ptr ∧ a.regs.@R3@.toBitVec = dst)
         (fun a u => @ABI@.Ret 0 (Maps.region p ptr dst op xs ys ⋆ F) ra a u ∧ RetU64 u answer)
-        (by decide)
+        entry
 
-def InsertCall (op : Row) (xs ys : List Row) : Prop :=
+abbrev MapCall (op : Row) (xs ys : List Slot) (answer : W) :=
+  MapSpec machine op xs ys answer
+
+def InsertSpec (image : Program) [Kraken.WellFormedLayout image]
+    (op : Row) (xs ys : List Row)
+    (entry : "paxos_insert" ∈ Kraken.Program.labels image := by decide) : Prop :=
   ∀ (p ptr dst : W) (spare : List Row),
     xs.length + 1 ≤ spare.length → xs.length < 2 ^ 64 → ∀ (F : Heap) (ra : Int64),
-      CallSpec machine "paxos_insert" ra
+      CallSpec image "paxos_insert" ra
         (fun a => @ABI@.Call 0 (Insertion.region p ptr dst op xs spare ⋆ F) ra a ∧
           ArgU64 a p ∧ a.regs.@R1@.toBitVec = .ofNat 64 xs.length ∧
           a.regs.@R2@.toBitVec = ptr ∧ a.regs.@R3@.toBitVec = dst)
         (fun a u => @ABI@.Ret 0 (Insertion.region p ptr dst op xs
           (ys ++ spare.drop ys.length) ⋆ F) ra a u ∧ RetU64 u (endAt dst ys))
-        (by decide)
+        entry
+
+abbrev InsertCall (op : Row) (xs ys : List Row) :=
+  InsertSpec machine op xs ys
 
 def ConsistencyCall (xs : List Row) (qs : List Agreement.Members) (answer : W) : Prop :=
   ∀ d : Agreement.Input, d.Valid → d.messages = xs → d.members = qs →
@@ -60,24 +70,26 @@ def ConsistencyCall (xs : List Row) (qs : List Agreement.Members) (answer : W) :
         (fun a u => @ABI@.Ret 0 (d.live F) ra a u ∧ u.dmem = a.dmem ∧ RetU64 u answer)
         (by decide)
 
-def ExpandCall (ls : List Action) (params : Parameters) (xs ys : List Row) : Prop :=
+def ExpandSpec (image : Program) [Kraken.WellFormedLayout image]
+    (ls : List Action) (params : Parameters) (xs ys : List Row)
+    (entry : "paxos_expand" ∈ Kraken.Program.labels image := by decide) : Prop :=
   ∀ d : View, d.Valid ls → d.params = params → d.messages = xs →
     ∀ (dst : W) (spare : List Row), d.params.capacity d.messages.length ls ≤ spare.length →
       ∀ (F : Heap) (ra : Int64),
-        CallSpec machine "paxos_expand" ra
+        CallSpec image "paxos_expand" ra
           (fun a => @ABI@.Call 48 (d.live dst spare F) ra a ∧ ArgU64 a d.header ∧
             a.regs.@R1@.toBitVec = dst)
           (fun a u => @ABI@.Ret 48 (d.live dst (overwritten spare ys) F) ra a u ∧
-            RetU64 u (endAt dst ys)) (by decide)
+            RetU64 u (endAt dst ys)) entry
+
+abbrev ExpandCall (ls : List Action) (params : Parameters) (xs ys : List Row) :=
+  ExpandSpec machine ls params xs ys
 
 variable {A V Q : Type} {n : Nat} {C : Type} [Ord A] [Ord V]
   [DecidableEq A] [Inhabited A] [DecidableEq V] [Inhabited V]
   [DecidableEq Q] [Inhabited Q] [Membership A Q]
   [DecidableEq C] [Inhabited C] [TSet A C] [Enumeration A]
   [Std.TransOrd A] [Std.LawfulEqOrd A] [Std.TransOrd V] [Std.LawfulEqOrd V]
-  [Enumeration V] [Enumeration Q] [Enumeration C]
-  [∀ (a : A) (q : Q), Decidable (a ∈ q)]
-  [Repr A] [Repr V] [Display V] [Display Q] [Display C]
 
 local notation "M" => PaxosMsg A V n
 local notation "L" => OrdList M
@@ -87,8 +99,8 @@ local notation "K" => Paxos.Label A V Q n L C
 
 def copy : Row := ⟨1,0,0,0,0⟩
 
-private theorem maps (k : Codec A V) (s : S) (m : M) (bound : n + 2 ≤ 2 ^ 63) :
-    MapCall (encode k m) (slots k s) (slots k (successor k s (encode k m)))
+theorem maps (k : Codec A V) (s : S) (m : M) (bound : n + 2 ≤ 2 ^ 63) :
+    MapSpec MapsImage.code (encode k m) (slots k s) (slots k (successor k s (encode k m)))
       (Maps.verdict (slots k (successor k s (encode k m))) 1) := by
   intro p ptr dst spare len short F ra
   have hb : (encode k m).bal.toNat < 2 ^ 63 := by
@@ -96,10 +108,10 @@ private theorem maps (k : Codec A V) (s : S) (m : M) (bound : n + 2 ≤ 2 ^ 63) 
   have run := (MapsRun.linked_maps p ptr dst (encode k m) (slots k s) spare
     hb (slots_fit k s bound) len (len ▸ short) F ra).2
   rw [step_slots k s m bound, ← len] at run
-  exact MapsImage.embedded run
+  exact run
 
-private theorem current (k : Codec A V) (s : S) (bound : n + 2 ≤ 2 ^ 63) :
-    MapCall copy (slots k s) (slots k s) (Maps.verdict (slots k s) 1) := by
+theorem current (k : Codec A V) (s : S) (bound : n + 2 ≤ 2 ^ 63) :
+    MapSpec MapsImage.code copy (slots k s) (slots k s) (Maps.verdict (slots k s) 1) := by
   intro p ptr dst spare len short F ra
   have run := (MapsRun.linked_maps p ptr dst copy (slots k s) spare
     (by decide) (slots_fit k s bound) len (len ▸ short) F ra).2
@@ -107,9 +119,14 @@ private theorem current (k : Codec A V) (s : S) (bound : n + 2 ≤ 2 ^ 63) :
     have f : Maps.applyRow copy = id := by funext x; simp [Maps.applyRow,copy]
     rw [f,List.map_id]
   rw [same,← len] at run
-  exact MapsImage.embedded run
+  exact run
 
-private theorem verdict_bit (ss : List Slot) (x : W) (hx : x = 0 ∨ x = 1) :
+private theorem embed {op : Row} {xs ys : List Slot} {out : W}
+    (spec : MapSpec MapsImage.code op xs ys out) : MapCall op xs ys out := by
+  intro p ptr dst spare len short F ra
+  exact MapsImage.embedded (spec p ptr dst spare len short F ra)
+
+theorem verdict_bit (ss : List Slot) (x : W) (hx : x = 0 ∨ x = 1) :
     Maps.verdict ss x ≠ 0 ↔ Maps.verdict ss x = 1 := by
   induction ss generalizing x with
   | nil => rcases hx with rfl | rfl <;> decide
@@ -120,6 +137,24 @@ private theorem verdict_bit (ss : List Slot) (x : W) (hx : x = 0 ∨ x = 1) :
     split
     · exact .inl rfl
     · exact hx
+
+theorem reset_maps (k : Codec A V) :
+    MapSpec MapsImage.code (reset k) (keysOnly k) (slots k (initial : S)) 1 := by
+  intro p ptr dst spare len short F ra
+  have run := (MapsRun.linked_maps p ptr dst (reset k) (keysOnly k) spare
+    (by change 0 < 2 ^ 63; decide) (by
+      simp only [keysOnly,List.forall_mem_map]
+      intro a _
+      exact ⟨by change 0 < 2 ^ 63; decide,by change 0 < 2 ^ 63; decide⟩)
+    len (len ▸ short) F ra).2
+  have yes : Maps.verdict ((keysOnly k).map (Maps.applyRow (reset k))) 1 = 1 := by
+    rw [Maps.verdict_one]; simp [keysOnly,Maps.applyRow,reset]
+  rw [yes,show _ = slots k (initial : S) from initial_slots k,← len] at run
+  exact run
+
+variable [Enumeration V] [Enumeration Q] [Enumeration C]
+  [∀ (a : A) (q : Q), Decidable (a ∈ q)]
+  [Repr A] [Repr V] [Display V] [Display Q] [Display C]
 
 /-- The model interface of one linked executable, for any supported
 instantiation. Initialization, both invariants, the ordered labeled edge
@@ -149,21 +184,11 @@ theorem linked_model (k : Codec A V) (ord : Ordered k) (zero : k.val none = 0)
   letI : LogSwitch := ⟨false⟩
   refine ⟨⟨LaceImage.encoded,ExpandImage.encoded,MapsImage.encoded,InsertImage.encoded,ConsistentImage.encoded,
     InternImage.encoded⟩,⟨initial,initial_eq,initial_messages _,?_⟩,?_⟩
-  · intro p ptr dst spare len short F ra
-    have run := (MapsRun.linked_maps p ptr dst (reset k) (keysOnly k) spare
-      (by change 0 < 2 ^ 63; decide) (by
-        simp only [keysOnly,List.forall_mem_map]
-        intro a _
-        exact ⟨by change 0 < 2 ^ 63; decide,by change 0 < 2 ^ 63; decide⟩)
-      len (len ▸ short) F ra).2
-    have yes : Maps.verdict ((keysOnly k).map (Maps.applyRow (reset k))) 1 = 1 := by
-      rw [Maps.verdict_one]; simp [keysOnly,Maps.applyRow,reset]
-    rw [yes,show _ = slots k (initial : S) from initial_slots k,← len] at run
-    exact MapsImage.embedded run
+  · exact embed (reset_maps k)
   intro s
   refine ⟨Maps.verdict (slots k s) 1,
     bit (Agreement.scan (messages k s) (PaxosNative.members Q k) (messages k s) 0),
-    ?_,current k s bound,?_,expand_eq k s bound (ordList_filter M),?_,?_⟩
+    ?_,embed (current k s bound),?_,expand_eq k s bound (ordList_filter M),?_,?_⟩
   · have one (v : Bool) : bit v ≠ 0 ↔ v = true := by cases v <;> decide
     rw [verdict_bit _ _ (.inr rfl),verdict_typeOK _ _ bound,one,consistent_iff _ _ zero bound inter,and_comm]
   · intro d valid source domain F ra
@@ -176,7 +201,7 @@ theorem linked_model (k : Codec A V) (ord : Ordered k) (zero : k.val none = 0)
     exact ExpandImage.embedded run
   · intro x hx
     obtain ⟨m,rfl⟩ := typed k s _ x hx
-    refine ⟨maps k s m bound,?_⟩
+    refine ⟨embed (maps k s m bound),?_⟩
     intro p ptr dst spare cap short F ra
     exact InsertImage.embedded (InsertRun.linked_successor_messages k s m ord bound p ptr dst spare
       cap short F ra).2

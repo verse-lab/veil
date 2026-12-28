@@ -1,0 +1,234 @@
+module
+
+public import ControlSequence
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Controller
+open GenericLace.Native.Snapshots.@ISA@
+open Veil Paxos GenericLace.Native GenericLace.Native.Snapshots GenericLace.Native.@ISA@
+open GenericLace.Native.Snapshots.@ISA@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Input Snapshot
+open PaxosResponder (ballot)
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+/- The static descriptor never changes. The model updates a separate
+three-word header and the acceptor slots in place before following a
+response label's pointer. -/
+
+namespace Descriptor
+
+variable {F G H : Input.Heap}
+
+private theorem subregion (h : Part F G) (p : Part G H) : Part F H := by
+  obtain ⟨R,rfl⟩ := h
+  obtain ⟨S',rfl⟩ := p
+  exact ⟨S' ⋆ R,sep_assoc _ _ _⟩
+
+private theorem chain {α β} {f : W → α → Prop} {g : W → β → Prop}
+    {p : W} {xs : List α} (h : Part F G) (map : α → β)
+    (link : ∀ p x, f p x → g p (map x)) (chain : Chain G f p xs) :
+    Chain F g p (xs.map map) := by
+  induction xs generalizing p with
+  | nil => exact chain
+  | cons x xs ih =>
+    obtain ⟨nz,item,q,ptr,more⟩ := chain
+    exact ⟨nz,link p x item,q,subregion h ptr,ih more⟩
+
+private theorem liftChain {α} {f g : W → α → Prop} {p : W} {xs : List α}
+    (h : Part F G) (link : ∀ p x, f p x → g p x) (ls : Chain G f p xs) :
+    Chain F g p xs := by
+  simpa only [List.map_id] using chain (g := g) h id link ls
+
+private theorem selection {p : W} {xs : List (W × Bool)} (h : Part F G)
+    (sel : Selection G p xs) : Selection F p xs := by
+  obtain ⟨base,ptr,bits⟩ := sel
+  refine ⟨base,subregion h ptr,?_⟩
+  clear ptr
+  induction xs generalizing base with
+  | nil => trivial
+  | cons x xs ih =>
+    obtain ⟨key,bit,more⟩ := bits
+    exact ⟨subregion h key,subregion h bit,ih _ more⟩
+
+private theorem quorum {p : W} {xs : List (W × Bool)} (h : Part F G)
+    (sel : Selection G p xs) : Input.Quorum F p (xs.map Prod.snd) := by
+  obtain ⟨base,ptr,bits⟩ := sel
+  refine ⟨base,subregion h ptr,?_⟩
+  clear ptr
+  induction xs generalizing base with
+  | nil => trivial
+  | cons x xs ih =>
+    obtain ⟨_,bit,more⟩ := bits
+    exact ⟨subregion h bit,ih _ more⟩
+
+private theorem slot {α} (f : α → Slot) (p : W) (pre post : List α) (x : α) :
+    Part (Maps.slotsAt p ((pre ++ x :: post).map f))
+      (slotAt (p + BitVec.ofNat 64 pre.length * 32) (f x)) := by
+  induction pre generalizing p with
+  | nil =>
+    simp [Maps.slotsAt,Part]
+    exact ⟨_,rfl⟩
+  | cons y ys ih =>
+    have off : p + BitVec.ofNat 64 (y::ys).length * 32 =
+        p + 32 + BitVec.ofNat 64 ys.length * 32 := by
+      rw [List.length_cons,BitVec.ofNat_add]
+      bv_omega
+    rw [off,List.cons_append,List.map_cons,Maps.slotsAt]
+    exact subregion ⟨_,sep_comm _ _⟩ (ih _)
+
+private theorem links (d : Domain) (r : Runtime) (p : W) (ss : List Slot) (xs : List Row) :
+    Part (layoutFields d r p ss xs) d.links := by
+  simp only [layoutFields,Controller.immutable,sep_assoc]
+  repeat rw [sep_comm_l _ d.links]
+  exact ⟨_,rfl⟩
+
+private theorem stable (d : Domain) (r : Runtime) (p : W) (ss : List Slot) (xs : List Row) :
+    Part (layoutFields d r p ss xs) (Maps.slotsAt d.stable ss) := by
+  rw [layoutFields,← sep_assoc,sep_comm]
+  exact ⟨_,rfl⟩
+
+end Descriptor
+
+variable {A V Q : Type} {n : Nat} {C : Type} [Ord A] [Ord V]
+  [DecidableEq A] [DecidableEq V] [Enumeration A]
+  [Std.TransOrd A] [Std.LawfulEqOrd A] [Std.TransOrd V] [Std.LawfulEqOrd V]
+
+local notation "M" => PaxosMsg A V n
+local notation "L" => OrdList M
+local notation "S" => Paxos.State (FieldConcreteType A V Q n L C)
+local notation "K" => Paxos.Label A V Q n L C
+
+/-- Slot addresses are determined by the acceptor's position in the
+enumeration. A label contains an address and no mutable slot data. -/
+def responseNode (d : Domain) (node phase : W) (x : A) :=
+  Word d.links (node+16) (phase+2) ∧ ∃ pre post : List A,
+    Enumeration.allValues = pre ++ x :: post ∧
+    Word d.links (node+8) (d.stable + BitVec.ofNat 64 pre.length * 32)
+
+def labelAt (d : Domain) (node : W) : K → Prop
+  | .Phase1a b => Word d.links (node+16) 1 ∧ Word d.links (node+8) (ballot b)
+  | .Phase2a b => Word d.links (node+16) 2 ∧ Word d.links (node+8) (ballot b)
+  | .Phase1b x => responseNode d node 1 x
+  | .Phase2b x => responseNode d node 2 x
+
+/-- All four linked lists are static. Quorum membership is used by both
+agreement checking and expansion of proposals. -/
+structure StaticLayout (k : Codec A V) (d : Domain) (a : Addresses) (Q : Type)
+    (n : Nat) (C : Type) [Enumeration V] [Membership A Q] [TSet A C] [Enumeration Q] [Enumeration C]
+    [∀ (x : A) (q : Q), Decidable (x ∈ q)] : Prop where
+  firstLabel : Word d.links (a.context+32) d.labels
+  firstValue : Word d.links (a.context+40) d.values
+  firstQuorum : Word d.links (a.context+48) d.quorums
+  firstSelection : Word d.links (a.context+56) d.selections
+  labels : Chain d.links (labelAt d) d.labels
+    (Enumeration.allValues : List (Paxos.Label A V Q n (OrdList (PaxosMsg A V n)) C))
+  values : Chain d.links (Value d.links) d.values (parameters Q C k).values
+  quorums : Chain d.links (Selection d.links) d.quorums (PaxosNative.members Q k)
+  selections : Chain d.links (Selection d.links) d.selections (parameters Q C k).selections
+
+namespace StaticLayout
+open Descriptor
+
+variable {k : Codec A V} {d : Domain} {a : Addresses} {node : W}
+
+private theorem respond (r : Runtime) (p : W) (s : S) (phase : W) (x : A)
+    (h : responseNode d node phase x) :
+    Input.Label (layoutFields d r p (slots k s) (messages k s)) node
+      (.respond phase (acceptor k s x)) := by
+  obtain ⟨tag,pre,post,eq,ptr⟩ := h
+  have sub := links d r p (slots k s) (messages k s)
+  refine ⟨subregion sub tag,_,subregion sub ptr,subregion (stable d r p _ _) ?_⟩
+  rw [slots,eq]
+  exact slot (acceptor k s) _ _ _ _
+
+private theorem label (r : Runtime) (p : W) (s : S) (l : K) (h : labelAt d node l) :
+    Input.Label (layoutFields d r p (slots k s) (messages k s)) node (encodeAction k s l) := by
+  have sub := links d r p (slots k s) (messages k s)
+  cases l with
+  | Phase1a b | Phase2a b => exact ⟨subregion sub h.1,subregion sub h.2⟩
+  | Phase1b x => exact respond r p s 1 x h
+  | Phase2b x => exact respond r p s 2 x h
+
+variable [Membership A Q] [TSet A C] [Enumeration V] [Enumeration Q] [Enumeration C]
+  [∀ (x : A) (q : Q), Decidable (x ∈ q)]
+
+private theorem wellFormed (k : Codec A V) (s : S) (bound : n + 2 ≤ 2 ^ 63)
+    (width : (parameters Q C k).count < 2 ^ 64)
+    (span : (messages k s).length * 40 < 2 ^ 64) :
+    (parameters Q C k).WellFormed (messages k s) (Controller.labels k s) := by
+  refine ⟨width,span,?_,?_,?_,?_⟩
+  · intro x hx
+    refine ⟨messages_fit k s bound _ hx,?_⟩
+    obtain ⟨m,_,rfl⟩ := List.mem_map.mp hx
+    cases m <;> first | exact ballot_fits bound _ | exact (by decide : (0 : W).toNat < 2 ^ 63)
+  · simp [parameters]
+  · simp [parameters]
+  · intro l hl
+    obtain ⟨op,_,rfl⟩ := List.mem_map.mp hl
+    cases op with
+    | Phase1a b | Phase2a b => exact ballot_fits bound b
+    | Phase1b x => exact ⟨.inl rfl,ballot_fits bound _⟩
+    | Phase2b x => exact ⟨.inr rfl,ballot_fits bound _⟩
+
+private theorem expand (static : StaticLayout k d a Q n C) (p : W) (s : S)
+    (bound : n + 2 ≤ 2 ^ 63) (width : (parameters Q C k).count < 2 ^ 64)
+    (span : (messages k s).length * 40 < 2 ^ 64) :
+    (view d (domainRuntime a) p (slots k s) (messages k s) (parameters Q C k)).Valid
+      (Controller.labels k s) := by
+  have sub := links d (domainRuntime a) p (slots k s) (messages k s)
+  refine ⟨wellFormed k s bound width span,?_,?_,?_,?_,
+    subregion sub static.firstLabel,subregion sub static.firstValue,subregion sub static.firstQuorum,
+    subregion sub static.firstSelection,?_,?_,?_,?_⟩
+  · simp only [view,layoutFields,header,Header.heap,sep_assoc]
+    exact ⟨_,rfl⟩
+  · simp only [view,layoutFields,header,Header.heap,sep_assoc]
+    rw [sep_comm_l]
+    exact ⟨_,rfl⟩
+  · simp only [view,layoutFields,header,Header.heap,sep_assoc]
+    repeat rw [sep_comm_l _ (wordAt (_+16) _)]
+    exact ⟨_,rfl⟩
+  · simp only [view,layoutFields,Controller.immutable,sep_assoc,slots,List.length_map,parameters]
+    rw [sep_comm_l]
+    exact ⟨_,rfl⟩
+  · exact chain sub (encodeAction k s) (fun _ _ h => label _ _ s _ h) static.labels
+  · exact liftChain sub (fun _ _ h => subregion sub h) static.values
+  · have eq : (parameters Q C k).quorums = (PaxosNative.members Q k).map (List.map Prod.snd) := by
+      simp only [parameters,PaxosNative.members,List.map_map,Function.comp_def]
+    simp only [view,eq]
+    exact chain sub (List.map Prod.snd) (fun _ _ h => quorum sub h) static.quorums
+  · exact liftChain sub (fun _ _ h => selection sub h) static.selections
+
+private theorem votes (static : StaticLayout k d a Q n C) (p : W) (s : S)
+    (bound : n + 2 ≤ 2 ^ 63) (width : (parameters Q C k).count < 2 ^ 64)
+    (span : (messages k s).length * 40 < 2 ^ 64) :
+    (voting d (domainRuntime a) p (slots k s) (messages k s) (PaxosNative.members Q k)).Valid := by
+  have sub := links d (domainRuntime a) p (slots k s) (messages k s)
+  have e := static.expand p s bound width span
+  have size : (slots k s).length = (parameters Q C k).count := by simp [slots,parameters]
+  refine ⟨?_,span,?_,e.source,e.stop,?_,e.firstQuorum,?_⟩
+  · exact Nat.lt_of_le_of_lt (Nat.le_of_eq size) width
+  · simp [voting,PaxosNative.members,slots]
+  · simp only [voting,size]
+    exact e.acceptors
+  · exact liftChain sub (fun _ _ h => selection sub h) static.quorums
+
+/-- The parameter lists are checked once. All addresses into current parent
+data and acceptor slots are reconstructed by the controller. -/
+theorem fit (static : StaticLayout k d a Q n C) {u : Catalog} {orig : MachineData}
+    {capacity : Nat} {decodeKey : W → S}
+    (bound : n + 2 ≤ 2 ^ 63) (ready : CallReady orig)
+    (region : d.first.toNat + capacity * 40 < 2 ^ 63)
+    (width : (parameters Q C k).count < 2 ^ 64)
+    (span : ∀ i ∈ u.keys, (messages k (decodeKey i)).length * 40 < 2 ^ 64)
+    (changes : ∀ i ∈ u.keys, (parameters Q C k).capacity (messages k (decodeKey i)).length
+      (Controller.labels k (decodeKey i)) ≤ capacity) :
+    ParametersFit k decodeKey u d a orig capacity :=
+  ⟨ready,region,fun i hi p => static.votes p _ bound width (span i hi),
+    fun i hi p => static.expand p _ bound width (span i hi),changes⟩
+
+end StaticLayout
+end PaxosNative.@ISA@.Controller
