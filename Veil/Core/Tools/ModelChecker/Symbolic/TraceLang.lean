@@ -137,10 +137,18 @@ private def mkTransitionExpr (rtsExpr theoryId currState nextState : TSyntax `te
 /-- Build a disjunction representing any action transition with ActionTag constraint -/
 private def mkAnyActionDisjunction (mod : Module) (rtsExpr theoryId currState nextState : TSyntax `term)
     (tagId : Ident) (trIdx : Nat) : TermElabM (TSyntax `term × Array BinderPair) := do
+  let moduleInstances ← getLocalInstances
   let results ← mod.actions.mapM fun act => do
-    let (_, specificParams) ← mod.declarationAllParams act.name act.declarationKind
-    let (argIdents, binders) ← mkParamBinders specificParams s!"_tr{trIdx}_act_{act.name}"
-    return (← mkTransitionExpr rtsExpr theoryId currState nextState tagId act.name argIdents, binders)
+    let (argIdents, binders) ← mkParamBinders act.params s!"_tr{trIdx}_act_{act.name}"
+    let edge ← mkTransitionExpr rtsExpr theoryId currState nextState tagId act.name argIdents
+    -- Keep arguments visible to the decoder only if the module can supply them
+    -- even when another action is chosen.
+    let canHoist ← Term.elabBinders (← act.binders) fun args => do
+      withLCtx (← getLCtx) moduleInstances <| args.allM fun arg => do
+        let nonempty ← mkAppM ``Nonempty #[← inferType arg]
+        return (← synthInstance? nonempty).isSome
+    if canHoist then return (edge, binders)
+    return (← `(∃ $[$argIdents:ident]*, $edge), #[])
   return (← repeatedOr (results.map (·.1)), results.flatMap (·.2))
 
 /-- Collect module-level binders (sorts, user parameters, sort assumptions, user-defined typeclasses) -/
@@ -362,7 +370,8 @@ def elabTraceSpec (r : TSyntax `expected_smt_result) (name : Option (TSyntax `id
   let isExpectedSat := r.raw.isOfKind ``expected_sat
 
   -- Build the trace specification
-  let (assertion, smtQuery, numTransitions, vcName) ← Command.runTermElabM fun _ => do
+  let moduleBinders ← Command.liftTermElabM (collectModuleBinders mod)
+  let (assertion, smtQuery, numTransitions, vcName) ← liftTermElabMWithBinders (moduleBinders.map (·.1)) fun _ => do
     let expandedSpec := (← parseTraceSpec spec).flatMap expandTraceLine
     let numTransitions := expandedSpec.filter (!· matches .assertion _) |>.length
     let stateIds := (List.range (numTransitions + 1)).map fun i => mkIdent (Name.mkSimple s!"st{i}")
@@ -383,7 +392,7 @@ def elabTraceSpec (r : TSyntax `expected_smt_result) (name : Option (TSyntax `id
     let vcName ← match name with | some n => pure n.getId | none => mkFreshUserName `trace
     let conjunction ← repeatedAnd finalState.assertions
     let actionTagBinders ← if mod.actions.isEmpty then pure #[] else mkActionTagBinders
-    let allBinders := (← collectModuleBinders mod) ++ actionTagBinders ++ finalState.binders.all
+    let allBinders := moduleBinders ++ actionTagBinders ++ finalState.binders.all
     let bracketedBinders := allBinders.map (·.1)
     let stateNames := stateIds.toArray
     -- `veil_bmc` receives `smtQuery` for both polarities: a countermodel is a trace.
