@@ -125,10 +125,24 @@ private def convertEnumToSmt? (enumExpr enumType smtType : Expr)
   - A function `f : Nat → Nat` might be returned as `f_smt : Int → Int`
 
   TODO: upstream this to `lean-smt` -/
-def adaptSmtExprType (smtExpr : Expr) (expectedType : Expr)
+partial def adaptSmtExprType (smtExpr : Expr) (expectedType : Expr)
     (enumAdapts : Array EnumSortAdaptation := #[]) : MetaM Expr := do
   -- Reduce types for accurate comparison
   let expectedType ← Meta.reduceAll expectedType
+  let adaptConstructor? : MetaM (Option Expr) := do
+    let .const ctorName levels := smtExpr.getAppFn | return none
+    let some (.ctorInfo _) := (← getEnv).find? ctorName | return none
+    let mut rebuilt := mkConst ctorName levels
+    let mut ctorType ← Meta.inferType rebuilt
+    for arg in smtExpr.getAppArgs do
+      let .forallE _ binderType body _ ← Meta.whnf ctorType | return none
+      let adapted ← adaptSmtExprType arg binderType enumAdapts
+      rebuilt := mkApp rebuilt adapted
+      ctorType := body.instantiate1 adapted
+    let rebuiltType ← Meta.reduceAll (← Meta.inferType rebuilt)
+    unless ← Meta.isDefEq rebuiltType expectedType do return none
+    return some rebuilt
+  if let some adapted ← adaptConstructor? then return adapted
   let smtType ← Meta.reduceAll (← Meta.inferType smtExpr)
 
   if ← Meta.isDefEq smtType expectedType then
