@@ -792,10 +792,13 @@ def FinEncodable.ofEnumeration [Enumeration α] [DecidableEq α] : FinEncodable 
   card := (Veil.List.dedup (Enumeration.allValues (α := α))).length
   equiv :=
     let l := Veil.List.dedup (Enumeration.allValues (α := α))
+    let table := l.toArray
     { toFun := fun a => ⟨l.idxOf a, List.idxOf_lt_length_of_mem (by simp [l, Enumeration.complete])⟩
-      invFun := fun i => l[i.val]
-      left_inv := fun a => List.getElem_idxOf _
-      right_inv := fun i => Fin.ext (List.Nodup.idxOf_getElem (Veil.List.nodup_dedup _) i.val i.isLt) }
+      invFun := fun i => table[i.val]'(by simp [table, l])
+      left_inv := fun a => by simp [table]
+      right_inv := fun i => Fin.ext (by
+        simp only [table, List.getElem_toArray]
+        exact List.Nodup.idxOf_getElem (Veil.List.nodup_dedup _) i.val i.isLt) }
 
 instance (priority := low) [Enumeration α] [DecidableEq α] : FinEncodable α :=
   FinEncodable.ofEnumeration
