@@ -71,7 +71,7 @@ def verify(arch,root,paths,cross,qemu,counts):
 def prepare(root,path):
     for name in ('Intern','InternTable'):
         fused.library.compile_module(dispatch.HERE / f'{name}.lean',root,path,quiet=True)
-    for name in ('Payload','SnapshotEquality','Instance'):
+    for name in ('Payload','SnapshotEquality','Instance','RuntimeFilter','TypeOKMonitor','Finite'):
         fused.library.compile_module(HERE / f'{name}.lean',root,path,quiet=True)
 
 
@@ -99,8 +99,8 @@ def prove_execution(arch,out,local):
                    'ControlHeader','ControlExpand','ControlRefresh','ControlChoose',
                    'ControlResponse','ControlEffects','ControlInterface','ControlDispatch',
                    'ControlLink','ControlBuffers','ControlSequence','ControlLayout','ControlInitial',
-                   'Safety','LinkedPaxos']:
+                   'Safety','LinkedPaxos','LassoExecution']:
         source = out / (module+'.lean')
         source.write_text(fused.render(arch,module))
         fused.library.compile_module(source,out,local,quiet=module not in (
-            'Execution','ControlEffects','ControlLink','ControlSequence','LinkedPaxos'))
+            'Execution','ControlEffects','ControlLink','ControlSequence','LinkedPaxos','LassoExecution'))

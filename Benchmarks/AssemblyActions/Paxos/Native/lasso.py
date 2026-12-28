@@ -38,11 +38,35 @@ def check_kernels(arch, binary, proof_dir):
         print(f"{arch} {name} matches all {len(expected)} bytes")
 
 
-def build(main, proof_dir):
+def check_lasso(arch, binary, lasso_proof_dir):
+    """Match the whole Lasso image and all its exported entry points."""
+    reference = lasso_proof_dir / arch / "test"
+    machine = TARGETS[arch][1]
+    names = {line.split()[-1] for line in
+             subprocess.check_output(["nm", "-g", reference], text=True).splitlines()
+             if line and line.split()[-1].startswith("lasso_")}
+    if "lasso_single" not in names:
+        raise ValueError(f"No Lasso image in {reference}")
+
+    def entries(path):
+        start, base, _ = function(path, machine, "lasso_single")
+        for name in sorted(names):
+            offset, addr, body = function(path, machine, name)
+            yield name, offset - start, addr - base, body
+
+    for expected, actual in zip(entries(reference), entries(binary)):
+        if expected != actual:
+            raise ValueError(f"{expected[0]} in {binary} differs from {reference}")
+    print(f"{arch} Lasso matches all {len(names)} entry points and their relative offsets")
+
+
+def build(main, proof_dir, lasso_proof_dir=None, filtered=False):
     arch = {"x86_64": "X64", "aarch64": "Arm64"}.get(platform.machine())
     if not arch or sys.platform != "linux":
         sys.exit("Paxos native benchmarks require x86-64 or ARM64 Linux")
     out = ROOT / ".lake/veil-assembly/paxos-lasso"
+    if filtered:
+        out = out / "filtered"
     work = out / (main + ".build")
     work.mkdir(parents=True, exist_ok=True)
 
@@ -70,6 +94,8 @@ run_cmd do
         '#include "Expand.h"', (HERE / "Expand.h").read_text())
     with c.open("a") as unit:
         unit.write(checker)
+        if filtered:
+            unit.write("\n#define PAXOS_FILTER 1\n")
         unit.write(adapter)
         unit.write(f'\n__asm__({json.dumps(assembly(arch))});\n')
     subprocess.run(["lake", "script", "run", "veilModelCheckBuild", entry, work],
@@ -77,6 +103,8 @@ run_cmd do
     binary = work / "ModelCheckerMain"
     if proof_dir:
         check_kernels(arch, binary, proof_dir)
+    if lasso_proof_dir:
+        check_lasso(arch, binary, lasso_proof_dir)
     return shutil.copy2(binary, out / main)
 
 
@@ -84,5 +112,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--test", action="store_true", help="build the differential test")
     parser.add_argument("--proof-dir", type=Path, help="compare the Paxos routines to a check.py build")
+    parser.add_argument("--lasso-proof-dir", type=Path, help="directory with verified X64/test or Arm64/test")
+    parser.add_argument("--filtered", action="store_true", help="use trusted C Phase 2a filtering")
     args = parser.parse_args()
-    print(build("LassoTest" if args.test else "LassoMain", args.proof_dir))
+    print(build("LassoTest" if args.test else "LassoMain", args.proof_dir, args.lasso_proof_dir, args.filtered))

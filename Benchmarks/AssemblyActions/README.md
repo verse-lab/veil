@@ -8,7 +8,7 @@ examples on both x86-64 and ARM64.
 
 | Model | What the assembly computes | What the caller still supplies |
 | --- | --- | --- |
-| [Paxos](Paxos/Native/README.md) | Initialization, ordered expansion of all four phases, successor maps and message sets, `TypeOK` and `Consistency`. | Runtime domains, label descriptors, message and acceptor arrays. |
+| [Paxos](Paxos/Native/README.md) | Initialization, ordered expansion of all four phases, successor maps and message sets, `TypeOK` and `Consistency`. | Runtime domains, storage and ABI setup. Lasso also uses an adapter for product rows. |
 | [Raft](Raft/README.md) | Initialization, all ten action labels, `TermBound` and both safety invariants. One `Receive` call scans the full message bag. | Label selection, snapshot views and applying decoded changes. |
 
 The [Paxos expansion proof](Paxos/Native/ExpandLink.lean.in) compares the
@@ -16,7 +16,8 @@ decoded list of changes with the original ordered, labeled transitions.
 Separate routines cover [acceptor maps and TypeOK](Paxos/Native/MapsLink.lean.in),
 [message insertion](Paxos/Native/InsertLink.lean.in) and
 [Consistency](Paxos/Native/ConsistentLink.lean.in). The latter uses the
-original model's quorum intersection assumption.
+original model's quorum intersection assumption. [Instance.lean](Paxos/Native/Instance.lean)
+discharges that assumption for the parameterized majority instantiation.
 
 The [Raft transition theorem](Raft/ActionsLink.lean.in) combines the decoded
 results in Veil's label order, including assertion failures and duplicates.
@@ -24,10 +25,13 @@ The [full Receive scan](Raft/ReceiveLink.lean.in),
 [initialization](Raft/InitializeLink.lean.in) and
 [property checks](Raft/ValidateLink.lean.in) have their own linked proofs.
 
-Neither experiment yet runs the complete checker in assembly. The caller
-must connect the snapshot representation and model routines to the search
-loop. The model proofs cover the original examples with runtime parameters
-subject to the representation bounds in their respective guides.
+For Paxos, [paxos_lace](Paxos/Native/LinkedPaxos.lean.in) connects the
+whole assembly search to both safety invariants. For the temporal
+benchmark, [paxos_lasso](Paxos/Native/LassoExecution.lean.in) verifies the
+assembly model functions and the resulting Lasso product rows for □ TypeOK.
+The C adapter linking the functions to the Lasso search remains trusted.
+See [measurements and proof scope](Paxos/Native/Benchmarks.md).
+Raft still requires a caller to connect the model and search.
 
 To check the successor proofs on the host, run both commands from the
 repository root. Each linked guide gives the ARM64 cross-check command.

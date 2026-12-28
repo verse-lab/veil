@@ -126,52 +126,99 @@ outside the instruction proof.
 
 ## Lasso with Paxos assembly actions
 
-This standalone benchmark checks **□ TypeOK** on Linux x86-64 or ARM64.
-Both searches use the same [model callback](LassoModel.lean). The default
-runs the assembly search used by `#temporal_check assembly`, and
-`--lean-search` runs `Lasso.InternNat.checkFair`. The usual Veil command
-continues to use the compiled model.
+The Paxos example declares safety invariants. The temporal benchmark
+checks **□ TypeOK**, using the same state predicate on every step.
+It has no action atoms or fairness clauses. The source protocol and its
+action definitions stay unchanged.
 
-```sh
-lake build Veil Examples.TLA.Paxos
+[`paxos_lasso`](LassoExecution.lean.in) verifies the three individual
+model functions in the Lasso executable. The specification covers the
+initial state, the source atom from `paxos_maps`, every ordered change
+from `paxos_expand`, and the slots and sorted messages of every successor
+from `paxos_maps` and `paxos_insert`. The two assembly targets use the
+same proof. It applies to states violating TypeOK as well as good states.
+
+[TypeOKMonitor.lean](TypeOKMonitor.lean) proves that the two-state monitor
+accepts precisely paths with a TypeOK violation. Its `Matches` predicate
+connects kernel results to Veil's exact Lasso product row and updated
+intern table, including duplicate edges and deadlock stuttering.
+[Finite.lean](Finite.lean) discharges finite reachability and instantiates
+the Lean checker's success and witness theorems. The finite domain is
+used only in the proof.
+
+**Proof boundary.** The [generic interned Lasso proof](../../../../Veil/Core/Tools/LivenessMC/Assembly/Interned/Outer/README.md)
+and the model proofs cover separate instruction sequences. No theorem
+yet establishes the combined program's `Start` predicate for the C
+caller. [Lasso.c](Lasso.c) prepares descriptors and buffers, invokes the
+kernels in order and marshals packed snapshots. [Standalone.c](Standalone.c)
+also assigns IDs via `lace_intern`, writes product records and calls the
+search. These C operations and the Lean FFI are trusted. A byte match
+checks which code ran and leaves these caller obligations open.
+
+### Build and compare binaries
+
+Run the following from the repository root. Set `PAXOS_PROOF` to the
+directory printed by [check.py](check.py). Set `LASSO_PROOF` to the
+directory printed by the [interned Lasso proof build](../../../../Veil/Core/Tools/LivenessMC/Assembly/Interned/Linked/check.py)
+for the same targets. Use a full proof build for both.
+
+```bash
 src=Benchmarks/AssemblyActions/Paxos/Native
 bin=.lake/veil-assembly/paxos-lasso
-python3 -B "$src/lasso.py"
+proofs=(--proof-dir "$PAXOS_PROOF" --lasso-proof-dir "$LASSO_PROOF")
+python3 -B "$src/lasso.py" "${proofs[@]}"
 LEAN_NUM_THREADS=1 "$bin/LassoMain" 3 3 2
 LEAN_NUM_THREADS=1 "$bin/LassoMain" --lean-search 3 3 2
-python3 -B "$src/lasso.py" --test
+python3 -B "$src/lasso.py" --test "${proofs[@]}"
 "$bin/LassoTest" --full
 ```
 
-Pass `--proof-dir DIR` to either invocation of `lasso.py` to compare
-the bytes of `paxos_expand`, `paxos_maps` and `paxos_insert` in the
-resulting ELF with the host architecture's linked image in the build
-directory printed by `check.py`.
+The two searches above share [the same model callback](LassoModel.lean).
+The default uses the assembly search from `#temporal_check assembly`.
+`--lean-search` uses `Lasso.InternNat.checkFair` with the assembly model.
+For a fully compiled Lean baseline use the original model and its
+compiled actions, as described in the [benchmark results](Benchmarks.md).
 
-The three arguments are the acceptor count, value count and Veil's
-`maxBallot`. The first two must be positive. The domains use `Fin`,
-`MinQuorum` and `OrdList` as in [Reference.lean](Reference.lean).
-The adapter checks a 24-bit upper bound on the number of candidate
-rows for each expansion. With a ballot domain of size `b = maxBallot + 2`,
-`a` acceptors, `v` values, `q` minimal quorums and `m` messages in the
-current state, this bound is `b + b * v * 2^a * q + 2 * a * m`.
+The standalone runner works without a target Lean runtime. On an x86-64
+host, supply the ARM64 sysroot and QEMU to run both targets. Omit those
+two flags for the host alone.
 
-The [adapter](Lasso.c) builds the reply masks from the current state
-at expansion time. It skips Phase 2a for ballot zero, ballots with a
-proposal and ballots without replies covering a quorum. For the other
-ballots the assembly checks all choices in the original order. Lasso
-interns the [packed snapshots](Payload.lean) directly. The state atom
-comes from `paxos_maps` on the source. This property uses no edge atoms.
+```bash
+out=.lake/veil-assembly/paxos-standalone
+python3 -B "$src/standalone.py" --out "$out" "${proofs[@]}" \
+  --arm-sysroot "$SYSROOT" --qemu "$QEMU" --full
+"$out/X64/lasso" 3 3 2 400000 400
+"$QEMU" "$out/Arm64/lasso" 3 3 2 400000 400
+```
 
-[Filter.lean](Filter.lean) proves that dropping those labels preserves
-the entire ordered transition list. For each architecture,
-`linked_filtered_transitions` in [ExpandLink.lean.in](ExpandLink.lean.in)
-connects `paxos_expand` on that input to the original Veil transition
-system. The C construction of the inputs, the Lean callback and their
-composition with the search are trusted. [LassoTest.lean](LassoTest.lean)
-compares every reachable state's TypeOK and ordered destinations with the
-original model, exercises a false TypeOK and checks the search counts
-and verdicts. The optional `--full` adds the 362,361-state run above.
+The optional proof directories enable byte comparisons. The scripts
+check the three Paxos functions, Lasso's complete image and the relative
+offsets and bytes of all exported Lasso routines. The standalone script
+also checks the snapshot interner. `--test` runs small cases, capacity
+and arena exhaustion, and a deliberately bad root. `--full` adds the
+362,361-state run. The standalone runner reports a violation as a failed
+benchmark and does not print a witness. [LassoTest.lean](LassoTest.lean)
+compares source TypeOK, ordered successors and search results against
+the original model on the host.
+
+### Parameters and optional filtering
+
+The first three arguments are the positive acceptor and value counts
+and Veil's `maxBallot`. The standalone executable also takes state
+capacity and arena MiB. With `b = maxBallot + 2`, `a` acceptors, `v`
+values, `q` minimal quorums and `m` current messages, the per-parent
+row bound `b + b*v*2^a*q + 2*a*m` must be below `2^24`.
+
+By default assembly considers every action label. Adding `--filtered`
+to either build script writes a separate binary under `filtered/`.
+The [adapter](Lasso.c) then skips Phase 2a for ballot zero, ballots
+already proposed and ballots without replies covering a quorum. This
+uses only the current parent. [Filter.lean](Filter.lean) proves that
+these omissions preserve the ordered list, including multiplicity.
+[RuntimeFilter.lean](RuntimeFilter.lean) connects the numerical reply
+masks to that filter and bounds them by 64 bits. `paxos_lasso` proves
+that both label lists produce the same changes. Constructing the
+filtered list in C is an extra trust assumption.
 
 ## Full transition enumeration
 
