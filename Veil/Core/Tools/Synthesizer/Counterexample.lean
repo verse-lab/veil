@@ -130,6 +130,8 @@ def labelArgTerm (act p : Name) (ty : Term) (v : Option Json) : CommandElabM Ter
   let .ident _ _ s _ := ty.raw
     | throwError "IC3: action {act} has a parameter of unsupported type {ty}"
   let noValue := m!"IC3: label argument {p} of action {act} has no value in the model"
+  -- Imported action metadata qualifies built-in types with `_root_`.
+  let s := s.replacePrefix `_root_ .anonymous
   if s == ``Bool then
     let some (.bool b) := v | throwError "IC3: label argument {p} of action {act} has no Bool value"
     return ← if b then `(true) else `(false)

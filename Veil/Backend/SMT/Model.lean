@@ -48,14 +48,16 @@ unsafe def evalExprToDisplay (typeExpr : Expr) (valueExpr : Expr) : MetaM Json :
   let jsonExpr ← Meta.mkAppOptM ``Veil.Display.display #[some typeExpr, some displayInst, some valueExpr]
   Meta.evalExpr Json (mkConst ``Json) jsonExpr
 
-/-- Extract a Nat value from a Fin expression.
-    Handles `OfNat.ofNat α n inst` and `Fin.mk bound val proof` forms. -/
+/-- Read a finite index from a model. SMT represents an abstract enum member by
+a `Fin` and a natural-number action tag by a nonnegative `Int`. -/
 def extractFinValue (ctx : ModelContext) (e : Expr) : IO (Option Nat) :=
   runModelMeta ctx e fun e => do
     let e ← Meta.whnf e
     -- Check if it's a Nat literal directly
     if let .lit (.natVal n) := e then
       return some n
+    if e.isAppOfArity ``Int.ofNat 1 then
+      return ← Meta.getNatValue? e.appArg!
     let args := e.getAppArgs
     -- Check if it's OfNat.ofNat α n inst - value is at index 1
     if e.isAppOf ``OfNat.ofNat && args.size >= 2 then

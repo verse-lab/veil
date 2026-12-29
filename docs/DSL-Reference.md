@@ -276,6 +276,21 @@ action recv (sender n next : node) {
 }
 ```
 
+Each action has a label that carries its arguments, such as `Label.send n next`.
+Specifications with more than 244 actions use grouped labels internally. Use
+the same action names in `match` patterns, temporal properties, and symbolic
+traces. Both model checkers report the action name and its arguments. Symbolic
+action tags also retain their names at every size. For example, `reprStr ActionTag_IndT.send`
+produces `send`, and `Lean.toJson ActionTag_IndT.send` produces the JSON string
+`"send"`.
+
+**Known limitation for symbolic verification.** An action with an empty
+parameter type, such as `Fin 0`, contributes no label values. Veil can still
+construct a default label from another action. However, `any action` and
+`#updr` currently quantify the arguments of every action together. An empty
+type can therefore hide valid steps of other actions and make an invariant
+appear inductive. Avoid empty action parameter types in these queries.
+
 #### Procedures
 
 Internal helper routines that can be called from actions and other procedures,

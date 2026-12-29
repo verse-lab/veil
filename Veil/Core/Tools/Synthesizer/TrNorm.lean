@@ -121,6 +121,19 @@ def simpContextOf (tac : TSyntax `tactic) : TermElabM (Simp.Context × Simp.Simp
     pure (r.ctx, r.simprocs)
   x.run { elaborator := .anonymous } |>.run' { goals := [g.mvarId!] }
 
+/-- Split the representation down to its action constructors, composing the
+substitutions so each leaf proof sees the original label and context. -/
+private partial def actionCases (goal : MVarId) (label : FVarId)
+    (subst : FVarSubst := {}) : MetaM (Array CasesSubgoal) := do
+  let mut leaves := #[]
+  for branch in ← goal.cases label do
+    let subst := subst.append branch.subst
+    if branch.ctorName == some ``LabelSum.left || branch.ctorName == some ``LabelSum.right then
+      leaves := leaves ++ (← actionCases branch.mvarId branch.fields[0]!.fvarId! subst)
+    else
+      leaves := leaves.push { branch with subst }
+  return leaves
+
 /-- Build and add the two declarations. The definition is
 `fun sorts [insts] th st0 lbl st1 ↦ Label.casesOn lbl P₁ … Pₙ`, where `Pₐ` is
 `tr th st0 (Label.a args) st1` after the three `simp` passes of Veil's preprocessing; the theorem
@@ -153,7 +166,7 @@ def build (ctx : QueryCtx) (faultAt : Option String) : TermElabM Record := do
   let lblVar := xs[xs.size - 2]!
   let body := (mkAppN fn (xs.map mkFVar)).headBeta
   let mut proofs : Array (Name × Expr) := #[]
-  for sg in ← g.cases lblVar do
+  for sg in ← actionCases g lblVar do
     let pf ← sg.mvarId.withContext do
       let r ← normalize (sg.subst.apply body)
       sg.mvarId.assign r.expr
@@ -171,7 +184,7 @@ def build (ctx : QueryCtx) (faultAt : Option String) : TermElabM Record := do
   let eqMVar ← mkFreshExprMVar eqType
   let (ys, g) ← eqMVar.mvarId!.intros
   let lblY := ys[ys.size - 2]!
-  for sg in ← g.cases lblY do
+  for sg in ← actionCases g lblY do
     let some (_, pf) := proofs.find? (·.1 == sg.ctorName.getD .anonymous)
       | throwError "IC3: no normalized transition for constructor {sg.ctorName}"
     let args := (ys.filter (· != lblY)).map (sg.subst.apply <| mkFVar ·)
