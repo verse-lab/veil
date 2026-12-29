@@ -223,10 +223,10 @@ def parse_threads(text: str, option: str = "--threads"):
     return threads
 
 
-def thread_argv(threads: int, threshold: int, sub_steps: int):
+def thread_argv(threads: int, threshold: int):
     """Arguments of `ModelCheckerMain`: none for the sequential search, else
-    `numSubTasks thresholdToParallel numSubSteps`."""
-    return [] if threads == 1 else [str(threads), str(threshold), str(sub_steps)]
+    `numSubTasks thresholdToParallel`."""
+    return [] if threads == 1 else [str(threads), str(threshold)]
 
 
 def first_error(text: str, limit: int = 2000) -> str:
@@ -804,7 +804,6 @@ def parse_args():
                     help="comma-separated thread counts (default 1, or the session's with --resume)")
     ap.add_argument("--threshold", type=int, default=20,
                     help="thresholdToParallel of the parallel search, for more than one thread (default 20)")
-    ap.add_argument("--sub-steps", type=int, default=1, help="numSubSteps of the parallel search (default 1)")
     ap.add_argument("-r", "--repeat", type=int, default=None,
                     help="runs per spec and thread count (default 1, or the session's with --resume)")
     ap.add_argument("--free-memory", type=float, default=0, metavar="GB",
@@ -846,8 +845,8 @@ def parse_args():
         ap.error("paths are required (directories or .lean files)")
     if args.repeat is not None and args.repeat < 1:
         ap.error("--repeat must be at least 1")
-    if args.threshold < 0 or args.sub_steps < 1:
-        ap.error("--threshold must be non-negative and --sub-steps at least 1")
+    if args.threshold < 0:
+        ap.error("--threshold must be non-negative")
     if args.free_memory < 0 or args.cooldown < 0:
         ap.error("--free-memory and --cooldown must be non-negative")
     if not 0 <= args.min_free <= 100:
@@ -905,7 +904,7 @@ def main():
                   f"machine's memory; holding {most:g} GB", flush=True)
             args.free_memory = most
     meta = {"name": name, "command": sys.argv, "date": time.strftime("%Y-%m-%d %H:%M:%S"), "out": str(out),
-            "threads": args.threads, "threshold": args.threshold, "sub_steps": args.sub_steps,
+            "threads": args.threads, "threshold": args.threshold,
             "repeat": args.repeat, "run_timeout": args.run_timeout, "build_timeout": args.build_timeout,
             "bin_dir": str(bin_dir) if bin_dir else None, "free_memory_gb": args.free_memory,
             "cooldown_seconds": args.cooldown, "min_free_percent": args.min_free,
@@ -915,7 +914,7 @@ def main():
     if args.resume and results.get("meta"):
         # A resumed session keeps the settings it was started with; only record the resume.
         previous = results["meta"]
-        for key in ("threshold", "sub_steps", "run_timeout"):
+        for key in ("threshold", "run_timeout"):
             if previous.get(key) != meta[key]:
                 print(f"warning: --resume with a different {key} ({meta[key]}) than the session's "
                       f"({previous.get(key)}); the runs recorded earlier were made with the session's", flush=True)
@@ -1009,7 +1008,7 @@ def main():
             recorded = {(r["threads"], r["rep"]) for r in entry["runs"]}
             timed_out = {r["threads"] for r in entry["runs"] if r.get("timeout")}
             for threads in args.threads:
-                argv = thread_argv(threads, args.threshold, args.sub_steps)
+                argv = thread_argv(threads, args.threshold)
                 if threads in timed_out:
                     print(f"  t={threads}: timed out in the earlier session; not repeated", flush=True)
                     continue

@@ -118,7 +118,7 @@ def print_header(results: dict, run: str):
     print(f"system {meta.get('cpu') or meta.get('machine')}, {meta.get('cpus')} CPUs, "
           f"{fmt((meta.get('memory_bytes') or 0) / MB / 1024 if meta.get('memory_bytes') else None, '{:.0f}')} GB, "
           f"{meta.get('platform')}; {meta.get('date')}")
-    print(f"threads {meta.get('threads')}, thresholdToParallel {meta.get('threshold')}, numSubSteps {meta.get('sub_steps')}, "
+    print(f"threads {meta.get('threads')}, thresholdToParallel {meta.get('threshold')}, "
           f"{meta.get('repeat')} run(s) per spec and thread count, run timeout {meta.get('run_timeout')}s")
     # The options that acted before the runs, when the session started and when it was resumed
     for when, settings in [("", meta)] + [(f" (resumed {r.get('date')})", r) for r in meta.get("resumed", [])]:
