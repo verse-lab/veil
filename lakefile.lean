@@ -1,16 +1,16 @@
 import Lake
 open Lake DSL System
 
-require smt from git "https://github.com/verse-lab/lean-smt.git" @ "7b2760192b0371b7d1f435baec3ae34e29151073"
-require Loom from git "https://github.com/verse-lab/loom.git" @ "9652dc9c5f1bacb6346ccb4ea4eb35e741e87c85"
-require VerifiedHAMT from git "https://github.com/verse-lab/VerifiedHAMT.git" @ "d70e672ab25429ae28c334823d5aa947b740cf5a"
-require Lasso from git "https://github.com/verse-lab/Lasso.git" @ "221eed6f68db435a6336282cb78134ffa5bc0e6b"
-require lentil from git "https://github.com/verse-lab/Lentil.git" @ "9659a16e2b4e1c234644e2ac930733b3841d1aec"
+require smt from git "https://github.com/verse-lab/lean-smt.git" @ "ddaf67c7dc38d8582457793bc816b17f342e108b"
+require Loom from git "https://github.com/verse-lab/loom.git" @ "4bf6793d608aa8a8e3e80a05a8fa715826992095"
+require VerifiedHAMT from git "https://github.com/verse-lab/VerifiedHAMT.git" @ "ae1228fbc4b73c035b367616933dda7ad5884c8f"
+require Lasso from git "https://github.com/verse-lab/Lasso.git" @ "2a35313facd64b0a9052ea744b61b72a8f8d6fbf"
+require lentil from git "https://github.com/verse-lab/Lentil.git" @ "404150e925f860d3f044aa797abcfe3a543178b8"
 
-require batteries from git "https://github.com/leanprover-community/batteries" @ "v4.36.0"
-require aesop from git "https://github.com/leanprover-community/aesop" @ "v4.36.0"
+require batteries from git "https://github.com/leanprover-community/batteries" @ "v4.37.0"
+require aesop from git "https://github.com/leanprover-community/aesop" @ "v4.37.0"
 
-require proofwidgets from git "https://github.com/leanprover-community/ProofWidgets4" @ "2f0f3520daeac2d9310ff25b7a877a0e5cdaa203"
+require proofwidgets from git "https://github.com/leanprover-community/ProofWidgets4" @ "b73b2425e20b658d63cd5ae2ed30be6348834470"
 
 package veil where
   preferReleaseBuild := true

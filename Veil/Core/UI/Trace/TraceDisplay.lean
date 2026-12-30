@@ -74,7 +74,7 @@ open Lean Elab Command in
 def elabDisplayTraceCmd : CommandElab := fun
   | stx@`(#displayTrace $trace) => do
     let t ← `(jsx%{<ProofWidgets.TraceDisplayViewer result={$trace} />})
-    let html ← ← liftTermElabM <| ProofWidgets.HtmlCommand.evalCommandMHtml <| ← ``(HtmlEval.eval $t)
+    let html ← ← liftTermElabM <| ProofWidgets.HtmlCommand.evalCommandMHtml <| ← ``((pure $t : CommandElabM ProofWidgets.Html))
     liftCoreM <| Widget.savePanelWidgetInfo
       (hash HtmlDisplayPanel.javascript)
       (return json% { html: $(← rpcEncode html) })
