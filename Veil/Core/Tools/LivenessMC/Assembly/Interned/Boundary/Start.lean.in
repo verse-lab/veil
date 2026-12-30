@@ -1,0 +1,149 @@
+module
+
+public import BoundaryState
+public import StartMemory
+public import RootsProof
+public import StackCaller
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@
+open GenericLasso.Interned.Boundary GenericLace.Native Lasso PassImage Roots Push
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
+
+private theorem read_flags {p : W} {f : Fields} {m : Mem 64} {R : Mem 64 → Prop}
+    (mem : (Start.flags p f ⋆ R) m) :
+    Cell (p+40) f.framesEnd m ∧ Cell (p+48) f.next m ∧ Cell (p+56) f.liveEnd m := by
+  rw [Start.flags, sep_assoc, sep_assoc] at mem
+  refine ⟨⟨_, mem⟩, ?_⟩
+  rw [sep_comm_l] at mem
+  refine ⟨⟨_, mem⟩, ?_⟩
+  rw [sep_comm_l _ (wordAt (p+56) _), sep_comm_l _ (wordAt (p+56) _)] at mem
+  exact ⟨_, mem⟩
+
+/-- A fresh key reaches the ABI epilogue after the actual stack call,
+or the capacity checks report FULL without touching either stack.
+The incoming mask is the edge label for children and zero for roots. -/
+theorem linked_push_body (b : Start σ) (v : b.Valid) (q : σ) (marks : Std.HashSet Nat)
+    (inDomain : q ∈ b.domain) (fresh : liveStatusOfP b.aux.liveIndex b.aux.dead q = .unknown)
+    (ra : Int64) (phase top : W) (R : Mem 64 → Prop) (t u : MachineData)
+    (active : Active t ra b.pass phase top b.frame (b.request R) u)
+    (ptr : u.regs.@LOW@.toBitVec = b.l.ptr q)
+    (bits : u.regs.@ALIVE@.toBitVec = BitVec.ofNat 64 (marksToBitmask marks)) :
+    Eventually (step1 code.toExecutable) (fun z =>
+      z.pc = code.toExecutable.addrOf @pc:pass_return@ ∧
+      Active t ra b.pass phase top b.frame (b.inserted q marks R) z.data ∧
+      RetU64 z.data (if b.room then 1 else 4))
+      ⟨u, code.toExecutable.addrOf @pc:pass_push@⟩ := by
+  obtain ⟨hu, mem⟩ := inside_iff.mp active
+  let save := saveArea t ra b.pass phase top
+  by_cases room : b.room
+  · have push := (linked_push_entry b.l b.domain b.aux q marks b.spare v.nd inDomain fresh
+      v.succs v.opts v.small b.pass b.frame b.fields v.frame v.slot v.size room.1 room.2 (save ⋆ R)).2
+    rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at push
+    simp only [Start.inserted, ite_eq_left room]
+    refine eventually_weaken _ _ _ _ ?_ (push u (hu.ready ⟨hu.ctx, hu.top, ptr, bits, ?_⟩))
+    · rintro ⟨z, pc⟩ ⟨ret, out⟩
+      obtain ⟨hz, value, updated⟩ := hu.afterCall out
+      refine ⟨ret, inside_iff.mpr ⟨hz, ?_⟩, value⟩
+      dsimp only at hz updated
+      rw [hu.spill_eq hz]
+      simpa only [save, spill, emp_sep, sep_assoc, sep_comm, sep_comm_l] using updated
+    · simpa only [Start.request, Start.spareAt, ite_eq_left room, save, spill, emp_sep,
+        sep_assoc, sep_comm, sep_comm_l] using mem
+  · have full : b.frame = b.fields.framesEnd ∨ b.fields.next = b.fields.liveEnd := by
+      by_cases noFrame : b.frame = b.fields.framesEnd
+      · exact Or.inl noFrame
+      exact Or.inr (Classical.byContradiction fun h => room ⟨noFrame, h⟩)
+    have fail := (linked_push_full b.pass b.frame b.fields.framesEnd b.fields.next
+      b.fields.liveEnd full).2
+    rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at fail
+    have flags : (Start.flags b.pass b.fields ⋆
+        (GenericLasso.Interned.Stack.stackAt b.l b.domain b.aux ⋆
+          (spill u ⋆ (save ⋆ R)))) u.dmem := by
+      simpa only [Start.request, Start.spareAt, ite_eq_right room, save,
+        sep_assoc, sep_comm, sep_comm_l] using mem
+    have reads := read_flags flags
+    simp only [Start.inserted, ite_eq_right room]
+    refine eventually_weaken _ _ _ _ ?_ (fail u ⟨hu.ctx, hu.top, reads.1, fun _ => reads.2⟩)
+    rintro ⟨z, pc⟩ ⟨ret, out⟩
+    obtain ⟨hz, value, same⟩ := hu.afterNoCall out
+    refine ⟨ret, inside_iff.mpr ⟨hz, ?_⟩, value⟩
+    rw [hu.spill_eq hz, same]
+    exact mem
+
+/-- Starting at a root cursor, skip known roots and either exhaust the
+list, push the first fresh key with empty incoming marks, or report a
+capacity failure. The stored frame may differ from the current frame
+when this block is entered following a flush. -/
+theorem linked_root_body (b : Start σ) (v : b.Valid) (ra : Int64) (phase top : W)
+    (R : Mem 64 → Prop) (t s : MachineData)
+    (active : Active t ra b.pass phase top b.frame (b.before R) s) :
+    Eventually (step1 code.toExecutable)
+      (Exit t ra b.pass phase top b.frame b.result (b.after R))
+      ⟨s, code.toExecutable.addrOf @pc:pass_root@⟩ := by
+  obtain ⟨hs, mem⟩ := inside_iff.mp active
+  let save := saveArea t ra b.pass phase top
+  let F := spill s ⋆ (save ⋆ R)
+  have input : cursor b.pass b.base b.stop (b.payload F) s.dmem := by
+    simpa only [Start.before, Start.payload, cursor, F, save, sep_assoc, sep_comm, sep_comm_l] using mem
+  have roots := (linked_roots b.aux b.l.ptr b.roots v.bound b.pass b.base b.stop (b.payload F)
+    (b.readable v F)).2 s hs.ctx input
+  refine eventually_trans _ _ _ _ roots ?_
+  rintro ⟨u, pc⟩ ⟨fr, _, cur, picked⟩
+  dsimp only at fr cur picked
+  have hu := hs.frame fr
+  change cursor b.pass b.advanced b.stop (b.payload F) u.dmem at cur
+  unfold F at cur
+  rw [← hs.spill_eq hu] at cur
+  cases choice : b.selected with
+  | none =>
+    simp only [show choose b.aux b.roots = _ from choice, Option.map_none] at picked
+    simp only [Start.result, Start.after, choice]
+    refine .done _ ⟨inside_iff.mpr ⟨hu, ?_⟩, Or.inr (Or.inl ⟨picked, rfl⟩)⟩
+    simpa only [Start.payload, cursor, save, sep_assoc, sep_comm, sep_comm_l] using cur
+  | some q =>
+    simp only [show choose b.aux b.roots = _ from choice, Option.map_some] at picked
+    obtain ⟨hpc, ptr, zero⟩ := picked
+    subst pc
+    obtain ⟨inDomain, fresh⟩ := b.selected_fresh v q choice
+    let extra := cursor b.pass b.advanced b.stop (b.arrayAt ⋆ R)
+    have ready : Active t ra b.pass phase top b.frame (b.request extra) u := by
+      refine inside_iff.mpr ⟨hu, ?_⟩
+      refine Eq.mp (congrArg (fun P : Mem 64 → Prop => P u.dmem) ?_) cur
+      unfold Start.payload Start.request extra cursor save
+      ac_rfl
+    have enter := linked_push_body b v q ∅ inDomain fresh ra phase top extra t u ready ptr
+      (by simpa [marksToBitmask] using zero)
+    have after : b.after R = b.inserted q ∅ extra := by
+      simp only [Start.after, choice, Start.inserted]
+      split
+      · simp only [marksToBitmask, Std.HashSet.toList_empty, List.foldl_nil,
+          show BitVec.ofNat 64 0 = 0 by rfl, extra, cursor]
+        ac_rfl
+      · unfold Start.payload Start.request extra cursor
+        ac_rfl
+    simp only [Start.result, choice, after]
+    refine eventually_weaken _ _ _ _ ?_ enter
+    exact fun _ ⟨pc, active, value⟩ => ⟨active, Or.inl ⟨pc, value⟩⟩
+
+/-- Entire first call to the linked Lasso pass, including the actual
+ABI entry, the root loop, the nested push if needed and ABI return. -/
+theorem linked_start (b : Start σ) (v : b.Valid) (ra : Int64) (R : Mem 64 → Prop) :
+    encoding code = some bytes ∧
+    CallSpec code "lasso_pass" ra
+      (fun t => @ABI@.Call 32 (header b.pass 0 b.frame ⋆ b.before R) ra t ∧ ArgU64 t b.pass)
+      (fun t s => @ABI@.Ret 32 (header b.pass b.result b.frame ⋆ b.after R) ra t s ∧ RetU64 s b.result)
+      (by decide) := by
+  exact linked_pass ra b.pass 0 b.frame b.frame b.result (b.before R) (b.after R)
+    (linked_root_body b v ra 0 b.frame R)
+
+#print axioms linked_start
+end GenericLasso.Interned.@ARCH@

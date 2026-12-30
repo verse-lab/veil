@@ -1,0 +1,171 @@
+module
+
+public import Maps
+public import MapsImage
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.MapsRun
+open GenericLace.Native Maps MapsImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+structure Cursor where
+  src : W
+  ptr : W
+  dst : W
+  count : Nat
+  ok : W
+
+abbrev At (s : MachineData) (b : Cursor) (m : Mem 64) (i : Nat) (t : MachineState) :=
+  t.pc = code.toExecutable.addrOf i ∧ t.data.dmem = m ∧
+  GenericLace.Native.@ISA@.frame s t.data ∧ t.data.regs.@R0@.toBitVec = b.src ∧
+  t.data.regs.@R1@.toBitVec = .ofNat 64 b.count ∧ t.data.regs.@R2@.toBitVec = b.ptr ∧
+  t.data.regs.@R3@.toBitVec = b.dst ∧ t.data.regs.@R8@.toBitVec = b.ok
+
+abbrev Ready (s : MachineData) (b : Cursor) (m : Mem 64) (i : Nat) (y : Slot) (t : MachineState) :=
+  At s b m i t ∧ t.data.regs.@R4@.toBitVec = y.acc ∧ t.data.regs.@R5@.toBitVec = y.maximum ∧
+    t.data.regs.@R6@.toBitVec = y.prior ∧ t.data.regs.@R7@.toBitVec = y.value
+
+abbrev Run (t : MachineState) (P : MachineState → Prop) := Eventually (step1 code.toExecutable) P t
+
+variable {s : MachineData} {b : Cursor} {m : Mem 64} {t : MachineState}
+
+private theorem previous (x : Slot) (max : W) (slot : ReadSlot b.src x m)
+    (state : At s b m @pc:maps_old@ t) (key : t.data.regs.@R4@.toBitVec = x.acc)
+    (high : t.data.regs.@R5@.toBitVec = max) :
+    Run t (Ready s b m @pc:maps_check@ {x with maximum := max}) := by
+  rcases t with ⟨a,pc⟩
+  rcases state with ⟨here,hm,fr,hp,hn,ht,hd,ok⟩
+  dsimp only at here hm hp key high
+  subst pc m
+  obtain ⟨_,_,⟨_,prior⟩,⟨_,val⟩⟩ := slot
+  unfold Run
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact prior
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact val
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  tactic =>
+  refine .done _ ⟨⟨rfl,rfl,fr,hp,hn,ht,hd,ok⟩,key,high,?_,?_⟩
+  all_goals simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+private theorem copy (x : Slot) (slot : ReadSlot b.src x m)
+    (state : At s b m @pc:maps_copy@ t) (key : t.data.regs.@R4@.toBitVec = x.acc) :
+    Run t (Ready s b m @pc:maps_check@ x) := by
+  rcases t with ⟨a,pc⟩
+  rcases state with ⟨here,hm,fr,hp,hn,ht,hd,ok⟩
+  dsimp only at here hm hp key
+  subst pc m
+  obtain ⟨_,read⟩ := slot.2.1
+  unfold Run
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact read
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine previous x x.maximum slot ⟨rfl,rfl,fr,hp,hn,ht,hd,ok⟩ key ?_
+  simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+theorem compute (x : Slot) (op : Row) (slot : ReadSlot b.src x m) (row : ReadRow b.ptr op m)
+    (nz : BitVec.ofNat 64 b.count ≠ 0) (state : At s b m @pc:maps_loop@ t) :
+    Run t (Ready s b m @pc:maps_check@ (applyRow op x)) := by
+  rcases t with ⟨a,pc⟩
+  rcases state with ⟨here,hm,fr,hp,hn,ht,hd,ok⟩
+  dsimp only at here hm hp hn ht
+  subst pc m
+  obtain ⟨_,read⟩ := slot.1
+  obtain ⟨⟨_,tag⟩, ⟨_,bal⟩, ⟨_,owner⟩, _, ⟨_,val⟩⟩ := row
+  have nonzero : a.regs.@R1@.toBitVec ≠ 0 := hn.symm ▸ nz
+  unfold Run
+  sym only => kstep @{2|1}@; tactic =>
+  rename_i n@{ _|}@
+  simp only [show (n == @{BitVec.zero 64|0}@) = false by
+    simp (config := {zetaDelta := true}) @{[BitVec.zero]|}@; exact nonzero, Bool.false_eq_true, ite_false]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact read
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ht]; exact tag
+  case h_len => exact Int.toBytes_length _ _
+  kstep @{2|1}@
+  tactic =>
+  rename_i kind@{ _|}@
+  have reset : (kind == @{BitVec.zero 64|0}@) = true ↔ op.tag = 0 := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl@{, BitVec.zero|}@]
+  simp only [reset, applyRow]
+  split
+  · sym only =>
+    kstep 3
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [ht]; exact val
+    case h_len => exact Int.toBytes_length _ _
+    kstep 0
+    tactic =>
+    refine .done _ ⟨⟨rfl,rfl,fr,hp,hn,ht,hd,ok⟩,?_,rfl,rfl,?_⟩
+    all_goals simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ht]; exact owner
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i cmp@{ _|}@
+  have other : @{(!(cmp == BitVec.zero 64))|(cmp != 0)}@ = true ↔ x.acc ≠ op.acc := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      @{BitVec.zero, BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@]
+  simp only [other]
+  split
+  · sym only => kstep 0; tactic =>
+    refine copy x slot ⟨rfl,rfl,fr,hp,hn,ht,hd,ok⟩ ?_
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  sym only => kstep 2; tactic =>
+  rename_i v@{ _|}@
+  have vote : (v == @{BitVec.zero 64|0}@) = true ↔ op.tag = 4 := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      BitVec.sub_eq_iff_eq_add@{, BitVec.zero|}@]
+  simp only [vote]
+  split
+  · sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [ht]; exact bal
+    case h_len => exact Int.toBytes_length _ _
+    kstep 2
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [ht]; exact val
+    case h_len => exact Int.toBytes_length _ _
+    kstep 0
+    tactic =>
+    refine .done _ ⟨⟨rfl,rfl,fr,hp,hn,ht,hd,ok⟩,?_,?_,?_,?_⟩
+    all_goals simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  sym only => kstep 2; tactic =>
+  rename_i c@{ _|}@
+  have plain : @{(!(c == BitVec.zero 64))|(c != 0)}@ = true ↔ op.tag ≠ 3 := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      BitVec.sub_eq_iff_eq_add@{, BitVec.zero|}@]
+  by_cases keep : op.tag ≠ 3
+  · simp only [plain, ite_eq_right keep, ite_eq_left keep]
+    sym only => kstep 0; tactic =>
+    refine copy x slot ⟨rfl,rfl,fr,hp,hn,ht,hd,ok⟩ ?_
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  simp only [plain, ite_eq_right keep, ite_eq_left (Classical.byContradiction keep)]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ht]; exact bal
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  tactic =>
+  refine previous x op.bal slot ⟨rfl,rfl,fr,hp,hn,ht,hd,ok⟩ ?_ ?_
+  all_goals simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+end PaxosNative.@ISA@.MapsRun

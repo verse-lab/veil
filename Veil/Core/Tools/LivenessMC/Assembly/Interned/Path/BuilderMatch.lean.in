@@ -1,0 +1,119 @@
+module
+
+public import PathBuilderExpand
+public import WitnessMatch
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path.Build
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Stitch
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+open GenericLasso.Interned.Stack (endAt)
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
+  (d : Network σ) (req : Request σ) (stamp : W) (x : Control)
+
+def Tested (c : Cursor) (b : Buffer σ) (v : σ) (R : Region) : Goal :=
+  fun a s => ∃ src selected,
+    Loc d req stamp x src selected (c.answer (req.target d.g v)) b R a s ∧
+    (req.target d.g v → d.selected req v src selected (a.frame d.p))
+
+theorem linked_reconstruct_match (old src : W) (c : Cursor) (b : Buffer σ)
+    (v : σ) (R : Region) (a : Activation) (mark : σ → MarkSet) (need : MarkSet)
+    (xs : List σ) (short : xs.length < 2 ^ 64) (addr left right : W)
+    (held : ∃ T, a.frame d.p = row d.ptr mark addr xs ⋆ T) :
+    let r := probe mark need xs addr left right
+    (BitVec.ofNat 64 r.2 ≠ 0 ↔ req.target d.g v) →
+    (req.target d.g v → d.selected req v src r.1 (a.frame d.p)) →
+    ∀ s, ProbeReady (a.caller d.p) req.phase addr xs.length need left right
+      (store d req stamp x src old c b (R ⋆ a.frame d.p)) s →
+      Eventually (step1 code.toExecutable) (Tested d req stamp x c b v R a) s := by
+  intro r ok good s start
+  let k := a.caller d.p
+  let body := fun u => store d req stamp x src u c b (R ⋆ a.frame d.p)
+  have cut : ∃ T, ∀ u, body u = wordAt (k.base+176) u ⋆ (row d.ptr mark addr xs ⋆ T) := by
+    obtain ⟨T,eq⟩ := held
+    let other := wordAt (d.p+24) src ⋆ (x.atMem (d.p+88) ⋆ (fixed d stamp ⋆ (R ⋆ T)))
+    refine ⟨owned d.p (d.search req stamp) c b other,?_⟩
+    intro u
+    unfold body store fields other owned Bfs.buffer Bfs.storage
+    rw [eq,show k.base = d.p from rfl]
+    ac_rfl
+  have work : Eventually (step1 code.toExecutable)
+      (BfsReady k req.phase (.answer (req.target d.g v)) (body r.1)) s := by
+    obtain ⟨T,eq⟩ := cut
+    change ProbeReady _ _ _ _ _ _ _ (body old) s at start
+    rw [eq] at start ⊢
+    exact linked_reconstruct_probe k req.phase d.ptr mark need xs short addr left right old _
+      T ok s start
+  refine eventually_trans _ _ _ _ work ?_
+  intro u here
+  refine eventually_trans _ _ _ _ (answer k req.phase (d.search req stamp) c b
+    (fields d stamp x src r.1 (R ⋆ a.frame d.p)) (req.target d.g v) u here) ?_
+  intro z finish
+  exact .done _ ⟨src,r.1,finish,good⟩
+
+theorem compare (src old : W) (c : Cursor) (b : Buffer σ) (v dst : σ) (R : Region)
+    (a : Activation) (known : v ∈ d.g.scc) (target : dst ∈ d.g.scc)
+    (eq : req.target d.g v = (v == dst)) (which : req.phase = 3 ∨ req.phase = 4) :
+    ∀ s, compared (a.caller d.p) req.phase (d.ptr v) (d.ptr dst)
+        (store d req stamp x src old c b (R ⋆ a.frame d.p)) s →
+      Eventually (step1 code.toExecutable) (Tested d req stamp x c b v R a) s := by
+  intro s ready
+  refine eventually_trans _ _ _ _ (equal _ _ _ _ _ s ready) ?_
+  have test := equal_probe d.ptr v dst (d.unique v known dst target) (d.nonzero dst target)
+  rw [←eq] at test
+  refine linked_reconstruct_match d req stamp x old src c b v R a (fun _ => ∅) ∅ []
+    (by simp) 0 (d.ptr v) (d.ptr dst) ⟨a.frame d.p,by simp [row,emp_sep]⟩ test ?_
+  intro _
+  cases req <;> first | trivial | simp [Request.phase] at which
+
+theorem replyMatch (old : W) (c : Cursor) (b : Buffer σ) (R : Region)
+    (v : σ) (known : v ∈ d.g.scc) (ready : req.ready d.g d.ptr x)
+    (valid : req.valid d.g) (which : Network.fromRow req)
+    (addr : W) (extra : Region) (t : MachineData) (ra : Int64) (nz : rowAddresses d.g v addr) :
+    let a := supplied d.g d.ptr 1 req.phase v addr extra t ra
+    a.Called d.p (wordAt (d.p+24) (d.ptr v) ⋆ rest d req stamp x old c b R) →
+    Eventually (step1 code.toExecutable) (Tested d req stamp x c b v R a) (entry t) := by
+  intro a call
+  refine eventually_trans _ _ _ _ (a.activate d.p call) ?_
+  rintro ⟨u,pc⟩ ⟨hpc,live⟩
+  dsimp only at hpc live
+  subst pc
+  let k := a.caller d.p
+  let body := store d req stamp x (d.ptr v) old c b (R ⋆ a.frame d.p)
+  let xs := (d.g.succs v).toList
+  have held : ∃ T, a.frame d.p = row d.ptr (d.g.labels v) addr xs ⋆ T := by
+    dsimp only [a,supplied,Activation.frame,Activation.dataAt,input,orderedRow,xs]
+    repeat rw [sep_comm_l _ (row _ _ _ _)]
+    exact ⟨_,rfl⟩
+  obtain ⟨ok,good⟩ := d.test_row req which valid v known addr nz _ held
+  refine eventually_trans _ _ _ _ ?_ (linked_reconstruct_match d req stamp x old (d.ptr v) c b v
+    R a _ req.mask xs (d.degree v known) addr (if req.phase = 1 then 0 else d.ptr v) 0 held ok good)
+  rw [←split] at live
+  have cut : ∃ T, body = input k addr xs.length
+      (wordAt (k.base+24) (d.ptr v) ⋆ (x.atMem (k.base+88) ⋆ T)) := by
+    dsimp only [body,store,fields,owned,Bfs.buffer,Bfs.storage,a,supplied,Activation.frame,
+      Activation.dataAt,input,k,Activation.caller,xs]
+    repeat rw [sep_comm_l _ (x.atMem _)]
+    repeat rw [sep_comm_l _ (wordAt (d.p+24) _)]
+    repeat rw [sep_comm_l _ (wordAt (d.p+16) _)]
+    repeat rw [sep_comm_l _ (wordAt (d.p+8) _)]
+    exact ⟨_,rfl⟩
+  obtain ⟨T,eq⟩ := cut
+  change k.Live req.phase body u at live
+  change Eventually _ (ProbeReady k _ _ _ _ _ _ body) _
+  rw [eq] at live ⊢
+  obtain ⟨low,high⟩ := d.rowMask req which ready
+  exact linked_reconstruct_replies k req.phase addr xs.length x _ low high (d.ptr v) T u live
+
+end GenericLasso.Interned.@ARCH@.Path.Build

@@ -1,0 +1,11 @@
+theorem frame_l {t s : MachineData} (h : GenericLace.Native.@ISA@.frame t s) :
+    s.regs.@L@ = t.regs.@L@ := @{h.2.2.2.2.2.1|h.2.2.2.2.1}@
+
+theorem frame_v {t s : MachineData} (h : GenericLace.Native.@ISA@.frame t s) :
+    s.regs.@V@ = t.regs.@V@ := @{h.2.2.2.2.2.2.1|h.2.2.2.2.2.1}@
+
+theorem frame_q {t s : MachineData} (h : GenericLace.Native.@ISA@.frame t s) :
+    s.regs.@Q@ = t.regs.@Q@ := @{h.2.2.2.2.2.2.2|h.2.2.2.2.2.2.1}@
+
+theorem frame_c {t s : MachineData} (h : GenericLace.Native.@ISA@.frame t s) :
+    s.regs.@C@ = t.regs.@C@ := @{h.2.2.2.1|h.2.2.2.2.2.2.2.1}@

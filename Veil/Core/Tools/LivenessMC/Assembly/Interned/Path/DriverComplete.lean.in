@@ -1,0 +1,117 @@
+module
+
+public import PathDriverInvoke
+public import WitnessPlan
+import all Lasso.SCC.StreettPrune
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Validate
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+namespace Driver
+open GenericLasso.Interned.Boundary
+
+variable {σ : Type u} {L : Type w} [BEq σ] [Inhabited σ] (j : Job σ L) (p : W)
+
+def entry (t : MachineData) : MachineState := ⟨t,code.toExecutable.addrOf @pc:lasso_report@⟩
+
+def Called (phase : W) (x : Walker) (a : Answer) (R : Region) (t : MachineData) (ra : Int64) :=
+  @ABI@.Call 32 (header p phase phase ⋆ j.body p x a R) ra t ∧ ArgU64 t p
+
+def Returned (out : Validate.Output) (a : Answer) (R : Region) (t : MachineData) (ra : Int64)
+    (u : MachineState) :=
+  u.pc = ra ∧ @ABI@.Ret 32 (header p out.code out.phase ⋆ j.body p out.x a R) ra t u.data ∧
+  RetU64 u.data out.code
+
+/-- Only edge-label requests cross the report ABI. Everything else,
+including switching to the loop and the final selector call, executes
+as Kraken steps in this one image. -/
+inductive Execution (verdict : Bool) : Region → MachineData → Int64 → MachineState → Prop
+  | step {t ra u ext} (post : MachineState → Prop)
+      (run : step1 code.toExecutable u post)
+      (rest : ∀ z, post z → Execution verdict ext t ra z) : Execution verdict ext t ra u
+  | done {t ra u x a ext}
+      (same : x.code = if verdict then 4 else 0)
+      (ret : Returned j p x a ext t ra u) : Execution verdict ext t ra u
+  | ask {t ra u x a ext phase} (src dst : σ)
+      (which : phase = 1 ∨ phase = 2) (edge : (src,dst) ∈ j.edges phase)
+      (source : ∃ T, j.walkAt phase = wordAt (x.cur.head-8) (j.ptr src) ⋆ T)
+      (target : x.cur.probe = j.ptr dst)
+      (ret : Returned j p ⟨phase,phase,x⟩ a ext t ra u)
+      (reply : ∀ extra t' ra', Called j p phase x
+          (answer j.s (j.closing phase) (src,dst)) extra t' ra' →
+        Execution verdict extra t' ra' (entry t')) : Execution verdict ext t ra u
+
+variable {j p} {t : MachineData} {ra : Int64} {verdict : Bool}
+
+omit [Inhabited σ] in
+theorem Execution.chain {ext : Region} {u : MachineState} {post : MachineState → Prop}
+    (run : Eventually (step1 code.toExecutable) post u)
+    (rest : ∀ z, post z → Execution j p verdict ext t ra z) :
+    Execution j p verdict ext t ra u := by
+  induction run with
+  | done z hit => exact rest z hit
+  | step z mid one _ ih => exact .step mid one ih
+
+variable [LawfulBEq σ]
+
+theorem execute (valid : j.Valid) {phase : W} {x : Walker} {a : Answer} {ext : Region}
+    (plan : j.Plan verdict phase x a)
+    (call : Called j p phase x a ext t ra) :
+    Execution j p verdict ext t ra (entry t) := by
+  induction plan generalizing t ra ext with
+  | done step same =>
+    have run := (linked_report_invoke j valid step p ext ra).2
+    rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl] at run
+    exact Execution.chain (run t call) (fun _ ret => .done same ret)
+  | ask step which edge source target _ ih =>
+    have run := (linked_report_invoke j valid step p ext ra).2
+    rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl] at run
+    exact Execution.chain (run t call)
+      (fun _ ret => .ask _ _ which edge source target ret (fun _ _ _ reply => ih reply))
+
+end Driver
+
+open Driver
+
+/-- The entire validation driver terminates. Its only model dependency is
+the ability to answer the requested edges in the snapshot. -/
+theorem linked_report {σ : Type u} {L : Type w} [BEq σ] [Hashable σ] [LawfulBEq σ] [Inhabited σ]
+    (j : Job σ L) (valid : j.Valid) (p : W) :
+    encoding code = some bytes ∧
+    ∀ x a ext t ra, Called j p 0 x a ext t ra →
+      Execution j p (j.s.passes j.stem j.loop) ext t ra (entry t) := by
+  refine ⟨encoded,?_⟩
+  intro x a ext t ra call
+  have eq := Bool.eq_iff_iff.mpr (j.accepted_iff.trans (valid_iff j.s valid.fit _ _))
+  rw [←eq]
+  exact execute valid (j.ready valid x a) call
+
+/-- Given the cycle produced by the stitching routine, the reported
+result is the exact Lean constructor and witness, including the anchor
+prepended to the cycle on a successful return. -/
+theorem linked_buildResult {σ : Type u} {L : Type w} [BEq σ] [Hashable σ] [LawfulBEq σ]
+    [LawfulHashable σ] [Inhabited σ] (j : Job σ L) (valid : j.Valid) (p : W)
+    (cycle : j.loop = j.s.cycle) (explored : Nat) :
+    encoding code = some bytes ∧
+    ∃ verdict : Bool,
+      (∀ x a ext t ra, Called j p 0 x a ext t ra →
+        Execution j p verdict ext t ra (entry t)) ∧
+      buildResult j.s.cs j.s.cycGraph j.s.succs j.s.edgeMarks j.s.starts j.s.wit j.s.options
+          j.s.anchor j.stem explored =
+        if verdict then .nonEmpty j.stem (j.s.anchor :: j.loop) else .empty explored := by
+  obtain ⟨enc,run⟩ := linked_report j valid p
+  refine ⟨enc,_,run,?_⟩
+  rw [cycle,j.s.result_eq,Stitch.Snapshot.result]
+
+end GenericLasso.Interned.@ARCH@.Path

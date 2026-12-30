@@ -1,0 +1,268 @@
+module
+
+public import PassImage
+public import Select
+import Kraken.X64.Sep
+import Kraken.Tactics
+
+@[expose] public section
+
+namespace GenericLasso.Interned.X64
+open GenericLace.Native Kraken.X64 Kraken.X64.SysV Kraken.X64.Stack Std.ExtHashMap
+open PassImage Select
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+private def LiveLoop (orig : MachineData) (p : W) (n m : Nat) (c a seen good : W)
+    (s : MachineState) : Prop :=
+  s.pc = (Kraken.Layout.apply code layout.toLayout).addrOf @pc:select_live@ ∧
+  s.data.dmem = orig.dmem ∧ GenericLace.Native.X64.frame orig s.data ∧
+  s.data.regs.rdi.toBitVec = p ∧ s.data.regs.rsi.toBitVec = .ofNat 64 n ∧
+  s.data.regs.rdx.toBitVec = .ofNat 64 m ∧ s.data.regs.rcx.toBitVec = c ∧
+  s.data.regs.r8.toBitVec = a ∧ s.data.regs.r9.toBitVec = seen ∧ s.data.regs.r10.toBitVec = good
+
+private def GroupLoop (orig : MachineData) (p : W) (m : Nat) (c a good sel : W)
+    (s : MachineState) : Prop :=
+  s.pc = (Kraken.Layout.apply code layout.toLayout).addrOf @pc:select_group@ ∧
+  s.data.dmem = orig.dmem ∧ GenericLace.Native.X64.frame orig s.data ∧
+  s.data.regs.rdi.toBitVec = p ∧ s.data.regs.rdx.toBitVec = .ofNat 64 m ∧
+  s.data.regs.rcx.toBitVec = c ∧ s.data.regs.r8.toBitVec = a ∧
+  s.data.regs.r10.toBitVec = good ∧ s.data.regs.rax.toBitVec = sel
+
+private def Finished (orig : MachineData) (r : W × Nat) (s : MachineState) : Prop :=
+  s.pc = (Kraken.Layout.apply code layout.toLayout).addrOf @pc:select_done@ ∧
+  s.data.dmem = orig.dmem ∧ GenericLace.Native.X64.frame orig s.data ∧
+  s.data.regs.rax.toBitVec = r.1 ∧ s.data.regs.rdx.toBitVec = .ofNat 64 r.2
+
+private theorem liveStep (orig : MachineData) (p : W) (n m : Nat) (c a seen good need bit : W)
+    (short : n + 1 < 2^64) (hneed : Cell p need orig.dmem) (hbit : Cell (p+8) bit orig.dmem)
+    (s : MachineState) (inv : LiveLoop orig p (n+1) m c a seen good s) :
+    Eventually (step1 (Kraken.Layout.apply code layout.toLayout))
+      (LiveLoop orig (p+16) n m c a seen (if need &&& seen = need then good ||| bit else good)) s := by
+    rcases s with ⟨t, pc⟩
+    rcases inv with ⟨hpc, hm, fr, hp, hn, hcount, hc, ha, hs, hg⟩
+    dsimp only at hpc hm hp hn hcount hc ha hs hg
+    subst pc
+    rw [← hm] at hneed hbit
+    rcases hneed with ⟨_, hneed⟩
+    rcases hbit with ⟨_, hbit⟩
+    have nz : t.regs.rsi.toBitVec ≠ 0 := hn.symm ▸ length_ne _ short
+    sym only => kstep 2; tactic =>
+    rename_i test _
+    simp only [show (test == BitVec.zero 64) = false by
+      simp (config := {zetaDelta := true}) [BitVec.zero]; exact nz,
+      Bool.false_eq_true, ite_false]
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact hneed
+    case h_len => exact Int.toBytes_length _ _
+    kstep 4
+    tactic =>
+    rename_i test _
+    have branch : (!(test == BitVec.zero 64)) = true ↔ ¬ need &&& seen = need := by
+      simp (config := {zetaDelta := true}) [BitVec.zero, BitVec.ofInt_ofBytes_toBytes 64 8 rfl, hs, BitVec.xor_eq_zero_iff]
+    by_cases no : need &&& seen = need
+    case neg =>
+      simp only [branch, no, not_false_eq_true, ite_true, ite_false]
+      sym only => kstep 3; tactic =>
+      refine .done _ ⟨rfl, hm, fr, ?_, ?_, hcount, hc, ha, hs, hg⟩
+      all_goals simp (config := {zetaDelta := true}) [hp, hn, BitVec.add_comm, Nat.mod_eq_of_lt short] <;> try exact Select.pred _
+    case pos =>
+      simp only [branch, no, not_true_eq_false, ite_true, ite_false]
+      sym only =>
+      kstep 1
+      case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact hbit
+      case h_len => exact Int.toBytes_length _ _
+      kstep 4
+      tactic =>
+      refine .done _ ⟨rfl, hm, fr, ?_, ?_, hcount, hc, ha, hs, ?_⟩
+      all_goals simp (config := {zetaDelta := true}) [hp, hn, hg, BitVec.add_comm, Nat.mod_eq_of_lt short, BitVec.ofInt_ofBytes_toBytes 64 8 rfl] <;> try exact Select.pred _
+
+private theorem groupStep (orig : MachineData) (p : W) (m : Nat) (c a good sel mask : W)
+    (short : m + 1 < 2^64) (hmask : Cell p mask orig.dmem)
+    (s : MachineState) (inv : GroupLoop orig p (m+1) c a good sel s) :
+    Eventually (step1 (Kraken.Layout.apply code layout.toLayout))
+      (if mask &&& a = 0 then Finished orig (if c &&& mask = 0 then mask &&& good else 0, m+1)
+       else GroupLoop orig (p+8) m c a good (sel ||| pick (mask &&& a) c)) s := by
+    rcases s with ⟨t, pc⟩
+    rcases inv with ⟨hpc, hm, fr, hp, hcount, hc, ha, hg, hsel⟩
+    dsimp only at hpc hm hp hcount hc ha hg hsel
+    subst pc
+    rw [← hm] at hmask
+    rcases hmask with ⟨_, hmask⟩
+    have nz : t.regs.rdx.toBitVec ≠ 0 := hcount.symm ▸ length_ne _ short
+    sym only => kstep 2; tactic =>
+    rename_i test _
+    simp only [show (test == BitVec.zero 64) = false by
+      simp (config := {zetaDelta := true}) [BitVec.zero]; exact nz,
+      Bool.false_eq_true, ite_false]
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact hmask
+    case h_len => exact Int.toBytes_length _ _
+    kstep 3
+    tactic =>
+    rename_i test _
+    have branch : (test == BitVec.zero 64) = true ↔ mask &&& a = 0 := by
+      simp (config := {zetaDelta := true}) [BitVec.zero, BitVec.ofInt_ofBytes_toBytes 64 8 rfl, ha, BitVec.and_comm]
+    simp only [branch]
+    split
+    · sym only => kstep 3; tactic =>
+      rename_i test _
+      have branch : (!(test == BitVec.zero 64)) = true ↔ ¬ c &&& mask = 0 := by
+        simp (config := {zetaDelta := true}) [BitVec.zero, BitVec.ofInt_ofBytes_toBytes 64 8 rfl, hc]
+      by_cases no : c &&& mask = 0
+      case neg =>
+        simp only [branch, no, not_false_eq_true, ite_true, ite_false]
+        sym only => kstep 0; tactic =>
+        refine .done _ ⟨rfl, hm, fr, ?_, hcount⟩
+        simp (config := {zetaDelta := true})
+      case pos =>
+        simp only [branch, no, not_true_eq_false, ite_true, ite_false]
+        sym only => kstep 2; tactic =>
+        refine .done _ ⟨rfl, hm, fr, ?_, hcount⟩
+        simp (config := {zetaDelta := true}) [hg, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    · sym only => kstep 3; tactic =>
+      rename_i test _
+      have branch : (test == BitVec.zero 64) = true ↔ (mask &&& a) &&& c = 0 := by
+        simp (config := {zetaDelta := true}) [BitVec.zero, BitVec.ofInt_ofBytes_toBytes 64 8 rfl, hc, ha, BitVec.and_comm]
+      simp only [branch]
+      split
+      · next no =>
+        simp only [pick, ite_eq_left no]
+        sym only => kstep 7; tactic =>
+        refine .done _ ⟨rfl, hm, fr, ?_, ?_, hc, ha, hg, ?_⟩
+        all_goals simp (config := {zetaDelta := true}) [hp, hcount, ha, hsel, BitVec.add_comm, Nat.mod_eq_of_lt short, BitVec.ofInt_ofBytes_toBytes 64 8 rfl] <;> try exact Select.pred _
+        simp [← BitVec.toNat_inj, BitVec.toNat_neg]
+      next yes =>
+        simp only [pick, ite_eq_right yes]
+        sym only => kstep 8; tactic =>
+        refine .done _ ⟨rfl, hm, fr, ?_, ?_, hc, ha, hg, ?_⟩
+        all_goals simp (config := {zetaDelta := true}) [hp, hcount, hc, ha, hsel, BitVec.add_comm, Nat.mod_eq_of_lt short, BitVec.ofInt_ofBytes_toBytes 64 8 rfl] <;> try exact Select.pred _
+        simp [← BitVec.toNat_inj, BitVec.toNat_neg]
+
+private theorem groupsDone (orig : MachineData) (c a good : W) (gs : List W)
+    (short : gs.length < 2^64) (p sel : W) (mem : GroupCells orig.dmem p gs)
+    (s : MachineState) (inv : GroupLoop orig p gs.length c a good sel s) :
+    Eventually (step1 (Kraken.Layout.apply code layout.toLayout))
+      (Finished orig (choose c a good gs sel)) s := by
+  induction gs generalizing p sel s with
+  | nil =>
+    rcases s with ⟨t, pc⟩
+    rcases inv with ⟨hpc, hm, fr, -, hcount, -, -, -, hsel⟩
+    dsimp only [List.length_nil] at hpc hm hcount
+    subst pc
+    sym only => kstep 2; tactic =>
+    rename_i test _
+    simp only [show (test == BitVec.zero 64) = true by
+      simp (config := {zetaDelta := true}) [BitVec.zero, hcount], ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl, hm, fr, hsel, hcount⟩
+  | cons mask gs ih =>
+    rcases mem with ⟨hmask, rest⟩
+    have step := groupStep orig p gs.length c a good sel mask short hmask s inv
+    rw [choose]
+    by_cases empty : mask &&& a = 0
+    · simpa only [empty, ite_true] using step
+    simp only [empty, ite_false] at step ⊢
+    exact eventually_trans _ _ _ _ step (ih (by simp at short; omega) (p+8) _ rest)
+
+private theorem liveDone (orig : MachineData) (c a seen : W) (gs : List W)
+    (ng : gs.length < 2^64) (opts : List (W × W)) (no : opts.length < 2^64) (p good : W)
+    (mem : Readable orig.dmem p opts gs)
+    (s : MachineState) (inv : LiveLoop orig p opts.length gs.length c a seen good s) :
+    Eventually (step1 (Kraken.Layout.apply code layout.toLayout))
+      (Finished orig (choose c (a &&& live seen opts good) (live seen opts good) gs 0)) s := by
+  induction opts generalizing p good s with
+  | nil =>
+    rcases s with ⟨t, pc⟩
+    rcases inv with ⟨hpc, hm, fr, hp, hn, hcount, hc, ha, -, hg⟩
+    dsimp only [List.length_nil] at hpc hm hn ha hg
+    subst pc
+    sym only => kstep 2; tactic =>
+    rename_i test _
+    simp only [show (test == BitVec.zero 64) = true by
+      simp (config := {zetaDelta := true}) [BitVec.zero, hn], ite_true]
+    sym only => kstep 2; tactic =>
+    refine groupsDone orig c (a &&& good) good gs ng p 0 mem _
+      ⟨rfl, hm, fr, hp, hcount, hc, ?_, hg, ?_⟩
+    · simp (config := {zetaDelta := true}) [ha, hg]
+    · simp (config := {zetaDelta := true})
+  | cons pair opts ih =>
+    rcases pair with ⟨need, bit⟩
+    rcases mem with ⟨hneed, hbit, rest⟩
+    rw [live]
+    exact eventually_trans _ _ _ _ (liveStep orig p opts.length gs.length c a seen good
+      need bit no hneed hbit s inv) (ih (by simp at no; omega) (p+16) _ rest)
+
+/-- The routine preserves the whole input memory and returns two words. -/
+def Returns (p : W) (opts : List (W × W)) (gs : List W) (c a seen : W) (result : W × Nat) : Prop :=
+  ∀ (R : Mem 64 → Prop) (ra : Int64),
+    CallSpec code "lasso_select" ra
+      (fun t => SysV.Call 0 R ra t ∧ ArgU64 t p ∧
+        t.regs.rsi.toBitVec = .ofNat 64 opts.length ∧ t.regs.rdx.toBitVec = .ofNat 64 gs.length ∧
+        t.regs.rcx.toBitVec = c ∧ t.regs.r8.toBitVec = a ∧ t.regs.r9.toBitVec = seen ∧
+        Readable t.dmem p opts gs)
+      (fun t s => SysV.Ret 0 R ra t s ∧ s.dmem = t.dmem ∧
+        RetU64 s result.1 ∧ s.regs.rdx.toBitVec = .ofNat 64 result.2) (by decide)
+
+theorem select (p : W) (opts : List (W × W)) (gs : List W) (c a seen : W)
+    (no : opts.length < 2^64) (ng : gs.length < 2^64) :
+    Returns p opts gs c a seen (Select.run opts gs c a seen) := by
+  intro R ra
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro orig ⟨⟨-, hdf, hmem⟩, hp, hn, hcount, hc, ha, hs, mem⟩
+  sym only => kstep 1; tactic =>
+  refine eventually_trans _ _ _ _ (liveDone orig c a seen gs ng opts no p 0 mem _
+    ⟨rfl, rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, hp, hn, hcount, hc, ha, hs, ?_⟩) ?_
+  · simp (config := {zetaDelta := true})
+  rintro ⟨t, pc⟩ ⟨hpc, hm, ⟨hsp, hd, regs⟩, va, vb⟩
+  dsimp only at hpc hm hsp hd
+  subst pc
+  rw [← hm, ← hsp] at hmem
+  sym only => kstep; tactic =>
+  refine .done _ ⟨?_, ⟨?_, hd.trans hdf, regs, ?_⟩, hm, ?_, ?_⟩
+  · rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]
+  · simp (config := {zetaDelta := true}) [hsp]
+  · rw [← hsp]; exact Owned.intro hmem (Int.toBytes_length _ _)
+  · simpa (config := {zetaDelta := true}) [Select.run, RetU64] using va
+  · simpa (config := {zetaDelta := true}) [Select.run] using vb
+
+/-- The linked function returns precisely Lasso's options on success and the
+first unsatisfied conjunct's branch array on failure. -/
+theorem linked_select {State : Type u} {L : Type w} [BEq State]
+    (cs : Lasso.CompiledSpec State L) (hw : cs.WF)
+    (hn : cs.numOptions ≤ 64) (hm : cs.numOptMarks ≤ 64)
+    (ng : cs.conjunctStart.size - 1 < 2^64) (p : W) (committed alive seen : Nat) :
+    GenericLasso.Interned.X64.encoding code = some bytes ∧
+    ∀ (R : Mem 64 → Prop) (ra : Int64),
+      CallSpec code "lasso_select" ra
+        (fun t => SysV.Call 0 R ra t ∧ ArgU64 t p ∧
+          t.regs.rsi.toBitVec = .ofNat 64 cs.numOptions ∧
+          t.regs.rdx.toBitVec = .ofNat 64 (cs.conjunctStart.size - 1) ∧
+          t.regs.rcx.toBitVec = .ofNat 64 committed ∧ t.regs.r8.toBitVec = .ofNat 64 alive ∧
+          t.regs.r9.toBitVec = .ofNat 64 seen ∧ Readable t.dmem p (options cs 0) (groups cs 0))
+        (fun t s => SysV.Ret 0 R ra t s ∧ s.dmem = t.dmem ∧
+          let opts := decode s.regs.rax.toBitVec
+          if s.regs.rdx.toBitVec = 0 then
+            Lasso.firstUnsatisfied cs committed alive seen = none ∧
+            Lasso.selectedOptions cs committed alive seen = opts
+          else Lasso.firstUnsatisfied cs committed alive seen = some opts) (by decide) := by
+  refine ⟨encoded, ?_⟩
+  intro R ra orig h
+  have spec := select p (options cs 0) (groups cs 0) (.ofNat 64 committed)
+    (.ofNat 64 alive) (.ofNat 64 seen) (by rw [options_length]; omega)
+    (by simpa only [groups_length, Nat.sub_zero] using ng) R ra orig
+  simp only [options_length, groups_length, Nat.sub_zero] at spec
+  refine eventually_trans _ _ _ _ (spec h) ?_
+  rintro st ⟨pc, ret, mem, mask, status⟩
+  refine .done _ ⟨pc, ret, mem, ?_⟩
+  unfold RetU64 at mask
+  rw [mask, status]
+  exact (Select.correct hw hn hm ng committed alive seen).words
+
+#print axioms linked_select
+
+end GenericLasso.Interned.X64

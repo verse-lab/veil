@@ -1,0 +1,160 @@
+module
+
+public import PathBuilderRow
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path.Build
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Stitch
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+open GenericLasso.Interned.Stack (endAt)
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
+  (d : Network σ) (req : Request σ) (stamp : W) (x : Control)
+
+def rest (selected : W) (c : Cursor) (b : Buffer σ) (R : Region) :=
+  owned d.p (d.search req stamp) c b
+    (wordAt (d.p+176) selected ⋆ (x.atMem (d.p+88) ⋆ (fixed d stamp ⋆ R)))
+
+theorem split (src selected : W) (c : Cursor) (b : Buffer σ) (R ext : Region) :
+    store d req stamp x src selected c b (R ⋆ ext) =
+      (wordAt (d.p+24) src ⋆ rest d req stamp x selected c b R) ⋆ ext := by
+  unfold store rest fields owned Bfs.buffer Bfs.storage
+  ac_rfl
+
+theorem rowCall (selected : W) (c : Cursor) (b : Buffer σ) (R : Region)
+    (v : σ) (known : v ∈ d.keys)
+    (room : ((d.search req stamp).expand b c v).2.length ≤ b.slots.length)
+    (a : Activation) (s : MachineState) (src addr : W)
+    (packed : ∃ mark extra, a.frame d.p =
+      row d.ptr mark addr (req.edges d.g v).toList ⋆ extra)
+    (args : RowArgs (a.caller d.p) req.phase addr (req.edges d.g v).toList.length
+      (store d req stamp x src selected c b (R ⋆ a.frame d.p)) s) :
+    let q := d.search req stamp
+    let r := q.expand b c v
+    let out := c.after c.head (endAt c.tail r.2.length 16)
+    Eventually (step1 code.toExecutable)
+      (Loc d req stamp x src selected out (q.update b c.tail c.head r) R a) s := by
+  intro q r out
+  let body := store d req stamp x src selected c b (R ⋆ a.frame d.p)
+  have cut : ∃ T, body = tagged (a.caller d.p) d.gen stamp T := by
+    unfold body store fields fixed owned Bfs.buffer Bfs.storage tagged Activation.caller
+    simp only [sep_assoc]
+    repeat rw [sep_comm_l _ (wordAt (d.p+48) _)]
+    repeat rw [sep_comm_l _ (wordAt (d.p+40) _)]
+    exact ⟨_,rfl⟩
+  have setup : Eventually (step1 code.toExecutable)
+      (BfsReady (a.caller d.p) req.phase (.row addr (req.edges d.g v).toList.length
+         d.gen stamp false) body) s := by
+    obtain ⟨T,eq⟩ := cut
+    change RowArgs _ _ _ _ body _ at args
+    rw [eq] at args ⊢
+    exact onRow _ _ _ _ _ _ _ _ args
+  have data : ∃ mark T, fields d stamp x src selected (R ⋆ a.frame d.p) =
+      row q.ptr mark addr (q.succs v).toList ⋆ T := by
+    obtain ⟨mark,extra,eq⟩ := packed
+    refine ⟨mark,fields d stamp x src selected (R ⋆ extra),?_⟩
+    change _ = row d.ptr mark addr (req.edges d.g v).toList ⋆ _
+    unfold fields
+    rw [eq]
+    ac_rfl
+  exact eventually_trans _ _ _ _ setup
+    (linked_reconstruct_row (a.caller d.p) req.phase d.cursor q c b _ false addr _
+      (q.covered _ known) (q.short _ known) data room)
+
+theorem respond (selected : W) (c : Cursor) (b : Buffer σ) (R : Region)
+    (v : σ) (known : v ∈ d.keys)
+    (room : ((d.search req stamp).expand b c v).2.length ≤ b.slots.length)
+    (active : req.phase ≠ 1) (addr : W) (extra : Region) (t : MachineData) (ra : Int64) :
+    let a := supplied d.g d.ptr 2 req.phase v addr extra t ra
+    let q := d.search req stamp
+    let r := q.expand b c v
+    let out := c.after c.head (endAt c.tail r.2.length 16)
+    a.Called d.p (wordAt (d.p+24) (d.ptr v) ⋆ rest d req stamp x selected c b R) →
+    Eventually (step1 code.toExecutable)
+      (Loc d req stamp x (d.ptr v) selected out (q.update b c.tail c.head r) R a) (entry t) := by
+  intro a q r out call
+  refine eventually_trans _ _ _ _ (a.activate d.p call) ?_
+  rintro ⟨u,pc⟩ ⟨hpc,ready⟩
+  dsimp only at hpc ready
+  subst pc
+  let k := a.caller d.p
+  let body := store d req stamp x (d.ptr v) selected c b (R ⋆ a.frame d.p)
+  have edges : req.edges d.g = d.g.succs := by cases req <;> first | rfl | contradiction
+  have packed : ∃ mark ext, a.frame d.p = row d.ptr mark addr (req.edges d.g v).toList ⋆ ext := by
+    rw [edges]
+    refine ⟨d.g.labels v,?_⟩
+    dsimp only [a,supplied,Activation.frame,Activation.dataAt,input,orderedRow]
+    repeat rw [sep_comm_l _ (row _ _ _ _)]
+    exact ⟨_,rfl⟩
+  refine eventually_trans _ _ _ _ ?_ (fun z => rowCall d req stamp x selected c b R v known room
+    a z (d.ptr v) addr packed)
+  rw [←split] at ready
+  have cut : ∃ T, body = input k addr (req.edges d.g v).toList.length T := by
+    rw [edges]
+    dsimp only [body,store,fields,owned,Bfs.buffer,Bfs.storage,a,supplied,Activation.frame,
+      Activation.dataAt,input,k,Activation.caller]
+    repeat rw [sep_comm_l _ (wordAt (d.p+16) _)]
+    repeat rw [sep_comm_l _ (wordAt (d.p+8) _)]
+    exact ⟨_,rfl⟩
+  obtain ⟨T,eq⟩ := cut
+  change k.Live req.phase body u at ready
+  change Eventually _ (RowArgs k _ _ _ body) _
+  rw [eq] at ready ⊢
+  exact onExpansion k _ _ _ T _ ready
+
+theorem linked_reconstruct_expand (src selected : W) (c : Cursor) (b : Buffer σ) (R : Region)
+    (v : σ) (known : v ∈ d.keys) (here : ∃ T, b.pool = wordAt c.head (d.ptr v) ⋆ T)
+    (room : ((d.search req stamp).expand b c v).2.length ≤ b.slots.length) :
+    let q := d.search req stamp
+    let r := q.expand b c v
+    let out := c.after c.head (endAt c.tail r.2.length 16)
+    ∀ a s, Loc d req stamp x src selected (c,.expand) b R a s →
+      Run d.g d.ptr d.p (fun z u => ∃ next,
+        Loc d req stamp x next selected out (q.update b c.tail c.head r) R z u) a s := by
+  intro q r out a s loc
+  have cut : ∃ T, rest d req stamp x selected c b R ⋆ a.frame d.p =
+      c.atMem (d.p+144) ⋆ (wordAt c.head (d.ptr v) ⋆ T) := by
+    obtain ⟨T,eq⟩ := here
+    unfold rest owned Bfs.buffer Bfs.storage
+    rw [eq]
+    simp only [sep_assoc]
+    repeat rw [sep_comm_l _ (wordAt c.head _)]
+    rw [sep_comm_l]
+    exact ⟨_,rfl⟩
+  obtain ⟨T,eq⟩ := cut
+  unfold Loc at loc
+  dsimp only at loc
+  rw [split,sep_assoc,eq] at loc
+  refine Run.chain (onMore (a.caller d.p) req.phase src (d.ptr v) c T s loc) ?_
+  intro u h
+  dsimp only [MoreNext] at h
+  change (if req.phase = 1 then RowArgs _ _ _ _ (wordAt _ _ ⋆ (c.atMem (d.p+144) ⋆ _)) u
+           else Asked _ _ _ (wordAt _ _ ⋆ (c.atMem (d.p+144) ⋆ _)) u) at h
+  rw [←eq,show (a.caller d.p).base = d.p from rfl] at h
+  by_cases first : req.phase = 1
+  · rw [ite_eq_left first,←sep_assoc,←split] at h
+    have empty : req.edges d.g v = #[] := by cases req <;> simp [Request.phase,Request.edges] at first ⊢
+    have packed : ∃ mark ext, a.frame d.p = row d.ptr mark 0 (req.edges d.g v).toList ⋆ ext :=
+      ⟨fun _ => ∅,a.frame d.p,by simp [empty,row,emp_sep]⟩
+    have step := rowCall d req stamp x selected c b R v known room a u src 0 packed
+    rw [empty] at step
+    exact Run.chain (step h) (fun _ z => .done ⟨_,z⟩)
+  rw [ite_eq_right first,←sep_assoc] at h
+  refine Run.chain (a.request d.p u h) ?_
+  intro z ret
+  refine .ask v ((d.mem v).mp known) (.inr rfl) ret ?_
+  intro addr extra t ra _ a' call
+  exact Run.chain (respond d req stamp x selected c b R v known room first addr extra t ra call)
+    (fun _ z => .done ⟨_,z⟩)
+
+end GenericLasso.Interned.@ARCH@.Path.Build

@@ -1,0 +1,70 @@
+module
+
+public import OuterSplit
+public import PathDriverCompose
+import all Lasso.InternNat.Check
+import all Lasso.SCC.StreettPrune
+
+/-! A validation call must be set up with the paths produced by the
+preceding searches. Rejection means retry, never satisfaction. -/
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Native
+open GenericLace.Native Lasso Lasso.InternNat GenericLasso.Interned.Outer
+open GenericLasso.Interned.Path.Validate GenericLasso.Interned.@ARCH@.Path
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Std.ExtHashMap
+
+set_option maxHeartbeats 1500000
+set_option maxRecDepth 16384
+attribute [local instance] PathImage.layout
+
+abbrev Embedded (part image : Executable) :=
+  ∀ post z, Eventually (step1 part) post z → Eventually (step1 image) post z
+
+abbrev Report := Job Vertex (Std.HashSet Nat)
+
+variable (image : Executable) (q : Request)
+
+abbrev Resume := Outcome → MachineState → Prop
+
+inductive Validating (loop : List Vertex) (resume : Resume) : MachineState → Prop where
+  | start (j : Report) (p : W) (x : Walker) (a : Answer) (R : Mem 64 → Prop)
+      (t : MachineData) (ra : Int64) (admit : (Mem 64 → Prop) → MachineData → Int64 → Prop)
+      (spec : j.s = q.snapshot) (stem : j.stem = q.stem) (cycle : j.loop = loop)
+      (valid : j.Valid) (edges : Driver.Handler j p admit image)
+      (caller : admit R t ra) (arg : Driver.Called j p 0 x a R t ra)
+      (dispatch : ∀ verdict z, Driver.Observed j p admit verdict z →
+        resume (if verdict then .found j.stem (j.s.anchor :: j.loop) else .fallback) z) :
+      Validating loop resume (Driver.entry t)
+
+/-- The report vectors are still present at return. A true verdict
+prepends the anchor, exactly as Lasso does when returning a witness. -/
+def validated (o : Outcome) (z : MachineState) : Prop :=
+  ∃ (j : Report) (p : W) (verdict : Bool) (R : Mem 64 → Prop)
+    (t : MachineData) (ra : Int64) (out : GenericLasso.Interned.Path.Validate.Output) (a : Answer),
+    j.s = q.snapshot ∧ j.stem = q.stem ∧
+    Driver.Returned j p out a R t ra z ∧ out.code = (if verdict then 4 else 0) ∧
+    o = if verdict then .found j.stem (j.s.anchor :: j.loop) else .fallback
+
+variable {image q}
+
+theorem validate (embed : Embedded PathImage.code.toExecutable image)
+    (n : Nat) {s : MachineState} {resume : Resume} (input : Validating image q q.snapshot.cycle resume s) :
+    Eventually (step1 image) (fun z => validated q (report (q.build n)) z ∧
+      resume (report (q.build n)) z) s := by
+  cases input with
+  | start j p x a R t ra admit spec stem cycle valid edges caller arg dispatch =>
+    rw [←spec] at cycle
+    obtain ⟨_,verdict,run,result⟩ := linked_buildResult j valid p cycle n
+    refine eventually_weaken _ _ _ _ ?_ ((run x a R t ra arg).compose edges embed caller)
+    intro z got
+    have eq : report (q.build n) =
+        if verdict then .found j.stem (j.s.anchor :: j.loop) else .fallback := by
+      rw [Request.build,←spec,←stem,result]
+      cases verdict <;> rfl
+    rw [eq]
+    refine ⟨?_,dispatch verdict z got⟩
+    obtain ⟨ext,u,link,out,answer,_,ret,code⟩ := got
+    exact ⟨j,p,verdict,ext,u,link,out,answer,spec,stem,ret,code,rfl⟩
+
+end GenericLasso.Interned.@ARCH@.Native

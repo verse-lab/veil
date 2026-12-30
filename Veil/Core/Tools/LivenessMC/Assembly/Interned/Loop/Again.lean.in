@@ -1,0 +1,118 @@
+module
+
+public import DispatchSeen
+public import BoundaryParent
+public import PassControl
+public import PassEdgeMemory
+import all Lasso.InternNat.Check
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@
+open GenericLace.Native Lasso Lasso.InternNat PassImage Boundary Loop
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {σ : Type u} {L : Type w} {μ : Type x}
+  [BEq σ] [Hashable σ] [Inhabited σ] [LawfulBEq σ] [LawfulHashable σ]
+  (c : Arena σ L)
+  (expand : μ → σ → Expansion σ × μ) (roots : List σ) (m : μ)
+  {a : StreettAuxF σ} {f g : Frame σ Nat} {fs : Frames σ} {bits : List W}
+  {t s : MachineData} {ra : Int64} {phase initial old : W} {R : Loop.Region}
+
+theorem use_region {t s : MachineData} {ra : Int64} {p phase initial frame : W}
+    {P Q : Loop.Region} (h : Active t ra p phase initial frame P s)
+    (imp : ∀ m, P m → Q m) : Active t ra p phase initial frame Q s := by
+  obtain ⟨i,mem⟩ := inside_iff.mp h
+  exact inside_iff.mpr ⟨i,sep_mono (fun _ x => x) (fun _ => sep_mono (fun _ x => x) imp) mem⟩
+
+/-- Dispatch to a previously discovered state. All memory needed for
+arbitrary subsequent steps is preserved, including all ancestor links,
+unused stack and edge slots, and the model's separation frame. -/
+theorem linked_again (inv : Invariant c.d c.cs a (f::fs) bits)
+    (ix : f.val.idx < f.val.succ.size)
+    (known : liveStatusOfP a.liveIndex a.dead f.val.succ[f.val.idx] ≠ .unknown)
+    (inLoop : Active t ra c.pass phase initial (c.frame fs.length)
+      (c.loop a (f::fs) bits old R) s) :
+    ∃ b, Invariant c.d c.cs b (advance f::fs) bits ∧
+      Pass.remaining c.d.keys b = Pass.remaining c.d.keys a ∧ b.pending = a.pending ∧ b.dead = a.dead ∧
+      c.run expand roots m a (f::fs) = c.run expand roots m b (advance f::fs) ∧
+      Eventually (step1 code.toExecutable) (fun u =>
+        u.pc = code.toExecutable.addrOf @pc:pass_dispatch@ ∧
+        Active t ra c.pass phase initial (c.frame fs.length)
+          (c.loop b (advance f::fs) bits old R) u.data)
+        ⟨s, code.toExecutable.addrOf @pc:pass_dispatch@⟩ := by
+  obtain ⟨low,mask,top,hl,hm,legal,_⟩ := inv.back
+  obtain ⟨rows,_,valid⟩ := inv.history.observed
+  let stored := Recorded.materialize a (f :: fs)
+  have ds : stored.dstack = a.dstack := (Recorded.preserved a _).2.2.2.1
+  have indexed : stored.dstack.back? = some (low,mask) := by rw [ds,top]
+  have len : stored.dstack.size = fs.length+1 := by rw [ds,inv.history.shape.depth];rfl
+  rw [Arena.loop,c.ready bits old R len indexed] at inLoop
+  have index : stored.liveIndex = a.liveIndex := (Recorded.preserved a _).2.1
+  have dead : stored.dead = a.dead := (Recorded.preserved a _).2.2.1
+  change Active t ra c.pass phase initial (c.frame fs.length)
+      ((c.view fs.length bits).ready stored f c.cs.numMarks (.ofNat 64 low) (.ofNat 64 mask)
+        (c.rest stored f fs bits old R)) s at inLoop
+  rw [Parent.ready,index,dead] at inLoop
+  obtain ⟨_,l,k,le,eq,run⟩ :=
+    linked_seen c.cs c.committed _ _ expand m a f fs low mask top ix known valid
+      c.d.keys c.d.unique (legal.closed _ (Array.getElem_mem ix)) legal.size_lt inv.sizes.1 hl hm
+      c.marks (legal.marks _ (Array.getElem_mem _)) c.ptr (c.frame fs.length) c.pass c.edges
+      c.labels bits t s ra phase initial (c.rest stored f fs bits old R)
+      inv.aligned.exactSize inv.labels inLoop
+  refine ⟨_, (inv.bump ix).replace top l k le, rfl, rfl, rfl, c.step expand roots m eq, ?_⟩
+  refine eventually_weaken _ _ _ _ ?_ run
+  intro u h
+  refine ⟨h.1,?_⟩
+  rw [Arena.loop,set_stack,bump_stack,← ds,c.ready_after bits old R len l k,Parent.ready,index,dead]
+  exact h.2
+
+/-- The non-root pop returns to the preceding frame. The child's
+storage is returned to the free suffix, so the very next dispatch can
+allocate it again. -/
+theorem linked_up (inv : Invariant c.d c.cs a (f::g::fs) bits)
+    (done : f.val.idx = f.val.succ.size)
+    {ll mm : Nat} (top : a.dstack.back? = some (ll,mm)) (nonroot : ll ≠ f.val.pos)
+    (inLoop : Active t ra c.pass phase initial (c.frame (fs.length+1))
+      (c.loop a (f::g::fs) bits old R) s) :
+    ∃ b, Invariant c.d c.cs b (g::fs) bits ∧
+      Pass.remaining c.d.keys b = Pass.remaining c.d.keys a ∧ b.pending = a.pending ∧ b.dead = a.dead ∧
+      c.run expand roots m a (f::g::fs) = c.run expand roots m b (g::fs) ∧
+      Eventually (step1 code.toExecutable) (fun u =>
+        u.pc = code.toExecutable.addrOf @pc:pass_dispatch@ ∧
+        Active t ra c.pass phase initial (c.frame fs.length)
+          (c.loop b (g::fs) bits old R) u.data)
+        ⟨s, code.toExecutable.addrOf @pc:pass_dispatch@⟩ := by
+  obtain ⟨_,_,top',parents,legal,_,acc,childLow,childMask,_⟩ := inv.history.shape.head
+  rw [top] at top'
+  cases top'
+  obtain ⟨low,mask,prior,_,_,_,_,parentLow,parentMask,_⟩ := parents.head
+  obtain ⟨_,_,valid⟩ := inv.history.observed
+  let stored := Recorded.materialize a (f::g::fs)
+  have ds : stored.dstack = a.dstack := (Recorded.preserved a _).2.2.2.1
+  have indexed : stored.dstack.back? = some (ll,mm) := by rw [ds,top]
+  have previous : stored.dstack.pop.back? = some (low,mask) := by rw [ds,prior]
+  have len : stored.dstack.size = fs.length+2 := by rw [ds,inv.history.shape.depth];rfl
+  rw [Arena.loop,c.parent_ready bits old R len indexed previous,c.frame_next] at inLoop
+  have room : fs.length+2 ≤ c.count := Nat.le_of_lt inv.sizes.2.2
+  have ht := inv.ranges.1
+  have hg := inv.history.earlier g List.mem_cons_self
+  obtain ⟨_,l,k,le,eq,run⟩ :=
+    linked_parent c.cs c.committed (fun _ => #[]) (fun _ _ => Std.HashSet.emptyWithCapacity 0)
+      expand m a f g fs low mask ll mm done top prior nonroot valid legal.size_lt inv.sizes.1
+      (by omega) (by omega) c.marks parentMask acc childMask (c.parentView stored f fs.length bits)
+      t s ra phase initial (c.parentRest stored g fs bits old R) inLoop
+  refine ⟨_,inv.parent prior l k le,rfl,rfl,rfl,c.step expand roots m eq,?_⟩
+  refine eventually_weaken _ _ _ _ ?_ run
+  intro u h
+  obtain ⟨pc,active⟩ := h
+  rw [Arena.loop,parent_stack _ _ _ inv.history.earlier,← ds]
+  rw [parent_stack _ _ _ inv.history.earlier,← ds] at active
+  exact ⟨pc,use_region active (fun _ => c.parent_after bits old R l k len room ll mm)⟩
+
+end GenericLasso.Interned.@ARCH@

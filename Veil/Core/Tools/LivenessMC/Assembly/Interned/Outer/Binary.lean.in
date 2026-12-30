@@ -1,0 +1,68 @@
+module
+
+public import OuterInstalled
+public import CrossVerified
+import all Veil.Core.Tools.LivenessMC.LivenessMC
+import Lean
+
+/-! The checker prefix is fixed. The remaining instructions may be
+written by hand, compiled from a model, or synthesized by an agent.
+Correctness is stated using the step relation of their concatenation. -/
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Complete
+open GenericLace.Native Lasso Lasso.InternNat Veil Veil.LivenessMC GenericLasso.Interned.Cross
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@
+
+set_option maxHeartbeats 8000000
+set_option maxRecDepth 32768
+attribute [local instance] SingleImage.layout DijkstraImage.layout HandoffImage.layout
+
+variable {σ : Type} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ] [Inhabited σ]
+    {image : Executable}
+
+theorem sound (embed : Native.Embedded SingleImage.code.toExecutable image) :
+    (engine (σ := σ) image).Sound image := by
+  intro port t z valid input
+  exact Cross.run_search (g := query t) (roots := t.starts) port (crossing embed)
+    valid.finite valid.coherent valid.bound input
+
+variable {ρ l : Type} [BEq l] [Hashable l] {th : ρ}
+    (sys : EnumerableTransitionSystem ρ (List ρ) σ (List σ) Int l (Transitions l Int σ) th)
+    (p : LivenessProperty ρ σ l) (out : Report p) (s : MachineState)
+
+/-- The caller provides a real initial machine state and implementations
+of the model callbacks. The route and roots come from the property and
+the system. -/
+theorem checked
+    (embed : Native.Embedded SingleImage.code.toExecutable image)
+    (input : Start sys p out image s)
+    (finite : FiniteReach sys.initStates (LSys.targets (sysStepsLabelled sys (edgeLabelling p)))) :
+    Eventually (step1 image) (Finished sys p out) s :=
+  run_veil sys p out (handoff embed) (sound embed) (sound embed) input finite
+
+variable (model : Program) [layout : Kraken.WellFormedLayout (SingleImage.code ++ model)]
+
+/-- Both temporal routes, with the exact result of Veil's own checker
+and Veil's semantic correctness property for the original system.
+The result is read using the machine registers and memory at exit. -/
+theorem binary_veil
+    (placed : Placement SingleImage.code model)
+    (input : Start sys p out (SingleImage.code ++ model).toExecutable s)
+    (finite : FiniteReach sys.initStates (LSys.targets (sysStepsLabelled sys (edgeLabelling p)))) :
+    encoding SingleImage.code = some SingleImage.bytes ∧
+    Eventually (step1 (SingleImage.code ++ model).toExecutable) (fun z =>
+      z.pc = exit out ∧ ∃ answer, readResult out z = some answer ∧
+        answer = checkFairInterned sys p ∧ Native.Correct sys p answer) s :=
+  ⟨SingleImage.encoded,checked sys p out s (installed placed) input finite⟩
+
+open Lean in
+run_meta do
+  for decl in [``sound,``checked,``binary_veil] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Complete

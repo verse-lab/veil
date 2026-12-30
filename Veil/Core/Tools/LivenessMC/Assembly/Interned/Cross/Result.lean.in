@@ -1,0 +1,118 @@
+module
+
+public import CrossApi
+public import Readback
+import all Kraken.Separation
+import Kraken.@CPU@.Sep
+import Lean
+
+/-! The two terminal returns expose the actual count and, on a hit,
+the ordered stack and open range. The compact frame carried into the
+builder excludes both the model's memory and unused root input. -/
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Cross
+open GenericLace.Native Lasso GenericLasso.Interned.Cross Boundary Loop
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+/-- A common calling convention uses one call site for the first
+entry and every re-entry. Keep the original SP and nonvolatile registers
+in the port even though the row provider changes memory and arguments. -/
+def Port.fixed {σ : Type u} (c : Search σ) (t : MachineData) (ra : Int64)
+    (keep : Region → Prop) : Port σ where
+  arena := c
+  admit ext orig link := keep ext ∧ link = ra ∧
+    orig.regs.@{rsp|SP}@.toBitVec = t.regs.@{rsp|SP}@.toBitVec ∧ SavedRegs t orig
+
+theorem Port.enter_fixed {σ : Type u} (c : Search σ) (t : MachineData) (ra : Int64)
+    {keep : Region → Prop} {ext : Region} (ok : keep ext) :
+    (Port.fixed c t ra keep).admit ext t ra := by
+  exact ⟨ok,rfl,rfl,by simp [SavedRegs]⟩
+
+theorem Port.restore {σ : Type u} {c : Search σ} {t orig : MachineData} {ra link : Int64}
+    {keep : Region → Prop} {ext R : Region} {s : MachineState} {p v top : W}
+    (admit : (Port.fixed c t ra keep).admit ext orig link)
+    (ret : Returned orig link p v top R s) :
+    keep ext ∧ Returned t ra p v top R s := by
+  obtain ⟨ok,rfl,sp,saved⟩ := admit
+  obtain ⟨pc,⟨stack,@{df,|}@ registers,mem⟩,code⟩ := ret
+  rw [sp] at stack mem
+  refine ⟨ok,pc,⟨stack,@{df,|}@ ?_,mem⟩,code⟩
+  simp only [SavedRegs] at saved registers ⊢
+  grind
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [Inhabited σ]
+    {port : Port σ} {a : DijkstraAux σ} {s : MachineState}
+
+def retained (c : Search σ) (n : Nat) (a : DijkstraAux σ) (f : Step σ) (fs : List (Step σ)) :=
+  header c.pass 3 (c.cursor (f::fs)) ⋆ c.saved n a (f::fs)
+
+theorem returned.empty (h : returned port (none,a) s) :
+    let c := port.arena
+    ∃ ext orig link n tail, port.admit ext orig link ∧ n < 64 ∧
+      Returned orig link c.pass 0 c.dfs (c.loop n a [] (tail ⋆ ext)) s ∧
+      Cell (c.pass+152) (.ofNat 64 (a.live.size+a.dead.size)) s.data.dmem ∧
+      a.live.size + a.dead.size < 2 ^ 64 := by
+  intro c
+  obtain ⟨ext,orig,link,n,tail,admit,fit,inv,ret⟩ := h
+  refine ⟨ext,orig,link,n,tail,admit,fit,ret,?_,inv.count⟩
+  obtain ⟨_,⟨_,@DF@ _,mem⟩,_⟩ := ret
+  repeat rw [←sep_assoc] at mem
+  rw [sep_comm] at mem
+  exact Search.explored mem
+
+omit [Inhabited σ] in
+theorem regions {c : Search σ} {n : Nat} {f : Step σ} {fs : List (Step σ)}
+    {t : MachineData} {ra : Int64} {rest : Region}
+    (ret : Returned t ra c.pass 3 (c.cursor (f::fs))
+      (c.saved n a (f::fs) ⋆ (c.reusable a (f::fs) ⋆ rest)) s) :
+    ∃ F, (c.reusable a (f::fs) ⋆ (retained c n a f fs ⋆ F)) s.data.dmem := by
+  obtain ⟨_,⟨_,@DF@ _,mem⟩,_⟩ := ret
+  rw [←sep_assoc (header _ _ _) (Search.saved _ _ _ _) _] at mem
+  repeat rw [sep_comm_l _ (c.reusable a (f::fs))] at mem
+  repeat rw [sep_comm_l _ (header _ _ _ ⋆ c.saved _ _ _)] at mem
+  rw [sep_comm_l] at mem
+  exact ⟨_,mem⟩
+
+variable [LawfulBEq σ]
+
+theorem retained.read {c : Search σ} {n : Nat} {f : Step σ} {fs : List (Step σ)}
+    (inv : Invariant c a (f::fs)) {F : Region} {m : Mem 64} (h : (F ⋆ retained c n a f fs) m) :
+    Cell (c.pass+32) (c.cursor (f::fs)) m ∧ Readback c a f fs m := by
+  rw [retained,sep_comm_l] at h
+  refine ⟨(read_header h).1,?_⟩
+  rw [←sep_assoc,sep_comm] at h
+  exact Search.read_saved inv h
+
+theorem returned.found {anchor : σ} {stem : List σ} (h : returned port (some (anchor,stem),a) s) :
+    let c := port.arena
+    ∃ ext orig link n tail, ∃ (f : Step σ) (fs : List (Step σ)), port.admit ext orig link ∧ n < 64 ∧
+      f.state = anchor ∧ ((f::fs).map (·.state)).reverse = stem ∧ Invariant c a (f::fs) ∧
+      Returned orig link c.pass 3 (c.cursor (f::fs))
+        (c.saved n a (f::fs) ⋆ (c.reusable a (f::fs) ⋆ (tail ⋆ ext))) s ∧
+      Cell (c.pass+32) (c.cursor (f::fs)) s.data.dmem ∧ Readback c a f fs s.data.dmem ∧
+      ∃ extra, (extra ⋆ retained c n a f fs) s.data.dmem := by
+  intro c
+  obtain ⟨ext,orig,link,n,tail,admit,fit,f,fs,anchorEq,stemEq,inv,ret⟩ := h
+  rw [Search.detach] at ret
+  refine ⟨ext,orig,link,n,tail,f,fs,admit,fit,anchorEq,stemEq,inv,ret,?_⟩
+  obtain ⟨_,⟨_,@DF@ _,mem⟩,_⟩ := ret
+  rw [←sep_assoc (header _ _ _) (Search.saved _ _ _ _) _,sep_comm (header _ _ _ ⋆ Search.saved _ _ _ _) _] at mem
+  repeat rw [←sep_assoc] at mem
+  rw [sep_assoc _ (header _ _ _) _] at mem
+  obtain ⟨top,read⟩ := retained.read inv mem
+  exact ⟨top,read,_,mem⟩
+
+open Lean in
+run_meta do
+  for decl in [``Port.enter_fixed,``Port.restore,``returned.empty,``returned.found,``retained.read,``regions] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Cross

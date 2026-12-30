@@ -1,0 +1,111 @@
+module
+
+public import OuterInstalled
+import all Lasso.InternNat.Check
+import all Lasso.SCC.StreettPrune
+import all Lasso.Fairness.StreettOptsProduct
+import all Lasso.Product
+import all Kraken.Separation
+import Lean
+
+/-! A single callback for both kinds of interned pass. The model
+stores its table length explicitly. Calls outside the assigned ID range
+can be answered without reading the reverse table or running the model. -/
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Complete.Provider
+open GenericLace.Native Lasso Lasso.InternNat GenericLasso.Interned.Outer
+open Kraken.@CPU@ Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+variable {σ : Type} [BEq σ] [Hashable σ] (p : Pool σ)
+
+def store (size : W) (scratch : Loop.Region) (m : p.State) :=
+  wordAt size (.ofNat 64 m.val.table.states.size) ⋆ (p.memory m.val.table ⋆ scratch)
+
+theorem read_size {size : W} {scratch R : Loop.Region} {m : p.State} {mem : Mem 64}
+    (own : (store p size scratch m ⋆ R) mem) :
+    (Native.load mem size).map BitVec.toNat = some m.val.table.states.size := by
+  rw [store,sep_assoc] at own
+  have fit := Nat.lt_of_le_of_lt m.property.2.2 p.small
+  rw [Native.load_cell (v := .ofNat 64 m.val.table.states.size) ⟨_,own⟩,
+    Option.map_some,BitVec.toNat_ofNat,Nat.mod_eq_of_lt fit]
+
+theorem assigned {size : W} {scratch R : Loop.Region} {m : p.State} {mem : Mem 64} {i : Nat}
+    (own : (store p size scratch m ⋆ R) mem) (hi : i < m.val.table.states.size) :
+    Native.load mem (Stack.endAt p.states i 8) = some (p.key m.val.table.states[i]) := by
+  simp only [store,Pool.memory,tableAt,sep_assoc] at own
+  repeat rw [sep_comm_l _ (wordsAt p.states _)] at own
+  have read := Native.word_read (i := i) (by simp; omega) own
+  rwa [List.getElem_append_left (by simpa using hi),List.getElem_map,Array.getElem_toList] at read
+
+variable {p} [LawfulBEq σ] [LawfulHashable σ] {step : LSys.StepFn Nat σ}
+    (closed : p.Closed step) (a : TGBA Nat) (cs : Spec)
+
+/-- The total callback specification includes unassigned IDs. Their
+empty system row still passes through totalization and TGBA expansion. -/
+theorem unassigned (m : p.State) (q : Vertex) (out : m.val.table.states.size ≤ q.1)
+    (keep : Std.HashSet Nat → Bool) :
+    let r := closed.kept a cs m keep q
+    (r.1, r.2.val) =
+      (TGBAProduct.keptExpandWithOptsOfStep a (fun _ : Nat => (#[],∅)) cs keep q,
+        ⟨m.val.table,m.val.calls + 1⟩) := by
+  simp only [Pool.Closed.kept,keptExpand,St.load,internSys,Nat.not_lt_of_le out,dite_false]
+
+/-- At mask zero the restriction is true, so the exact row, order,
+marks, options and updated interner state coincide with the first pass. -/
+theorem unrestricted (m : p.State) (q : Vertex) :
+    closed.kept a cs m (cs.atBits 0).restrict q =
+      ((closed.expand a cs m q).1.val, (closed.expand a cs m q).2) := by
+  rw [CompiledSpec.atBits_restrict,regionOf_zero]
+  have same (base : Std.HashSet Nat) (steps : Array (LStep Nat Nat)) :
+      TGBAProduct.keptStepsFrom base steps (fun _ => true) = steps := by
+    simp [TGBAProduct.keptStepsFrom]
+  simp only [Pool.Closed.kept,Pool.Closed.expand,keptExpand,InternNat.expand,
+    TGBAProduct.keptExpandWithOptsOfStep,TGBAProduct.expandWithOptsOfStep,same]
+
+/-- Proving the single committed-mask provider discharges both row
+obligations and both state projection equalities of SearchCall. -/
+def job (ds : Fair) (roots : List Nat) (host : Driver.Host p.State)
+    (arena : Loop.Arena Vertex (Std.HashSet Nat)) (initial : Driver.Initial Vertex)
+    (specification : arena.cs = Outer.compile a ds)
+    (starts : initial.roots = TGBAProduct.initialStates a roots) (ready : initial.Ready arena)
+    (rows : Driver.Rechecks host arena (closed.kept a arena.cs)) :
+    Native.SearchCall host.image (internSys step) a ds roots where
+  State := p.State
+  decode := Subtype.val
+  host := host
+  linked := rfl
+  arena := arena
+  initial := initial
+  property := specification
+  starts := starts
+  first := closed.expand a arena.cs
+  restricted := closed.kept a arena.cs
+  row := by intro m q; rw [specification]; rfl
+  filter := by intro m keep q; rw [specification]; rfl
+  ready := ready
+  provider := by
+    refine ⟨rows,?_,?_⟩
+    · intro m q h
+      have ok := rows.legal 0 (by decide) m q h
+      rw [unrestricted] at ok
+      exact ok
+    · have main := rows.supply 0 (by decide)
+      have same : { arena with committed := 0 } = arena := by
+        rw [←ready.unrestricted]
+      rw [same] at main
+      simpa only [unrestricted] using main
+
+open Lean in
+run_meta do
+  for decl in [``read_size,``assigned,``unassigned,``unrestricted,``job] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext,``Classical.choice,``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Complete.Provider

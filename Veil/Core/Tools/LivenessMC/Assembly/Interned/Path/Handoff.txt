@@ -1,0 +1,22 @@
+# Word lasso_begin_report(Builder *b, Report *r).
+# Repeat this call while the builder requests an SCC-filtered row.
+# Once b->phase == CYCLE_READY, supply report answers to lasso_report.
+lasso_begin_report:
+enter
+mov P A
+mov F B
+call reconstruct
+after_reconstruct:
+ne R 4 return
+load E P 136
+load G P 112
+mov D 0
+store F 32 D
+store F 0 D
+store F 48 E
+store F 56 G
+report_call:
+mov A F
+call report
+return:
+leave

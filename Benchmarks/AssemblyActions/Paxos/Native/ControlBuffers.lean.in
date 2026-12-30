@@ -1,0 +1,141 @@
+module
+
+public import ControlLink
+public import DispatchOnline
+import all Kraken.Separation
+
+/-!
+The controller borrows a destination from the unused suffix of the interner
+arena. Its contents before the request can be arbitrary. On success we return
+the unused part, including a spare message when insertion found a duplicate.
+-/
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Controller
+open GenericLace.Native GenericLace.Native.Snapshots GenericLace.Native.@ISA@
+open GenericLace.Native.Snapshots.@ISA@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Input Snapshot
+
+set_option maxHeartbeats 1500000
+set_option maxRecDepth 8192
+
+private theorem splitSlots (n : Nat) (ws : Payload) (h : n * 4 ≤ ws.length) :
+    ∃ ss tail, ss.length = n ∧ ws = fields ss ++ tail := by
+  induction n generalizing ws with
+  | zero => exact ⟨[],ws,rfl,rfl⟩
+  | succ n ih =>
+    obtain ⟨a,b,c,d,rest,rfl⟩ : ∃ a b c d rest, ws = a::b::c::d::rest := by
+      match ws with
+      | a::b::c::d::rest => exact ⟨_,_,_,_,_,rfl⟩
+      | [] | [_] | [_,_] | [_,_,_] => simp at h <;> omega
+    obtain ⟨ss,tail,len,rfl⟩ := ih rest (by simp at h; omega)
+    exact ⟨⟨a,b,c,d⟩::ss,tail,by simp [len],rfl⟩
+
+private theorem splitRows (n : Nat) (ws : Payload) (h : n * 5 ≤ ws.length) :
+    ∃ xs tail, xs.length = n ∧ ws = packets xs ++ tail := by
+  induction n generalizing ws with
+  | zero => exact ⟨[],ws,rfl,rfl⟩
+  | succ n ih =>
+    obtain ⟨a,b,c,d,e,rest,rfl⟩ : ∃ a b c d e rest, ws = a::b::c::d::e::rest := by
+      match ws with
+      | a::b::c::d::e::rest => exact ⟨_,_,_,_,_,_,rfl⟩
+      | [] | [_] | [_,_] | [_,_,_] | [_,_,_,_] => simp at h <;> omega
+    obtain ⟨xs,tail,len,rfl⟩ := ih rest (by simp at h; omega)
+    exact ⟨⟨a,b,c,d,e⟩::xs,tail,by simp [len],rfl⟩
+
+/-- All the currently unused words, viewed as one writable candidate
+and an untouched suffix. -/
+structure Slice where
+  bytes : W
+  link : W
+  key : W
+  count : W
+  maps : List Slot
+  messages : List Row
+  rest : Payload
+
+namespace Slice
+
+def words (b : Slice) : Payload :=
+  b.bytes :: b.link :: b.key :: b.count :: ((fields b.maps ++ packets b.messages) ++ b.rest)
+
+theorem borrow (ss : List Slot) (xs : List Row) (ws : Payload)
+    (room : (pack ss xs).length + 8 ≤ ws.length) :
+    ∃ b : Slice, b.maps.length = ss.length ∧ b.messages.length = xs.length + 1 ∧ ws = b.words := by
+  simp only [pack,List.length_cons,List.length_append,fields_length,packets_length] at room
+  obtain ⟨a,b,c,d,rest,rfl⟩ : ∃ a b c d rest, ws = a::b::c::d::rest := by
+    match ws with
+    | a::b::c::d::rest => exact ⟨_,_,_,_,_,rfl⟩
+    | [] | [_] | [_,_] | [_,_,_] => simp at room
+  simp only [List.length_cons] at room
+  obtain ⟨maps,more,ns,rfl⟩ := splitSlots ss.length rest (by omega)
+  simp only [List.length_append,fields_length,ns] at room
+  obtain ⟨msgs,tail,nm,rfl⟩ := splitRows (xs.length + 1) more (by omega)
+  exact ⟨⟨a,b,c,d,maps,msgs,tail⟩,ns,nm,by simp [words]⟩
+
+variable (b : Slice)
+
+def buffer (op : W) : Buffer := ⟨op,b.bytes,b.count,b.maps,b.messages⟩
+
+def extra (p : W) := wordsAt (endAt (source p b.maps) b.messages) b.rest
+
+private theorem allPackets (p : W) (xs : List Row) :
+    wordsAt p (packets xs) = rowsAt p xs := by
+  induction xs generalizing p with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [packets,wordsAt,rowsAt,rowAt,sep_assoc,ih]
+    simp [BitVec.add_assoc]
+
+private theorem allFields (p : W) (ss : List Slot) (xs : List Row) :
+    wordsAt p (fields ss ++ packets xs) =
+      Maps.slotsAt p ss ⋆ rowsAt (p + stride ss) xs := by
+  induction ss generalizing p with
+  | nil => simp [fields,Maps.slotsAt,stride,emp_sep,allPackets]
+  | cons s ss ih =>
+    simp only [fields,List.cons_append,wordsAt,Maps.slotsAt,slotAt,stride_cons,sep_assoc,ih]
+    simp only [← BitVec.add_assoc,show p+8+8 = p+16 by bv_omega,
+      show p+16+8 = p+24 by bv_omega,show p+24+8 = p+32 by bv_omega]
+
+theorem layout (p : W) :
+    wordsAt p b.words = (wordAt (p+8) b.link ⋆ wordAt (p+16) b.key) ⋆
+      (destination p b.bytes b.count b.maps b.messages ⋆ b.extra p) := by
+  have offset : p + 32 + Snapshots.bytes (fields b.maps ++ packets b.messages) =
+      endAt (source p b.maps) b.messages := by
+    simp [Snapshots.bytes,fields_length,packets_length,source,endAt,stride,Nat.add_mul,
+      BitVec.ofNat_add,BitVec.ofNat_mul,BitVec.mul_assoc]
+    bv_omega
+  simp only [words,wordsAt,BitVec.add_assoc,show (8:W)+8=16 by decide,
+    show (16:W)+8=24 by decide,show (24:W)+8=32 by decide]
+  rw [Store.words_append,offset,allFields]
+  unfold extra destination source
+  ac_rfl
+
+def tail (ys : List Row) := packets (b.messages.drop ys.length) ++ b.rest
+
+theorem unused (p : W) (ss : List Slot) (xs : List Row)
+    (maps : ss.length = b.maps.length) (count : xs.length ≤ b.messages.length) :
+    b.words.length = (pack ss xs).length + 3 + (b.tail xs).length ∧
+    rowsAt (endAt (source p ss) xs) (b.messages.drop xs.length) ⋆ b.extra p =
+      wordsAt (p + (Snapshots.bytes (pack ss xs) + 24)) (b.tail xs) := by
+  constructor
+  · simp only [words,tail,pack,List.length_cons,List.length_append,fields_length,packets_length,
+      List.length_drop]
+    omega
+  · have off : p + (Snapshots.bytes (pack ss xs) + 24) = endAt (source p ss) xs := by
+      rw [Snapshot.width,Snapshot.last]
+      bv_omega
+    have len : (b.messages.drop xs.length).length + xs.length = b.messages.length := by
+      simp only [List.length_drop]
+      omega
+    have stop : endAt (source p ss) xs + Snapshots.bytes (packets (b.messages.drop xs.length)) =
+        endAt (source p b.maps) b.messages := by
+      simp only [Snapshots.bytes,packets_length,source,stride,maps,endAt,← len,
+        BitVec.ofNat_add,BitVec.ofNat_mul]
+      bv_omega
+    rw [off,tail,Store.words_append,stop,allPackets]
+    rfl
+
+end Slice
+end PaxosNative.@ISA@.Controller

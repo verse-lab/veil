@@ -1,0 +1,120 @@
+module
+
+public import PruneRound
+public import Archive
+public import Capacity
+import all Lasso.InternNat.Check
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Driver
+open GenericLace.Native DriveImage GenericLasso.Interned.Loop GenericLasso.Interned.Boundary
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Lasso Lasso.InternNat
+open GenericLasso.Interned.Prune (Batch Storage queue cursor schedule chosen released)
+open GenericLasso.Interned.Recheck
+open GenericLasso.Interned.Stack (endAt statusAt)
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 16384
+attribute [local instance] DriveImage.layout
+
+variable {σ : Type u} {L : Type w} {μ : Type x} [BEq σ] [Hashable σ]
+
+/-- At the EMPTY branch we own the entire status table again. The
+committed word still refers to the pass that just finished. -/
+structure Waiting (σ : Type u) [BEq σ] [Hashable σ] where
+  pool : Storage σ
+  gen : W
+  tag : σ → W
+  member : σ → Bool
+  first : W
+  tailPtr : W
+  root : W
+  last : W
+  old : W
+  prev : W
+  status : σ → W
+
+variable (host : Host μ) (c : Arena σ L) (R : Region)
+
+namespace Waiting
+variable (w : Waiting σ)
+
+def memory (n : Nat) (bs : List Batch) (m : μ) :=
+  header c.pass 0 c.dfs ⋆ (remaining c.pass w.gen w.first w.tailPtr bs ⋆
+    (c.completed w.root w.last w.old w.prev n w.status ⋆
+      (w.pool.heap c.pass c.ptr c.d.keys bs ⋆
+      (Keep.tags c.ptr w.tag c.d.keys ⋆ (host.store m ⋆ R)))))
+
+structure Ready (first : W) (budget n : Nat) (bs : List Batch) : Prop where
+  valid : w.pool.Valid c.d.keys bs
+  headers : budget ≤ w.pool.headers.length
+  slots : budget ≤ w.pool.slots.length
+  counter : n + budget < 2 ^ 64
+  generations : w.gen.toNat + budget < 2 ^ 64
+  tags : Tags c.d.keys w.gen w.tag w.member
+  initial : recorded w.gen (.ofNat 64 n) w.first = first
+
+def current (b : Batch) := chosen w.pool.states b
+def roots (b : Batch) := (w.pool.states b.addr).toList
+def base (b : Batch) := w.pool.base b.addr
+def area (b : Batch) := Capture.area b.addr (w.base b) (endAt (w.base b) (w.roots b).length 8)
+
+def next (first : W) (budget : Nat) (b : Batch) (bs : List Batch) : Round σ :=
+  { keys := c.d.keys
+    gen := w.gen+1
+    tag := assign (w.gen+1) w.tag (w.roots b)
+    first
+    suffix := Prune.tail b bs
+    archive := bs
+    retained := [b]
+    start := w.pool
+    reserve := budget - (w.roots b).length
+    extra := R ⋆ (statusAt c.ptr w.status (outside c.d.keys (w.roots b)) ⋆
+      (released b bs ⋆ w.area b)) }
+
+variable {host c R w} {b : Batch} {bs : List Batch} {first : W} {budget n : Nat}
+    [LawfulBEq σ] [LawfulHashable σ] [Inhabited σ]
+
+omit [Inhabited σ] in
+theorem Ready.generation (h : w.Ready c first budget n (b::bs)) (limit : (w.roots b).length ≤ budget) :
+    w.gen + 1 ≠ 0 ∧ (w.gen+1).toNat = w.gen.toNat + 1 := by
+  have pos : 0 < (w.roots b).length := h.valid.member_bound
+  have bound := h.generations
+  have small : w.gen.toNat + 1 < 2 ^ 64 := by omega
+  have eq : (w.gen+1).toNat = w.gen.toNat+1 := by
+    rw [BitVec.toNat_add]
+    exact Nat.mod_eq_of_lt small
+  exact ⟨fun hz => by rw [hz] at eq; simp at eq,eq⟩
+
+private theorem reorder (G F T Q B A K D H M E : Region) :
+    (G ⋆ (F ⋆ (T ⋆ Q))) ⋆ (B ⋆ (A ⋆ (K ⋆ (D ⋆ (H ⋆ (M ⋆ E)))))) =
+      (T ⋆ (Q ⋆ H)) ⋆ (M ⋆ (K ⋆ (G ⋆ (F ⋆ (E ⋆ (D ⋆ (B ⋆ A))))))) := by
+  ac_rfl
+
+theorem restart (h : w.Ready c first budget n (b::bs)) (limit : (w.roots b).length ≤ budget)
+    (room : (w.roots b).length ≤ c.d.limit)
+    (counter : n + (w.roots b).length < 2^64)
+    {t ra u} {m : μ}
+    (inv : running t ra c.pass (w.memory host c R n (b::bs) m) u) :
+    let d := c.candidate (w.current b) n room counter
+    let j := w.next c R first budget b bs
+    Eventually (step1 code.toExecutable) (started t ra c.pass 0 c.dfs
+      (d.loop streettInitAuxF [] [] w.old (d.unread (w.base b) (w.roots b) ⋆
+        (emp ⋆ j.body host d w.pool [] m)))) ⟨u,code.toExecutable.addrOf (destination 0)⟩ := by
+  intro d j
+  have inside := h.valid.subset b List.mem_cons_self
+  have space := (h.generation limit).1
+  rw [memory,w.pool.expose,sep_assoc (w.pool.archived _ _),
+    sep_comm_l (w.pool.heap _ _ _ _)] at inv
+  have run := lift_candidate c w.pool.states b bs n room counter inside w.gen w.first w.tailPtr
+    (w.base b) w.root w.last w.old w.prev w.status w.tag space (h.tags.fresh space) _ inv
+  rw [h.initial] at run
+  dsimp only at run
+  rw [remaining,reorder] at run
+  simp only [j,Round.body,Round.work,Round.other,next,area,roots,List.nil_append,cursor,emp_sep]
+  exact run
+
+end Waiting
+end GenericLasso.Interned.@ARCH@.Driver

@@ -1,0 +1,79 @@
+module
+
+public import LaceImage
+public import Vote
+public import Packets
+import Kraken.X64.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace RaftVote.X64
+open GenericLace.Native Kraken.X64 Kraken.X64.SysV Kraken.X64.Stack Std.ExtHashMap LaceImage
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+@LOOKUP@
+theorem vote (role p dest base : W) (x : Key) (ks : List Key) (bound : ks.length < 2 ^ 64)
+    (R : Mem 64 → Prop) (ra : Int64) :
+    let out := send role x dest ks
+    CallSpec code "raft_vote" ra
+      (fun a => SysV.Call 0 (memory p base x ks ⋆ R) ra a ∧ ArgU64 a role ∧
+        a.regs.rsi.toBitVec = p ∧ a.regs.rdx.toBitVec = dest ∧
+        a.regs.rcx.toBitVec = base ∧ a.regs.r8.toBitVec = .ofNat 64 ks.length)
+      (fun a b => SysV.Ret 0 (memory p base out.2 ks ⋆ R) ra a b ∧ RetU64 b out.1)
+      (by decide) := by
+  dsimp only [send]
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro a ⟨⟨-, hdf, mem⟩, hr, hp, hd, hb, hn⟩
+  sym only => kstep 2; tactic =>
+  rename_i test _
+  have blocked : (!(test == BitVec.zero 64)) = true ↔ role ≠ 1 := by
+    simp (config := {zetaDelta := true}) [hr, BitVec.zero, BitVec.sub_eq_iff_eq_add]
+  simp only [blocked]
+  by_cases candidate : role = 1
+  case neg =>
+    simp only [candidate, ne_eq, not_false_eq_true, ite_true, ite_false]
+    sym only => kstep 2; tactic =>
+    refine .done _ ⟨?_, ⟨?_, hdf, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_⟩, rfl⟩
+    · rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]
+    · simp (config := {zetaDelta := true})
+    · exact Owned.intro mem (Int.toBytes_length _ _)
+  simp only [candidate, ne_eq, not_true_eq_false, ite_false, ite_true]
+  simp only [Owned.zero, emp_sep] at mem
+  rw [sep_comm_l] at mem
+  obtain ⟨⟨_, slot⟩, key, dict, post⟩ := construct dest mem
+  have fr : GenericLace.Native.X64.frame a a := by
+    simp [GenericLace.Native.X64.frame, SavedRegs]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact slot
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine eventually_trans _ _ _ _ (lookupKeys a p base _ ks _ bound key dict _
+    ⟨rfl, ?_, fr, hp, hb, hn⟩) ?_
+  · simp (config := {zetaDelta := true}) [hp, hd]
+  rintro ⟨b, pc⟩ ⟨hpc, hm, ⟨hsp, hret, regs⟩⟩
+  dsimp only at hpc hm hsp hret
+  subst pc
+  rw [← hm] at post
+  rw [sep_comm_l, ← hsp] at post
+  split
+  · sym only => kstep 2; tactic =>
+    refine .done _ ⟨?_, ⟨?_, hret.trans hdf, regs, ?_⟩, rfl⟩
+    · rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]
+    · simp (config := {zetaDelta := true}) [hsp]
+    · simp only [Owned.zero, emp_sep, ← hsp]
+      exact Owned.intro post (Int.toBytes_length _ _)
+  · sym only => kstep 2; tactic =>
+    refine .done _ ⟨?_, ⟨?_, hret.trans hdf, regs, ?_⟩, rfl⟩
+    · rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]
+    · simp (config := {zetaDelta := true}) [hsp]
+    · simp only [Owned.zero, emp_sep, ← hsp]
+      exact Owned.intro post (Int.toBytes_length _ _)
+
+end RaftVote.X64

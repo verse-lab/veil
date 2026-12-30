@@ -1,0 +1,89 @@
+module
+
+public import Control
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Controller
+open GenericLace.Native GenericLace.Native.@ISA@ GenericLace.Native.Snapshots.@ISA@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Input Protocol
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+variable (src : Program) [Kraken.WellFormedLayout (prog src)]
+local notation "image" => prog src
+
+def MapsABI (op : Row) (xs ys : List Slot) (result : W) : Prop :=
+  ∀ (p ptr dst : W) (spare : List Slot),
+    spare.length = xs.length → spare.length < 2 ^ 64 → ∀ F : Heap,
+      Contract (image) "maps_entry" "paxos_maps" 0
+        (fun a => a.a = p ∧ a.b = .ofNat 64 spare.length ∧ a.c = ptr ∧ a.d = dst)
+        (Maps.region p ptr dst op xs spare ⋆ F) (Maps.region p ptr dst op xs ys ⋆ F) result
+
+def InsertABI (op : Row) (xs ys : List Row) : Prop :=
+  ∀ (p ptr dst : W) (spare : List Row),
+    xs.length + 1 ≤ spare.length → xs.length < 2 ^ 64 → ∀ F : Heap,
+      Contract (image) "insert_entry" "paxos_insert" 0
+        (fun a => a.a = p ∧ a.b = .ofNat 64 xs.length ∧ a.c = ptr ∧ a.d = dst)
+        (Insertion.region p ptr dst op xs spare ⋆ F)
+        (Insertion.region p ptr dst op xs (ys ++ spare.drop ys.length) ⋆ F) (endAt dst ys)
+
+def ConsistencyABI (xs : List Row) (qs : List Agreement.Members) (result : W) : Prop :=
+  ∀ d : Agreement.Input, d.Valid → d.messages = xs → d.members = qs →
+    ∀ F : Heap, Contract (image) "consistent_entry" "paxos_consistent" 0
+      (fun a => a.a = d.header) (d.live F) (d.live F) result
+
+def ExpandABI (ls : List Action) (params : Parameters) (xs ys : List Row) : Prop :=
+  ∀ d : View, d.Valid ls → d.params = params → d.messages = xs →
+    ∀ (dst : W) (spare : List Row), d.params.capacity d.messages.length ls ≤ spare.length →
+      ∀ F : Heap, Contract (image) "expand_entry" "paxos_expand" 48
+        (fun a => a.a = d.header ∧ a.b = dst)
+        (d.live dst spare F) (d.live dst (overwritten spare ys) F) (endAt dst ys)
+
+private theorem localEntry (a b : Kraken.Label) (i : Nat)
+    (first : (image).findIdx? (·.isLabel a) = some i)
+    (second : (image).findIdx? (·.isLabel b) = some (i+1))
+    (marker : (image)[i]? = some (.label a)) :
+    (image).toExecutable.labels.label? a = (image).toExecutable.labels.label? b := by
+  have lab : (image).toExecutable.program[i]? = some ⟨.label a,0⟩ := by
+    rw [Kraken.Layout.apply_getElem?,marker]
+    simp [Kraken.Layout.size,marker]
+  rw [Kraken.label?_eq_some_addrOf first,Kraken.label?_eq_some_addrOf second,
+    Kraken.Executable.addrOf_succ _ lab]
+  simp
+
+attribute [local instance] LaceImage.layout
+
+theorem mapsABI {op : Row} {xs ys : List Slot} {out : W} (h : MapCall op xs ys out) :
+    MapsABI LaceImage.code op xs ys out := by
+  intro p ptr dst spare len short F
+  exact ⟨by decide,localEntry LaceImage.code "maps_entry" "paxos_maps" @pc:maps_entry@ (by decide +kernel) (by decide +kernel) (by decide +kernel),
+    h p ptr dst spare len short F⟩
+
+theorem insertABI {op : Row} {xs ys : List Row} (h : InsertCall op xs ys) :
+    InsertABI LaceImage.code op xs ys := by
+  intro p ptr dst spare cap short F
+  exact ⟨by decide,localEntry LaceImage.code "insert_entry" "paxos_insert" @pc:insert_entry@ (by decide +kernel) (by decide +kernel) (by decide +kernel),
+    h p ptr dst spare cap short F⟩
+
+theorem consistencyABI {xs : List Row} {qs : List Agreement.Members} {out : W}
+    (h : ConsistencyCall xs qs out) : ConsistencyABI LaceImage.code xs qs out := by
+  intro d valid source domain F
+  refine ⟨by decide,localEntry LaceImage.code "consistent_entry" "paxos_consistent" @pc:consistent_entry@ (by decide +kernel) (by decide +kernel) (by decide +kernel),?_⟩
+  intro ra a pre
+  refine eventually_weaken _ _ _ _ ?_ (h d valid source domain F ra a pre)
+  rintro t ⟨here,ret,_,result⟩
+  exact ⟨here,ret,result⟩
+
+theorem expandABI {ls : List Action} {params : Parameters} {xs ys : List Row}
+    (h : ExpandCall ls params xs ys) : ExpandABI LaceImage.code ls params xs ys := by
+  intro d valid pars source dst spare space F
+  exact ⟨by decide,localEntry LaceImage.code "expand_entry" "paxos_expand" @pc:expand_entry@ (by decide +kernel) (by decide +kernel) (by decide +kernel),
+    h d valid pars source dst spare space F⟩
+
+theorem linked_controller : ∃ tail, LaceImage.code = provider tail := by
+  exact ⟨LaceImage.code.drop (bridge.length + body.length),by decide +kernel⟩
+
+end PaxosNative.@ISA@.Controller

@@ -1,0 +1,117 @@
+module
+
+public import Linked
+public import Region
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@
+open GenericLace.Native Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open PassImage Scan
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+/-- Starting at a closing root, derive the row count, invoke the linked scan,
+and prepare its return registers for the variable-width shift. -/
+theorem linked_scan_entry {State : Type u} {L : Type w} [BEq State] [Hashable State]
+    (cs : Lasso.CompiledSpec State L) (idx : Std.HashMap State Nat)
+    (rows : Array (Array State)) (opts : Array (Array Nat)) (lo : Nat)
+    (bits : ∀ e ∈ records idx rows opts lo, e.bits < 2 ^ (cs.numOptions + cs.numOptMarks))
+    (small : cs.numOptions ≤ 64) (bound : lo + 1 < 2^63)
+    (short : (records idx rows opts lo).length < 2^60)
+    (ctx frame base : W) (R : Mem 64 → Prop) :
+    let es := records idx rows opts lo
+    encoding code = some bytes ∧
+    CallSpec code "pass_scan" (code.toExecutable.addrOf @pc:pass_shift@)
+      (fun t => t.regs.rsp.toBitVec.toNat % 16 = 0 ∧ t.df = false ∧
+        t.regs.r12.toBitVec = frame ∧ t.regs.rbx.toBitVec = ctx ∧
+        (Owned 8 (t.regs.rsp.toBitVec - 8) ⋆ R) t.dmem ∧
+        (∀ F m, (F ⋆ R) m → Region ctx frame base lo cs.numOptions es m))
+      (fun t s => SavedRegs t s ∧ s.regs.rsp.toBitVec = t.regs.rsp.toBitVec ∧ s.df = false ∧
+        (Owned 8 (t.regs.rsp.toBitVec - 8) ⋆ R) s.dmem ∧
+        s.regs.@LEN@.toBitVec = .ofNat 64 cs.numOptions ∧
+        s.regs.r10.toBitVec = .ofNat 64 cs.numOptions ∧
+        (s.regs.r8.toBitVec.toNat, s.regs.r9.toBitVec.toNat >>> cs.numOptions) =
+          Lasso.scanFrameF cs idx rows opts lo) (by decide) := by
+  refine ⟨encoded, ?_⟩
+  have helper := (linked_scan cs idx rows opts lo bits small bound (by omega) base R
+    (code.toExecutable.addrOf @pc:pass_scan+9@)).2
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at helper ⊢
+  rintro t ⟨align, df, hf, hp, mem, ready⟩
+  have region := ready _ _ mem
+  obtain ⟨bs, len, stack⟩ := Owned.elim mem
+  have readable := region
+  obtain ⟨⟨_, start⟩, ⟨_, stop⟩, ⟨_, pos⟩, ⟨_, alive⟩, _, _⟩ := region
+  have countOK := Scan.count base _ short
+  generalize hend : base + BitVec.ofNat 64 ((records idx rows opts lo).length * 16) = limit at stop countOK
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hf]; exact start
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact stop
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i count
+  have shift : count = 4 := rfl
+  simp only [shift, show 4 < 64 by decide, show (4 == (0 : Nat)) = false by decide,
+    show (4 == (1 : Nat)) = false by decide, Bool.false_eq_true, ite_true, ite_false]
+  intro af oflag
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hf]; exact pos
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact alive
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}); exact stack
+  case h_len => exact len
+  kstep 0
+  tactic =>
+  refine eventually_trans _ _ _ _ (helper _ ?_) ?_
+  · refine ⟨⟨?_, df, ?_⟩, ?_, ?_, ?_, ?_, ?_⟩
+    · simp (config := {zetaDelta := true}) [BitVec.toNat_sub]; simp at align; omega
+    · simp (config := {zetaDelta := true}) [Owned.zero, emp_sep]
+      exact Mem.storeInt_sep _ 8 _ _ _ ⟨stack, len⟩ _
+    · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+      have norm : BitVec.ofNat 64 ((18446744073709551616 - base.toNat + limit.toNat) %
+          18446744073709551616) = limit - base := by
+        apply BitVec.eq_of_toNat_eq
+        simp [BitVec.toNat_sub]
+      rw [norm]
+      exact countOK
+    · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+      have fit : lo < 2 ^ 64 := by omega
+      simp only [Nat.mod_eq_of_lt fit, BitVec.ofNat_add, BitVec.add_comm]
+    · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    · simp (config := {zetaDelta := true})
+      exact (ready _ _ (Mem.storeInt_sep _ 8 _ _ _ ⟨stack, len⟩ _)).2.2.2.2.2
+  rintro ⟨s, pc⟩ ⟨hpc, ⟨hsp, dir, saved, out⟩, _, result⟩
+  dsimp only at hpc hsp result
+  subst pc
+  simp only [Owned.zero, emp_sep] at out
+  simp (config := {zetaDelta := true}) at hsp
+  rw [BitVec.sub_add_cancel] at hsp
+  have context : s.regs.rbx.toBitVec = ctx := by
+    have same : s.regs.rbx = t.regs.rbx := saved.1
+    rw [same, hp]
+  obtain ⟨_, options⟩ := (ready _ _ out).2.2.2.2.1
+  sym only =>
+  kstep 3
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [context]; exact options
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  tactic =>
+  refine .done _ ⟨rfl, saved, hsp, dir, out, ?_, ?_, ?_⟩
+  all_goals simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  · rw [Nat.mod_eq_of_lt (by omega : cs.numOptions < 2 ^ 64)]
+  · simpa using result
+
+end GenericLasso.Interned.@ARCH@

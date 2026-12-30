@@ -1,0 +1,74 @@
+module
+
+public import PruneResume
+import all Kraken.Separation
+
+/-! The search controller uses an ordinary ABI frame. Its local saves
+are disjoint from the region the nested DFS may overwrite. -/
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Driver
+open GenericLace.Native DriveImage GenericLasso.Interned.Loop GenericLasso.Interned.Boundary
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 1500000
+set_option maxRecDepth 16384
+attribute [local instance] DriveImage.layout
+
+def sp (u : MachineData) := u.regs.@{rsp|SP}@.toBitVec
+
+theorem reserve64 (r : W) : Reserve 64 r = Reserve 32 (r - 32) ⋆ Reserve 32 r := by
+  have a : r - 64#64 + 32#64 = r - 32#64 := by
+    rw [BitVec.sub_eq_add_neg, BitVec.add_assoc, BitVec.sub_eq_add_neg]
+    rfl
+  change Owned (32+32) (r - 64#64) = _
+  rw [Owned.split 32 32 _ (by decide)]
+  unfold Reserve
+  rw [BitVec.sub_sub]
+  exact congrArg (Owned 32 (r - 64#64) ⋆ ·) (congrArg (Owned 32) a)
+
+def saves (t : MachineData) (_ra : Int64) : Region :=
+  let r := sp t
+  @{wordAt (r-24) t.regs.rbx.toBitVec ⋆ (wordAt (r-16) t.regs.r12.toBitVec ⋆|stack r (wordAt (r-32) t.regs.X19.toBitVec)}@
+    @{(Owned 8 (r-8) ⋆ RetCell _ra r))|t.regs.X20.toBitVec t.regs.X30.toBitVec}@
+
+def localFrame (t : MachineData) (ra : Int64) : Region :=
+  @{let r := sp t|}@
+  @{stack r (Owned 8 (r-32)) t.regs.rbx.toBitVec t.regs.r12.toBitVec ⋆ RetCell ra r|saves t ra}@
+
+def running (t : MachineData) (ra : Int64) (p : W) (R : Region) (u : MachineData) : Prop :=
+  (∃ f, Inside t ra p f u) ∧
+  (localFrame t ra ⋆ (Reserve 32 (sp t - 32) ⋆ R)) u.dmem
+
+variable {t u v : MachineData} {ra : Int64} {p f : W} {R : Region}
+
+theorem stack_eq (hu : Inside t ra p f u) : passStack u = sp t - 32 := by
+  unfold passStack sp
+  rw [hu.sp@{, BitVec.sub_sub|}@]
+  @{rfl|}@
+
+theorem running_iff :
+    running t ra p R u ↔ (∃ f, Inside t ra p f u) ∧
+      (scratch u ⋆ (Reserve 32 (passStack u) ⋆ (R ⋆ saves t ra))) u.dmem := by
+  have eq (hu : ∃ f, Inside t ra p f u) :
+      localFrame t ra ⋆ (Reserve 32 (sp t - 32) ⋆ R) =
+      scratch u ⋆ (Reserve 32 (passStack u) ⋆ (R ⋆ saves t ra)) := by
+    obtain ⟨f,hu⟩ := hu
+    rw [stack_eq hu]
+    @{have slot : scratch u = Owned 8 (sp t - 32) := congrArg (Owned 8) (stack_eq hu)|}@
+    @{rw [slot,localFrame,stack,saves]|rw [scratch,emp_sep,localFrame]}@
+    ac_rfl
+  exact and_congr_right (fun h => by rw [eq h])
+
+def enter (u : MachineData) : MachineState := ⟨u,code.toExecutable.addrOf @pc:lasso_drive@⟩
+
+def call (t : MachineData) (ra : Int64) (p : W) (R : Region) :=
+  @ABI@.Call 64 R ra t ∧ ArgU64 t p
+
+def returned (t : MachineData) (ra : Int64) (result : W) (R : Region) (s : MachineState) :=
+  s.pc = ra ∧ @ABI@.Ret 64 R ra t s.data ∧ RetU64 s.data result
+
+def entryPC (phase : W) : Int64 :=
+  code.toExecutable.addrOf (if phase = 1 then @pc:drive_supply@ else @pc:lasso_drive+@{8|9}@@)
+
+end GenericLasso.Interned.@ARCH@.Driver

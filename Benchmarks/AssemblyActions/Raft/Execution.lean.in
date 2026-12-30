@@ -1,0 +1,77 @@
+module
+
+public import LaceImage
+public import DispatchImage
+public import ActionsLink
+import Lean
+
+@[expose] public section
+
+open GenericLace.Native.@ARCH@
+open GenericLace.Native.Snapshots.@ARCH@
+
+set_option synthInstance.maxSize 8192
+set_option maxHeartbeats 30000000
+set_option maxRecDepth 65536
+attribute [local instance] LaceImage.layout
+
+theorem LaceImage.names : Kraken.Program.labels (prog LaceImage.code) = @LABELS@ :=
+  by decide +kernel
+
+@LIFTS@
+
+namespace RaftActions.@ARCH@
+open Veil Raft RaftTimeout
+
+variable {n : Nat} [NeZero n]
+
+def FullReturns (th : Config n) (s : Snapshot n) (l : Action n) (answer : Outcomes n) : Prop :=
+  match l with
+  | .Restart i => RaftRows.@ARCH@.FullReturns th s i .restart answer
+  | .Timeout i => RaftRows.@ARCH@.FullReturns th s i .timeout answer
+  | .RequestVote i j => RaftVote.@ARCH@.FullReturns th s i j 0 answer
+  | .BecomeLeader i => RaftElection.@ARCH@.FullReturns th s i answer
+  | .ClientRequest i => RaftAppend.@ARCH@.FullReturns th s i answer
+  | .AppendEntries i j => RaftReplicate.@ARCH@.FullReturns th s i j 0 answer
+  | .AdvanceCommitIndex i => RaftCommit.@ARCH@.FullReturns th s i answer
+  | .DuplicateMessage => RaftPackets.@ARCH@.FullReturns th s true answer
+  | .DropMessage => RaftPackets.@ARCH@.FullReturns th s false answer
+  | .Receive => RaftReceive.@ARCH@.FullReturns th s answer
+
+/-- Each action executes at its actual entry in the complete checker image.
+The caller still supplies the specified views and interprets the deltas.
+The Lean assembly of those outcomes is exactly the original transition
+list, with Veil's choice order and raw assertion failures. -/
+theorem full_transitions (th : Config n) (s : Snapshot n)
+    (bounds : inBounds th s) (h : Fits th s) :
+    letI : LogSwitch := ⟨false⟩
+    encoding (prog LaceImage.code) = some LaceImage.bytes ∧
+    Dispatch.Connected LaceImage.code ∧
+    (∀ label, FullReturns th s label (execute label th s)) ∧
+    transitions th s =
+      (Raft.enumerableTransitionSystem (Server n) (Members n) serverStates_IndT
+        (Messages n) (Voters n) (Elections n) Logs th).tr th s := by
+  obtain ⟨runs, eq⟩ := linked_transitions th s bounds h
+  refine ⟨LaceImage.encoded, LaceImage.connected, ?_, eq⟩
+  intro l
+  specialize runs l
+  cases l with
+  | Restart i => exact RaftRows.@ARCH@.lifted th s i .restart _ runs
+  | Timeout i => exact RaftRows.@ARCH@.lifted th s i .timeout _ runs
+  | RequestVote i j => exact RaftVote.@ARCH@.lifted th s i j 0 _ runs
+  | BecomeLeader i => exact RaftElection.@ARCH@.lifted th s i _ runs
+  | ClientRequest i => exact RaftAppend.@ARCH@.lifted th s i _ runs
+  | AppendEntries i j => exact RaftReplicate.@ARCH@.lifted th s i j 0 _ runs
+  | AdvanceCommitIndex i => exact RaftCommit.@ARCH@.lifted th s i _ runs
+  | DuplicateMessage => exact RaftPackets.@ARCH@.lifted th s true _ runs
+  | DropMessage => exact RaftPackets.@ARCH@.lifted th s false _ runs
+  | Receive => exact RaftReceive.@ARCH@.lifted th s _ runs
+
+open Lean in
+run_meta do
+  let used ← collectAxioms ``full_transitions
+  unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+    throwError "Unexpected axioms in full_transitions: {used}"
+  IO.println s!"RaftActions.@ARCH@.full_transitions uses {used}"
+
+end RaftActions.@ARCH@

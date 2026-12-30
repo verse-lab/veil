@@ -1,0 +1,134 @@
+module
+
+public import DispatchAdopt
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLace.Native.Snapshots.@ISA@.Dispatch
+open GenericLace.Native.@ISA@
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+variable (model : Program) [Kraken.WellFormedLayout (prog (bridge ++ model))]
+local notation "image" => prog (bridge ++ model)
+
+private theorem installed_size {d : Table} {bs spare : List W} {xs : List Node} {p : W}
+    {ys : Payload} {m : Mem 64} {F : Heap} (used : bucket d ys ∈ bs)
+    (mem : (tableAt (next d) bs (newNode d p ys :: xs) spare ⋆ F) m) :
+    Cell p (bytes ys) m := by
+  simp only [tableAt,sep_assoc] at mem
+  repeat rw [sep_comm_l _ (bucketsAt (next d) _ _)] at mem
+  suffices proof : ∀ G, (bucketsAt (next d) (newNode d p ys :: xs) bs ⋆ G) m →
+      Cell p (bytes ys) m from proof _ mem
+  clear mem
+  induction bs with
+  | nil => contradiction
+  | cons b bs ih =>
+    intro G mem
+    rw [bucketsAt,sep_assoc,sep_assoc (nodes _)] at mem
+    rcases List.mem_cons.mp used with eq | used
+    · subst b
+      rw [sep_comm_l] at mem
+      have same : chain (next d) (bucket d ys) (newNode d p ys :: xs) =
+          newNode d p ys :: chain (next d) (bucket d ys) xs := by
+        rw [chain,List.filter_cons,ite_eq_left (by
+          change (bucket d ys == bucket d ys) = true; simp)]
+        rfl
+      rw [same] at mem
+      simp only [nodes,dataAt,newNode,sep_assoc] at mem
+      repeat rw [sep_comm_l _ (wordAt p _)] at mem
+      exact ⟨_,mem⟩
+    · repeat rw [sep_comm_l _ (bucketsAt (next d) _ bs)] at mem
+      exact ih used _ mem
+
+theorem Runtime.pointers {r : Runtime} {parent : W} {m : Mem 64} {F : Heap}
+    (mem : (r.heap parent ⋆ F) m) :
+    Cell (r.ptr+72) r.table m ∧ Cell (r.ptr+80) r.candidate m := by
+  simp only [heap,sep_assoc] at mem
+  refine ⟨⟨_,mem⟩,?_⟩
+  rw [sep_comm_l] at mem
+  exact ⟨_,mem⟩
+
+theorem returning {orig : MachineData} {r : Runtime} {v : V} {k i result : W}
+    {m : Mem 64} {s : MachineState} {F : Heap}
+    (h : Returning model orig r.ptr result m s)
+    (mem : ((saving orig v k i).heap r.ptr ⋆ F) m) :
+    Eventually (step1 (image).toExecutable)
+      ((driver (bridge ++ model) orig).accept v k i result m) s := by
+  rcases s with ⟨t,pc⟩
+  rcases h with ⟨here,hm,active,ret⟩
+  dsimp only at here hm ret
+  subst pc m
+  exact restore model active (saved_of_heap mem) ret
+
+def recorded (r : Runtime) (xs : List Node) (ys : Payload) :=
+  if search ys xs = none then r.advance (bytes ys) else r
+
+def emission (orig : MachineData) (v : V) (k i : W) (r : Runtime) (parent : W)
+    (part F : Heap) : Heap :=
+  returnSlot orig ⋆ (part ⋆ ((saving orig v k i).heap r.ptr ⋆ (r.heap parent ⋆ F)))
+
+theorem accept {orig : MachineData} {r : Runtime} {v : V} {k i parent link key : W}
+    {d : Table} {bs spare : List W} {xs : List Node} {ys : Payload}
+    {s : MachineState} {F : Heap}
+    (entered : Interned model orig r.ptr (answer d xs ys)
+      (after d bs xs spare r.candidate link key ys ⋆
+       ((saving orig v k i).heap r.ptr ⋆ (r.heap parent ⋆ F))) s)
+    (table : r.table = d.addr) (used : bucket d ys ∈ bs)
+    (room : d.next ≠ d.stop) (nz : d.next ≠ 0)
+    (distinct : ∀ x ∈ xs, x.ptr ≠ r.candidate ∧ x.key ≠ 0) :
+    Eventually (step1 (image).toExecutable)
+      (fun u => ∃ m, (driver (bridge ++ model) orig).accept v k i (answer d xs ys) m u ∧
+        emission orig v k i (recorded r xs ys) parent
+          (after d bs xs spare r.candidate link key ys) F m) s := by
+  rcases s with ⟨t,pc⟩
+  rcases entered with ⟨here,active,ret,mem⟩
+  dsimp only at here active ret mem
+  subst pc
+  have runtime := mem
+  repeat rw [sep_comm_l _ (r.heap parent)] at runtime
+  obtain ⟨ht,hq⟩ := Runtime.pointers runtime
+  cases h : search ys xs with
+  | some x =>
+    simp only [answer,after,recorded,h,Option.some_ne_none,false_and,ite_false] at ret mem ⊢
+    obtain ⟨old,ne⟩ := distinct x (search_found h).1
+    have lookupMem := mem
+    rw [staged,sep_assoc] at lookupMem
+    repeat rw [sep_comm_l _ (tableAt d bs xs spare)] at lookupMem
+    obtain ⟨hi,hx⟩ := lookup lookupMem (search_found h).1
+    rw [← table] at hi
+    have check := checked model active ret ne ht hq hi hx
+    rw [ite_eq_right old] at check
+    refine eventually_trans _ _ _ _ check ?_
+    intro u back
+    have saved := mem
+    repeat rw [sep_comm_l _ ((saving orig v k i).heap _)] at saved
+    exact eventually_weaken _ _ _ _ (fun _ done => ⟨_,done,mem⟩)
+      (returning model (r:=r) back saved)
+  | none =>
+    simp only [answer,after,recorded,h,room,ne_eq,not_false_eq_true,
+      true_and,ite_true,ite_false] at ret mem runtime ⊢
+    have lookupMem := mem
+    rw [sep_comm_l] at lookupMem
+    have len := installed_size used lookupMem
+    obtain ⟨hi,hx⟩ := lookup lookupMem List.mem_cons_self
+    change Cell (d.addr+16) d.index t.dmem at hi
+    rw [← table] at hi
+    have check := checked model active ret nz ht hq hi hx
+    rw [ite_eq_left (by rfl)] at check
+    refine eventually_trans _ _ _ _ check ?_
+    intro u fresh
+    have post := (Runtime.write_cursor runtime (bytes ys)).2.2
+    refine eventually_trans _ _ _ _ (advance model fresh runtime len) ?_
+    intro z back
+    have saved := post
+    repeat rw [sep_comm_l _ ((saving orig v k i).heap _)] at saved
+    refine eventually_weaken _ _ _ _ ?_ (returning model (r:=r) back saved)
+    intro endState accepted
+    refine ⟨_,accepted,?_⟩
+    simpa only [emission,Runtime.advance,sep_comm,sep_comm_l,sep_assoc] using post
+
+end GenericLace.Native.Snapshots.@ISA@.Dispatch

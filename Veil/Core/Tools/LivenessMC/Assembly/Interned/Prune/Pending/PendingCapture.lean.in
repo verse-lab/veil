@@ -1,0 +1,111 @@
+module
+
+public import PendingSize
+public import PruneLinked
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Driver
+open GenericLace.Native DriveImage GenericLasso.Interned.Loop GenericLasso.Interned.Prune
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 16384
+attribute [local instance] DriveImage.layout PruneImage.layout
+
+variable {σ : Type u} [BEq σ] [Hashable σ] (j : PendingJob σ) (R : Region)
+
+def Stage (orig : MachineData) (n : Nat) (P : Region) (s : MachineState) :=
+  s.pc = code.toExecutable.addrOf n ∧ PendingFrame orig s.data ∧
+  (scratch s.data ⋆ P) s.data.dmem
+
+theorem PendingFrame.ctx {u v : MachineData} {p : W} (h : PendingFrame u v)
+    (hu : u.regs.@CTX@.toBitVec = p) : v.regs.@CTX@.toBitVec = p := by
+  have eq : v.regs.@CTX@ = u.regs.@CTX@ := h.@{2.2.1|2.1}@
+  rw [eq,hu]
+
+theorem PendingFrame.aligned {u v : MachineData} (h : PendingFrame u v)
+    (hu : @{u.regs.rsp.toBitVec.toNat % 16 = 0|EntryAligned u}@) :
+    @{v.regs.rsp.toBitVec.toNat % 16 = 0|EntryAligned v}@ := by
+  @{|unfold EntryAligned}@
+  rw [h.1]
+  exact hu
+
+private theorem read (u : MachineData) (mem : (scratch u ⋆ j.start R) u.dmem) :
+    j.Reads u.dmem := by
+  apply j.read (R:=scratch u ⋆ R)
+  rw [PendingJob.start,PendingJob.preserved]
+  repeat rw [sep_comm_l _ (scratch u)]
+  exact mem
+
+theorem pending_capture [LawfulBEq σ] (valid : j.Valid)
+    (u : MachineData) (ctx : u.regs.@CTX@.toBitVec = j.pass)
+    @{(align : u.regs.rsp.toBitVec.toNat % 16 = 0) (df : u.df = false)|(align : EntryAligned u)}@
+    (mem : (scratch u ⋆ j.start R) u.dmem) :
+    Eventually (step1 code.toExecutable)
+      (Stage u @pc:drive_capture+5@ (j.captured R))
+      ⟨u,code.toExecutable.addrOf @pc:drive_pending@⟩ := by
+  have words := read j R u mem
+  refine eventually_trans _ _ _ _ (pending_size j valid u ctx @FWD@words) ?_
+  rintro ⟨v,pc⟩ ⟨here,hm,fr,top,len,dst,batch,width⟩
+  dsimp only at here hm fr top len dst batch width
+  subst pc
+  have input : (scratch v ⋆ j.start R) v.dmem := by
+    simp only [scratch,@{fr.1,|}@hm]
+    exact mem
+  have p := fr.ctx ctx
+  have al := fr.aligned align
+  obtain ⟨_,slot⟩ := words.slot
+  obtain ⟨_,buckets⟩ := words.buckets
+  rw [← hm] at slot buckets
+  have capture := (CaptureMachine.linked_capture j.l j.live j.lo j.rows valid.rows
+    valid.nd valid.room.fit valid.nz j.entries valid.entries j.slot j.b.bucket j.fresh
+    j.b.dst j.b.oldStart j.b.oldStop (j.preserved R)
+      (code.toExecutable.addrOf @pc:drive_capture+5@)).2
+  rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl] at capture
+  @{obtain ⟨bs,bytes,stack⟩ := Owned.elim input|rw [scratch,emp_sep] at input}@
+  sym only =>
+  kstep 2
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [top]; exact slot
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [p]; exact buckets
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  @{case h_mem => tactic => simp (config := {zetaDelta := true}); exact stack|}@
+  @{case h_len => exact bytes|}@
+  kstep 0
+  tactic =>
+  refine eventually_trans _ _ _ _ (embed_queue _ _ (capture _ ?_)) ?_
+  · refine ⟨⟨?_,@{fr.2.1|?_}@,?_⟩,?_,?_,?_,?_,?_,?_⟩
+    · @{simp (config := {zetaDelta := true}) [BitVec.toNat_sub]; simp at al; omega|exact al}@
+    @{|· simp (config := {zetaDelta := true})}@
+    · simp (config := {zetaDelta := true}) [Owned.zero,emp_sep]
+      @{exact Mem.storeInt_sep _ 8 _ _ _ ⟨stack,bytes⟩ _|exact input}@
+    · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    · exact len
+    · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    · have positive : 0 < j.width :=
+        Nat.pos_of_isPowerOfTwo (Nat.isPowerOfTwo_nextPowerOfTwo _)
+      have pred : BitVec.ofNat 64 j.width - 1 = .ofNat 64 (j.width-1) := by
+        rw [BitVec.sub_eq_iff_eq_add,← show BitVec.ofNat 64 1 = 1 from rfl,← BitVec.ofNat_add,
+          Nat.sub_add_cancel positive]
+      change _ = BitVec.ofNat 64 (j.width-1)
+      simp (config := {zetaDelta := true}) [width]
+      @{rw [Nat.mod_eq_of_lt (show j.width < 2 ^ 64 from Nat.lt_of_lt_of_le valid.room.fit USize.size_le)]|}@
+      exact pred
+    · exact dst
+    · exact batch
+  rintro ⟨s,pc⟩ ⟨atPC,sp,@{direction,|}@ saved,out⟩
+  dsimp only at atPC
+  subst pc
+  simp (config := {zetaDelta := true}) [Owned.zero,emp_sep] at sp out
+  @{rw [BitVec.sub_add_cancel] at sp|}@
+  refine .done _ ⟨rfl,fr.keep sp @{direction |}@saved,?_⟩
+  @{rw [scratch,sp]|rw [scratch,emp_sep]}@
+  exact out
+
+end GenericLasso.Interned.@ARCH@.Driver

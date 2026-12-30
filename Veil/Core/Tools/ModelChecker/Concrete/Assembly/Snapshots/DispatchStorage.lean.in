@@ -1,0 +1,127 @@
+module
+
+public import DispatchQuery
+public import Storage
+public import Driver@ISA@
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLace.Native.Snapshots.@ISA@.Dispatch
+open GenericLace.Native.@ISA@
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 1000000
+set_option maxRecDepth 8192
+
+structure Addresses where
+  ptr : W
+  context : W
+
+def Addresses.runtime (a : Addresses) (s : Store) : Runtime :=
+  ⟨a.ptr,s.d.addr,s.p,bytes s.words,a.context⟩
+
+def Addresses.query (a : Addresses) (s : Store) (orig : MachineData) (v : V)
+    (x : Node) (i link key : W) : Query :=
+  ⟨orig,v,i,a.runtime s,s.d,s.bs,s.xs,s.free,x,link,key⟩
+
+def Addresses.heap (a : Addresses) (orig : MachineData) (base : W)
+    (scratch : Scratch) (old : W) (s : Store) (model : Heap) : Heap :=
+  wordAt base a.ptr ⋆ (scratch.heap a.ptr ⋆ ((a.runtime s).heap old ⋆
+    (tableAt s.d s.bs s.xs s.free ⋆
+    (returnSlot orig ⋆ (wordsAt s.p s.words ⋆ model)))))
+
+def Response.atIndex (u : Catalog) (k : W) (i : Nat) : Response :=
+  match u.rows k with
+  | none => .rejected
+  | some children =>
+    match children[i]? with
+    | none => .done
+    | some child => .edge (u.payload child)
+
+variable {u : Catalog} {s : Store} {seen : List W}
+
+theorem Addresses.room (a : Addresses) (h : Store.Valid u seen s) (hu : Catalog.Valid u)
+    {k : W} (hk : k ∈ u.keys) :
+    Room (a.runtime s) s.d s.bs s.xs s.free (u.payload k) := by
+  refine ⟨rfl,h.addresses,h.buckets k hk,h.endAt,?_,h.width hu k hk,?_,
+    h.not_full,h.next_ne_zero,?_⟩
+  · have := h.tableSize
+    omega
+  · intro x hx
+    refine ⟨(h.nodes x hx).1,?_⟩
+    rw [(h.nodes x hx).2.2]
+    exact h.width hu _ (h.key_mem hx)
+  · intro x hx
+    refine ⟨?_,(hu.valid.codes _ (h.key_mem hx)).1⟩
+    intro eq
+    have := (h.nodes x hx).2.1
+    change x.ptr = s.p at eq
+    exact Nat.lt_irrefl _ (eq ▸ this)
+
+theorem Addresses.enough (a : Addresses) (h : Store.Valid u seen s) (hu : Catalog.Valid u)
+    {k : W} (hk : k ∈ u.keys) (orig : MachineData) (v : V) (x : Node) (i link key : W) :
+    (a.query s orig v x i link key).enough (Response.atIndex u k i.toNat) := by
+  unfold Response.atIndex
+  split
+  · trivial
+  next children row =>
+    split
+    · trivial
+    next child found =>
+      exact a.room h hu ((hu.valid.closed k hk children row).1 (List.mem_of_getElem? found))
+
+/-- The extra heap is kept untouched by the model. This transfers just
+the required initial segment of the unused arena into its input. -/
+theorem Addresses.enter (a : Addresses) (s : Store) (orig : MachineData)
+    (v : V) (x : Node) (i link key : W) (scratch : Scratch) (old : W)
+    {input model extra : Heap} (F : Heap)
+    (split : wordsAt s.p s.words ⋆ model =
+      (a.query s orig v x i link key).candidate ⋆ (input ⋆ extra)) :
+    F ⋆ a.heap orig v.base scratch old s model =
+      (a.query s orig v x i link key).start scratch old input (extra ⋆ F) := by
+  simp only [heap,split,Query.start,pending,query,runtime]
+  ac_rfl
+
+theorem Addresses.done (a : Addresses) (s : Store) (orig : MachineData)
+    (v : V) (x : Node) (i link key : W)
+    {output model extra : Heap} (F : Heap)
+    (post : (a.query s orig v x i link key).candidate ⋆ (output ⋆ extra) = wordsAt s.p s.words ⋆ model) :
+    (a.query s orig v x i link key).finish .done output (extra ⋆ F) =
+      F ⋆ a.heap orig v.base (saving orig v x.key i) x.ptr s model := by
+  simp only [Query.finish,Query.stores,Query.runtime,Query.table,emission,heap,← post,query,runtime]
+  ac_rfl
+
+private theorem remaining (ws ys tail : Payload) (len : ws.length = ys.length + 3 + tail.length) :
+    bytes ws - (bytes ys + 24) = bytes tail := by
+  simp only [bytes,len,Nat.add_mul,BitVec.ofNat_add]
+  bv_omega
+
+private theorem duplicate (ws ys tail : Payload) (link key : W)
+    (len : ws.length = ys.length + 3 + tail.length) :
+    bytes (Store.record link key ys tail) = bytes ws := by
+  unfold bytes
+  rw [show (Store.record link key ys tail).length = ws.length by
+    simp [Store.record,len]; omega]
+
+theorem Addresses.edge (a : Addresses) (s : Store) (orig : MachineData)
+    (v : V) (x : Node) (i link key : W) (ys tail : Payload)
+    {output model extra : Heap} (F : Heap) (room : s.d.next ≠ s.d.stop)
+    (len : s.words.length = ys.length + 3 + tail.length)
+    (post : output ⋆ extra = wordsAt (s.p + (bytes ys + 24)) tail ⋆ model) :
+    (a.query s orig v x i link key).finish (.edge ys) output (extra ⋆ F) =
+      F ⋆ a.heap orig v.base (saving orig v x.key i) x.ptr (s.commit link key ys tail) model := by
+  cases h : search ys s.xs with
+  | none =>
+    simp only [Query.finish,Query.stores,Query.runtime,emission,heap,query,runtime,
+      recorded,after,Store.commit,h,true_and,ite_eq_left room,ite_true,Store.insert,
+      Runtime.advance,remaining _ _ _ len,← post]
+    ac_rfl
+  | some z =>
+    simp only [Query.finish,Query.stores,Query.runtime,emission,heap,query,runtime,
+      recorded,after,Store.commit,h,Option.some_ne_none,false_and,ite_false,
+      duplicate _ _ _ _ _ len,Store.record_at,staged]
+    rw [sep_assoc (candidateAt _ _ _ _) (wordsAt _ _) model,← post]
+    ac_rfl
+
+end GenericLace.Native.Snapshots.@ISA@.Dispatch

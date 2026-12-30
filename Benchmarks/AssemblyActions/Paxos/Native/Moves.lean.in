@@ -1,0 +1,181 @@
+module
+
+public import Domain
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Fused
+open GenericLace.Native Input ExpandImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 1500000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {d : View} {ls : List Action} {t s : MachineData} {dst l v q c next : W}
+  {spare : List Row} {F : Heap}
+
+theorem labels_next (link : Word d.fields l next)
+    (ready : Ready d t (.labels l) dst spare F s) :
+    Runs s @pc:label_next@ (fun z => z.pc = code.toExecutable.addrOf @pc:labels@ ∧
+      Ready d t (.labels next) dst spare F z.data) := by
+  obtain ⟨keep, header, output, cursor, mem⟩ := ready
+  obtain ⟨_, ptr⟩ := View.cell mem link
+  have hl : s.regs.@L@.toBitVec = l := cursor
+  unfold Runs
+  sym only =>
+  kstep @{2|1}@
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hl]; exact ptr
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  tactic =>
+  refine .done _ ⟨rfl, keep, header, output, ?_, mem⟩
+  simp (config := {zetaDelta := true}) [AtCursor, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+theorem labels_done (ready : Ready d t (.labels 0) dst spare F s) :
+    Runs s @pc:labels@ (fun z => z.pc = code.toExecutable.addrOf @pc:expand_done@ ∧
+      Ready d t (.labels 0) dst spare F z.data) := by
+  obtain ⟨keep, header, output, cursor, mem⟩ := ready
+  have hl : s.regs.@L@.toBitVec = 0 := cursor
+  unfold Runs
+  sym only => kstep @{2|1}@; tactic =>
+  rename_i x@{ _|}@
+  simp only [show (x == @{BitVec.zero 64|0}@) = true by
+    simp (config := {zetaDelta := true}) [hl@{, BitVec.zero|}@], ite_true]
+  sym only => kstep 0; tactic =>
+  exact .done _ ⟨rfl, keep, header, output, hl, mem⟩
+
+theorem values_next (link : Word d.fields v next)
+    (ready : Ready d t (.values l v) dst spare F s) :
+    Runs s @pc:value_next@ (fun z => z.pc = code.toExecutable.addrOf @pc:values@ ∧
+      Ready d t (.values l next) dst spare F z.data) := by
+  obtain ⟨keep, header, output, cursor, mem⟩ := ready
+  obtain ⟨_, ptr⟩ := View.cell mem link
+  obtain ⟨hl, hv⟩ := cursor
+  unfold Runs
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hv]; exact ptr
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  tactic =>
+  refine .done _ ⟨rfl, keep, header, output, ⟨hl, ?_⟩, mem⟩
+  simp (config := {zetaDelta := true}) [AtCursor, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+theorem values_done (ready : Ready d t (.values l 0) dst spare F s) :
+    Runs s @pc:values@ (fun z => z.pc = code.toExecutable.addrOf @pc:label_next@ ∧
+      Ready d t (.labels l) dst spare F z.data) := by
+  obtain ⟨keep, header, output, cursor, mem⟩ := ready
+  obtain ⟨hl, hv⟩ := cursor
+  unfold Runs
+  sym only => kstep @{2|1}@; tactic =>
+  rename_i x@{ _|}@
+  simp only [show (x == @{BitVec.zero 64|0}@) = true by
+    simp (config := {zetaDelta := true}) [hv@{, BitVec.zero|}@], ite_true]
+  sym only => kstep 0; tactic =>
+  exact .done _ ⟨rfl, keep, header, output, hl, mem⟩
+
+theorem values_enter (valid : d.Valid ls) (nz : v ≠ 0)
+    (ready : Ready d t (.values l v) dst spare F s) :
+    Runs s @pc:values@ (fun z => z.pc = code.toExecutable.addrOf @pc:quorums@ ∧
+      Ready d t (.quorums l v d.quorums) dst spare F z.data) := by
+  obtain ⟨keep, header, output, ⟨hl, hv⟩, mem⟩ := ready
+  obtain ⟨_, ptr⟩ := View.cell mem valid.firstQuorum
+  unfold Runs
+  sym only => kstep @{2|1}@; tactic =>
+  rename_i x@{ _|}@
+  simp only [show (x == @{BitVec.zero 64|0}@) = false by
+    simp (config := {zetaDelta := true}) [hv@{, BitVec.zero|}@]; exact nz, Bool.false_eq_true, ite_false]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [header]; exact ptr
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨rfl, keep, header, output, ⟨hl, hv, ?_⟩, mem⟩
+  simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+theorem quorums_next (link : Word d.fields q next)
+    (ready : Ready d t (.quorums l v q) dst spare F s) :
+    Runs s @pc:quorum_next@ (fun z => z.pc = code.toExecutable.addrOf @pc:quorums@ ∧
+      Ready d t (.quorums l v next) dst spare F z.data) := by
+  obtain ⟨keep, header, output, cursor, mem⟩ := ready
+  obtain ⟨_, ptr⟩ := View.cell mem link
+  obtain ⟨hl, hv, hq⟩ := cursor
+  unfold Runs
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hq]; exact ptr
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  tactic =>
+  refine .done _ ⟨rfl, keep, header, output, ⟨hl, hv, ?_⟩, mem⟩
+  simp (config := {zetaDelta := true}) [AtCursor, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+theorem quorums_done (ready : Ready d t (.quorums l v 0) dst spare F s) :
+    Runs s @pc:quorums@ (fun z => z.pc = code.toExecutable.addrOf @pc:value_next@ ∧
+      Ready d t (.values l v) dst spare F z.data) := by
+  obtain ⟨keep, header, output, cursor, mem⟩ := ready
+  obtain ⟨hl, hv, hq⟩ := cursor
+  unfold Runs
+  sym only => kstep @{2|1}@; tactic =>
+  rename_i x@{ _|}@
+  simp only [show (x == @{BitVec.zero 64|0}@) = true by
+    simp (config := {zetaDelta := true}) [hq@{, BitVec.zero|}@], ite_true]
+  sym only => kstep 0; tactic =>
+  exact .done _ ⟨rfl, keep, header, output, ⟨hl, hv⟩, mem⟩
+
+theorem quorums_enter (valid : d.Valid ls) (nz : q ≠ 0)
+    (ready : Ready d t (.quorums l v q) dst spare F s) :
+    Runs s @pc:quorums@ (fun z => z.pc = code.toExecutable.addrOf @pc:selections@ ∧
+      Ready d t (.selections l v q d.selections) dst spare F z.data) := by
+  obtain ⟨keep, header, output, ⟨hl, hv, hq⟩, mem⟩ := ready
+  obtain ⟨_, ptr⟩ := View.cell mem valid.firstSelection
+  unfold Runs
+  sym only => kstep @{2|1}@; tactic =>
+  rename_i x@{ _|}@
+  simp only [show (x == @{BitVec.zero 64|0}@) = false by
+    simp (config := {zetaDelta := true}) [hq@{, BitVec.zero|}@]; exact nz, Bool.false_eq_true, ite_false]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [header]; exact ptr
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨rfl, keep, header, output, ⟨hl, hv, hq, ?_⟩, mem⟩
+  simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+theorem selections_next (link : Word d.fields c next)
+    (ready : Ready d t (.selections l v q c) dst spare F s) :
+    Runs s @pc:selection_next@ (fun z => z.pc = code.toExecutable.addrOf @pc:selections@ ∧
+      Ready d t (.selections l v q next) dst spare F z.data) := by
+  obtain ⟨keep, header, output, cursor, mem⟩ := ready
+  obtain ⟨_, ptr⟩ := View.cell mem link
+  obtain ⟨hl, hv, hq, hc⟩ := cursor
+  unfold Runs
+  sym only =>
+  kstep @{2|1}@
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hc]; exact ptr
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  tactic =>
+  refine .done _ ⟨rfl, keep, header, output, ⟨hl, hv, hq, ?_⟩, mem⟩
+  simp (config := {zetaDelta := true}) [AtCursor, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+theorem selections_done (ready : Ready d t (.selections l v q 0) dst spare F s) :
+    Runs s @pc:selections@ (fun z => z.pc = code.toExecutable.addrOf @pc:quorum_next@ ∧
+      Ready d t (.quorums l v q) dst spare F z.data) := by
+  obtain ⟨keep, header, output, cursor, mem⟩ := ready
+  obtain ⟨hl, hv, hq, hc⟩ := cursor
+  unfold Runs
+  sym only => kstep @{2|1}@; tactic =>
+  rename_i x@{ _|}@
+  simp only [show (x == @{BitVec.zero 64|0}@) = true by
+    simp (config := {zetaDelta := true}) [hc@{, BitVec.zero|}@], ite_true]
+  sym only => kstep 0; tactic =>
+  exact .done _ ⟨rfl, keep, header, output, ⟨hl, hv, hq⟩, mem⟩
+
+end PaxosNative.@ISA@.Fused

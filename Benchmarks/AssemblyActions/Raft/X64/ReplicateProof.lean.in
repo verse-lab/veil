@@ -1,0 +1,247 @@
+module
+
+public import LaceImage
+public import Replicate
+public import Packets
+import Kraken.X64.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace RaftReplicate.X64
+open RaftVote GenericLace.Native Kraken.X64 Kraken.X64.SysV Kraken.X64.Stack Std.ExtHashMap LaceImage
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+@LOOKUP@
+
+private def point (orig : MachineData) (p dest base len k : W) (pc : Nat)
+    (limit index : W) (s : MachineState) : Prop :=
+  s.pc = code.toExecutable.addrOf pc ∧ s.data.dmem = orig.dmem ∧
+  GenericLace.Native.X64.frame orig s.data ∧
+  s.data.regs.rsi.toBitVec = p ∧ s.data.regs.rdx.toBitVec = dest ∧
+  s.data.regs.rcx.toBitVec = base ∧ s.data.regs.r8.toBitVec = len ∧
+  s.data.regs.r9.toBitVec = k ∧ s.data.regs.r10.toBitVec = limit ∧
+  s.data.regs.r11.toBitVec = index
+
+variable {orig : MachineData} {p dest base len k : W}
+
+private theorem cap {limit index commit : W} (small : limit.toNat < 2 ^ 63)
+    (fits : commit.toNat < 2 ^ 63) (readable : Cell (p+32) commit orig.dmem)
+    (s : MachineState) (inv : point orig p dest base len k @pc:rep_clip@ limit index s) :
+    Eventually (step1 code.toExecutable)
+      (point orig p dest base len k @pc:rep_write@ (clip limit commit) index) s := by
+  rcases s with ⟨a, pc⟩
+  rcases inv with ⟨hpc, hm, fr, hp, hd, hb, hn, hk, hl, hi⟩
+  dsimp only at hpc hm hp hd hb hn hk hl hi
+  subst pc
+  rw [← hm] at readable
+  obtain ⟨_, cell⟩ := readable
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact cell
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i v _
+  have takeLeft : v.msb = true ↔ limit < commit := by
+    simp (config := {zetaDelta := true}) [hl, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact RaftAppend.compareWords limit commit small fits
+  simp only [takeLeft]
+  unfold clip
+  split
+  · sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl, hm, fr, hp, hd, hb, hn, hk, hl, hi⟩
+  · sym only => kstep 2; tactic =>
+    refine .done _ ⟨rfl, hm, fr, hp, hd, hb, hn, hk, ?_, hi⟩
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+private theorem check {length index : W} (hlength : length.toNat < 2 ^ 63)
+    (cursor : k.toNat < 2 ^ 63) (indexFit : index.toNat < 2 ^ 63)
+    (s : MachineState) (inv : point orig p dest base len k @pc:rep_check@ length index s) :
+    Eventually (step1 code.toExecutable)
+      (if length < index then point orig p dest base len k @pc:rep_error@ length index
+       else point orig p dest base len k @pc:rep_clip@ (clip length k) index) s := by
+  rcases s with ⟨a, pc⟩
+  rcases inv with ⟨hpc, hm, fr, hp, hd, hb, hn, hk, hl, hi⟩
+  dsimp only at hpc hm hp hd hb hn hk hl hi
+  subst pc
+  sym only => kstep 2; tactic =>
+  rename_i v _
+  have invalid : v.msb = true ↔ length < index := by
+    simp (config := {zetaDelta := true}) [hl, hi]
+    exact RaftAppend.compareWords length index hlength indexFit
+  simp only [invalid]
+  split
+  · sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl, hm, fr, hp, hd, hb, hn, hk, hl, hi⟩
+  sym only => kstep 2; tactic =>
+  rename_i v _
+  have takeLeft : v.msb = true ↔ length < k := by
+    simp (config := {zetaDelta := true}) [hl, hk]
+    exact RaftAppend.compareWords length k hlength cursor
+  simp only [takeLeft]
+  unfold clip
+  split
+  · sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl, hm, fr, hp, hd, hb, hn, hk, hl, hi⟩
+  · sym only => kstep 1; tactic =>
+    refine .done _ ⟨rfl, hm, fr, hp, hd, hb, hn, hk, ?_, hi⟩
+    simpa (config := {zetaDelta := true}) using hk
+
+private theorem prepare (a : MachineData) (p dest base len k length : W)
+    (cell : Cell (p+24) length a.dmem)
+    (u : MachineData) (fr : GenericLace.Native.X64.frame a u)
+    (hm : u.dmem = a.dmem)
+    (up : u.regs.rsi.toBitVec = p) (ud : u.regs.rdx.toBitVec = dest)
+    (ub : u.regs.rcx.toBitVec = base) (un : u.regs.r8.toBitVec = len)
+    (uk : u.regs.r9.toBitVec = k) :
+    Eventually (step1 code.toExecutable)
+      (point a p dest base len k @pc:rep_check@ length (prev k))
+      ⟨u, code.toExecutable.addrOf 6⟩ := by
+  rw [← hm] at cell
+  obtain ⟨_, src⟩ := cell
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [up]; exact src
+  case h_len => exact Int.toBytes_length _ _
+  kstep 3
+  tactic =>
+  rename_i test _
+  have zero : (test == BitVec.zero 64) = true ↔ k = 0 := by
+    simp (config := {zetaDelta := true}) [uk, BitVec.zero]
+  simp only [zero, prev]
+  split
+  · rename_i eq
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl, hm, fr, up, ud, ub, un, uk, ?_, ?_⟩
+    · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    · simp (config := {zetaDelta := true}) [uk, eq]
+  · sym only => kstep 1; tactic =>
+    refine .done _ ⟨rfl, hm, fr, up, ud, ub, un, uk, ?_, ?_⟩
+    · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    · simp (config := {zetaDelta := true}) [uk]
+
+theorem send_entries (role p dest base k : W) (x : Key) (ks : List Key)
+    (bound : ks.length < 2 ^ 64) (length : x.index.toNat < 2 ^ 63)
+    (cursor : k.toNat < 2 ^ 63) (commit : x.last.toNat < 2 ^ 63)
+    (R : Mem 64 → Prop) (ra : Int64) :
+    let out := replicate role x dest k ks
+    CallSpec code "raft_replicate" ra
+      (fun a => SysV.Call 0 (memory p base x ks ⋆ R) ra a ∧ ArgU64 a role ∧
+        a.regs.rsi.toBitVec = p ∧ a.regs.rdx.toBitVec = dest ∧
+        a.regs.rcx.toBitVec = base ∧ a.regs.r8.toBitVec = .ofNat 64 ks.length ∧
+        a.regs.r9.toBitVec = k)
+      (fun a b => SysV.Ret 0 (memory p base out.2 ks ⋆ R) ra a b ∧ RetU64 b out.1)
+      (by decide) := by
+  dsimp only [replicate]
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro a ⟨⟨-, hdf, mem⟩, hr, hp, hd, hb, hn, hk⟩
+  sym only => kstep 2; tactic =>
+  rename_i test _
+  have blocked : (!(test == BitVec.zero 64)) = true ↔ role ≠ 2 := by
+    simp (config := {zetaDelta := true}) [hr, BitVec.zero, BitVec.sub_eq_iff_eq_add]
+  simp only [blocked]
+  by_cases leader : role = 2
+  case neg =>
+    simp only [leader, ne_eq, not_false_eq_true, ite_true, false_and, ite_false]
+    sym only => kstep 2; tactic =>
+    refine .done _ ⟨?_, ⟨?_, hdf, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_⟩, rfl⟩
+    · simp only [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]
+    · simp (config := {zetaDelta := true})
+    · exact Owned.intro mem (Int.toBytes_length _ _)
+  simp only [leader, ne_eq, not_true_eq_false, ite_false, true_and]
+  have access := mem
+  simp only [Owned.zero, emp_sep] at access
+  rw [sep_comm_l] at access
+  obtain ⟨before, idx, endCell, key, dict, post⟩ :=
+    RaftReplicate.construct dest (prev k) (clip (clip x.index k) x.last) access
+  obtain ⟨rwDest, ⟨_, source⟩, -, len, committed⟩ := before
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact source
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i same _
+  have self : (same == BitVec.zero 64) = true ↔ x.source = dest := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, hd,
+      BitVec.zero, BitVec.sub_eq_iff_eq_add]
+  simp only [self]
+  by_cases loopback : x.source = dest
+  · simp only [loopback, ite_true, not_true_eq_false, ite_false]
+    sym only => kstep 2; tactic =>
+    refine .done _ ⟨?_, ⟨?_, hdf, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_⟩, rfl⟩
+    · simp only [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]
+    · simp (config := {zetaDelta := true})
+    · exact Owned.intro mem (Int.toBytes_length _ _)
+  simp only [loopback, ite_false, not_false_eq_true, ite_true]
+  have fr : GenericLace.Native.X64.frame a a := by
+    simp [GenericLace.Native.X64.frame, SavedRegs]
+  sym only => kstep 0; tactic =>
+  refine eventually_trans _ _ _ _ (prepare a p dest base _ k x.index len _ fr rfl hp hd hb hn hk) ?_
+  intro z hz
+  have branch := check length cursor (prev_small cursor) z hz
+  by_cases bad : x.index < prev k
+  · simp only [bad, ite_true] at branch ⊢
+    refine eventually_trans _ _ _ _ branch ?_
+    rintro ⟨b, pc⟩ ⟨hpc, hm, ⟨sp, ret, regs⟩, -⟩
+    dsimp only at hpc hm sp ret
+    subst pc
+    rw [← hm] at mem
+    rw [← sp] at mem
+    sym only => kstep 2; tactic =>
+    refine .done _ ⟨?_, ⟨?_, ret.trans hdf, regs, ?_⟩, rfl⟩
+    · simp only [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]
+    · simp (config := {zetaDelta := true}) [sp]
+    · rw [← sp]
+      exact Owned.intro mem (Int.toBytes_length _ _)
+  simp only [bad, ite_false] at branch ⊢
+  refine eventually_trans _ _ _ _ branch (fun b h => ?_)
+  refine eventually_trans _ _ _ _ (cap (clip_small length cursor) commit committed b h) ?_
+  rintro ⟨c, pc⟩ ⟨hpc, hm, frame, cp, cd, cb, cn, -, cc, ci⟩
+  dsimp only at hpc hm cp cd cb cn cc ci
+  subst pc
+  rw [← hm] at rwDest idx endCell
+  rcases rwDest with ⟨_, rwDest⟩
+  rcases idx with ⟨_, idx⟩
+  rcases endCell with ⟨_, endCell⟩
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [cp]; exact rwDest
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [cp, cd]; exact idx
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [cp, cd, ci]; exact endCell
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine eventually_trans _ _ _ _ (lookupKeys a p base _ ks _ bound key dict _
+    ⟨rfl, ?_, frame, cp, cb, cn⟩) ?_
+  · simp (config := {zetaDelta := true}) [cp, cd, ci, cc, hm]
+  rintro ⟨b, pc⟩ ⟨hpc, hm, ⟨hsp, hret, regs⟩⟩
+  dsimp only at hpc hm hsp hret
+  subst pc
+  rw [← hm] at post
+  rw [sep_comm_l, ← hsp] at post
+  unfold packet
+  split
+  · sym only => kstep 2; tactic =>
+    refine .done _ ⟨?_, ⟨?_, hret.trans hdf, regs, ?_⟩, rfl⟩
+    · simp only [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]
+    · simp (config := {zetaDelta := true}) [hsp]
+    · simp only [Owned.zero, emp_sep, ← hsp]
+      exact Owned.intro post (Int.toBytes_length _ _)
+  · sym only => kstep 2; tactic =>
+    refine .done _ ⟨?_, ⟨?_, hret.trans hdf, regs, ?_⟩, rfl⟩
+    · simp only [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]
+    · simp (config := {zetaDelta := true}) [hsp]
+    · simp only [Owned.zero, emp_sep, ← hsp]
+      exact Owned.intro post (Int.toBytes_length _ _)
+
+end RaftReplicate.X64

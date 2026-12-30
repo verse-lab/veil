@@ -1,0 +1,145 @@
+module
+
+public import WitnessProbe
+public import PathImage
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 4000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+namespace Pick
+
+def Loop (orig : MachineData) (p : W) (n : Nat) (need : MarkSet)
+    (s : MachineState) : Prop :=
+  s.pc = code.toExecutable.addrOf @pc:pick_loop@ ∧ s.data.dmem = orig.dmem ∧
+  GenericLace.Native.@ARCH@.frame orig s.data ∧
+  s.data.regs.@ARG@.toBitVec = p ∧ s.data.regs.@LEN@.toBitVec = .ofNat 64 n ∧
+  s.data.regs.@LOW@.toBitVec = lo need ∧ s.data.regs.@ALIVE@.toBitVec = hi need
+
+def End (orig : MachineData) (p : W) (n : Nat) (s : MachineState) : Prop :=
+  s.pc = code.toExecutable.addrOf @pc:pick_done@ ∧ s.data.dmem = orig.dmem ∧
+  GenericLace.Native.@ARCH@.frame orig s.data ∧ s.data.regs.@LEN@.toBitVec = .ofNat 64 n ∧
+  s.data.regs.@ARG@.toBitVec = p
+
+theorem run {σ : Type u} (ptr : σ → W) (mark : σ → MarkSet) (need : MarkSet)
+    (orig : MachineData) (xs : List σ) (short : xs.length < 2 ^ 64) {p : W} {R : Mem 64 → Prop}
+    (mem : (row ptr mark p xs ⋆ R) orig.dmem) :
+    ∀ s, Loop orig p xs.length need s →
+      Eventually (step1 code.toExecutable) (End orig (selectedAt p xs.length (suffix mark need xs)) (suffix mark need xs)) s := by
+  induction xs generalizing p R with
+  | nil =>
+    rintro ⟨u,pc⟩ ⟨hpc, hm, fr, hp, hn, hd, hl⟩
+    dsimp only at hpc hm hn
+    subst pc
+    sym only => kstep @{2|1}@; tactic =>
+    rename_i v @FLAGS@
+    simp only [show (v == @ZERO@) = true by simp (config := {zetaDelta := true}) [hn@BV@], ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,hm,fr,hn,by simpa [selectedAt,GenericLasso.Interned.Stack.endAt,suffix] using hp⟩
+  | cons x xs ih =>
+    rintro ⟨u,pc⟩ ⟨hpc, hm, fr, hp, hn, hd, hl⟩
+    dsimp only at hpc hm hp hn hd hl
+    subst pc
+    rw [List.length_cons] at hn short
+    rw [row,sep_assoc,sep_assoc,sep_assoc,sep_comm_l] at mem
+    have low : Cell (p+8) (lo (mark x)) u.dmem := ⟨_,hm.symm ▸ mem⟩
+    rw [sep_comm_l _ (wordAt (p+16) _),sep_comm_l _ (wordAt (p+16) _)] at mem
+    have high : Cell (p+16) (hi (mark x)) u.dmem := ⟨_,hm.symm ▸ mem⟩
+    repeat rw [sep_comm_l _ (row _ _ _ _)] at mem
+    obtain ⟨_,low⟩ := low
+    obtain ⟨_,high⟩ := high
+    have nz : u.regs.@LEN@.toBitVec ≠ 0 := hn.symm ▸ Scan.length_ne xs.length short
+    sym only => kstep @{2|1}@; tactic =>
+    rename_i v @FLAGS@
+    simp only [show (v == @ZERO@) = false by
+      simp (config := {zetaDelta := true}) @{[BitVec.zero]|}@; exact nz, Bool.false_eq_true, ite_false]
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact low
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact high
+    case h_len => exact Int.toBytes_length _ _
+    kstep 4
+    tactic =>
+    rename_i v @FLAGS@
+    have branch : @NEZERO@ = true ↔ overlap (mark x) need ≠ 0 := by
+      simp (config := {zetaDelta := true}) [overlap,hd,hl,BitVec.ofInt_ofBytes_toBytes 64 8 rfl@BV@]
+    by_cases none' : overlap (mark x) need = 0
+    · simp only [branch, none', ne_eq, not_true_eq_false, ite_false]
+      sym only => kstep 3; tactic =>
+      rw [suffix,ite_eq_left none']
+      have lim := bound mark need xs
+      rw [selectedAt,List.length_cons,show xs.length+1-suffix mark need xs =
+        xs.length-suffix mark need xs+1 by omega,GenericLasso.Interned.Stack.endAt_succ]
+      apply ih (by omega) mem
+      refine ⟨rfl,hm,fr,?_,?_,hd,hl⟩
+      all_goals simp (config := {zetaDelta := true}) [hp,hn@{,BitVec.add_comm,Nat.mod_eq_of_lt short|}@] <;> try exact Scan.pred _
+    · simp only [branch,none',ne_eq,not_false_eq_true,ite_true]
+      sym only => kstep 0; tactic =>
+      rw [suffix,ite_eq_right none']
+      exact .done _ ⟨rfl,hm,fr,hn,by simpa [selectedAt,GenericLasso.Interned.Stack.endAt] using hp⟩
+
+theorem finish (t : MachineData) (ra : Int64) (body : Mem 64 → Prop) (p : W) (k : Nat)
+    (call : @ABI@.Call 0 body ra t) :
+    ∀ z, End t p k z → Eventually (step1 code.toExecutable)
+      (fun z => z.pc = ra ∧ @ABI@.Ret 0 body ra t z.data ∧ RetU64 z.data (.ofNat 64 k) ∧
+        z.data.regs.@SND@.toBitVec = p) z := by
+  obtain ⟨-,@{hdf|hlr}@,mem⟩ := call
+  simp only [Owned.zero,emp_sep] at mem
+  rintro ⟨u,pc⟩ ⟨hpc,hm,hsp,more,addr⟩
+  dsimp only at hpc hm hsp more addr
+  subst pc
+  obtain ⟨@{sp,df,saved|sp,lr,saved}@⟩ := hsp
+  rw [←hm@{,←sp|}@] at mem
+  sym only => kstep @{3|4}@; tactic =>
+  refine .done _ ⟨?_,⟨?_,@{df.trans hdf,saved|saved}@,?_⟩,?_,?_⟩
+  · @{rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]|simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, lr, hlr]; exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])}@
+  · @{simp (config := {zetaDelta := true}) [sp]|exact congrArg UInt64.toBitVec sp}@
+  · simp only [Owned.zero,emp_sep@{,←sp|}@]
+    @{exact Owned.intro mem (Int.toBytes_length _ _)|exact mem}@
+  · simp (config := {zetaDelta := true}) [more]
+  · simp (config := {zetaDelta := true}) [addr]
+
+end Pick
+open Pick
+
+/-- On the SCC-filtered row used by `stitchCycleAt`, the suffix length
+returned by the linked routine selects precisely Lean's first target
+that satisfies one of the outstanding acceptance or fairness marks. -/
+theorem linked_pick {σ : Type u} [BEq σ] [Hashable σ] (ptr : σ → W)
+    (succs : σ → Array σ) (mark : σ → σ → MarkSet) (scc : Std.HashSet σ)
+    (need : MarkSet) (a : σ) (fit : ∀ i ∈ need, i < 128)
+    (inside : ∀ q ∈ succs a, scc.contains q)
+    (short : (succs a).size < 2^64) (p : W) (R : Mem 64 → Prop) (ra : Int64) :
+    let xs := (succs a).toList
+    let k := suffix (mark a) need xs
+    let body := row ptr (mark a) p xs ⋆ R
+    encoding code = some bytes ∧ k ≤ xs.length ∧
+    xs[xs.length-k]? = pickMarkedNext succs mark scc need a ∧
+    CallSpec code "lasso_pick" ra
+      (fun t => @ABI@.Call 0 body ra t ∧ ArgU64 t p ∧
+        t.regs.@LEN@.toBitVec = .ofNat 64 xs.length ∧ t.regs.@LOW@.toBitVec = lo need ∧
+        t.regs.@ALIVE@.toBitVec = hi need)
+      (fun t u => @ABI@.Ret 0 body ra t u ∧ RetU64 u (.ofNat 64 k) ∧
+        u.regs.@SND@.toBitVec = selectedAt p xs.length k) (by decide) := by
+  intro xs k body
+  refine ⟨encoded,bound _ _ _,pick succs mark scc need a fit inside,?_⟩
+  rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro t ⟨call,hp,hn,hd,hl⟩
+  have mem := call.2.2
+  simp only [Owned.zero,emp_sep,body] at mem
+  have fr : GenericLace.Native.@ARCH@.frame t t := by simp [GenericLace.Native.@ARCH@.frame,SavedRegs]
+  have work := run ptr (mark a) need t xs (by simpa [xs] using short) @{(by rw [sep_comm_l] at mem;exact mem)|mem}@
+  exact eventually_trans _ _ _ _ (work _ ⟨rfl,rfl,fr,hp,hn,hd,hl⟩) (finish t ra body _ k call)
+
+end GenericLasso.Interned.@ARCH@.Path

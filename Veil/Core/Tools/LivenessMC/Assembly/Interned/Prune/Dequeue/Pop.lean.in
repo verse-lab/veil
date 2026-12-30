@@ -1,0 +1,98 @@
+module
+
+public import DequeueRecord
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Driver
+open GenericLace.Native DriveImage GenericLasso.Interned.Loop GenericLasso.Interned.Prune
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 16384
+attribute [local instance] DriveImage.layout PruneImage.layout
+
+def afterNext (q : W) : List Batch → Region
+  | [] => queue q []
+  | b :: bs => queue q (Prune.tail b bs) ⋆ released b bs
+
+def nextMask : List Batch → W
+  | [] => 0
+  | b :: _ => firstBit b.todo ||| b.committed
+
+theorem next_call (q : W) (xs : List Batch) (R : Region) (ra : Int64) :
+    CallSpec PruneImage.code "lasso_next" ra
+      (fun a => @ABI@.Call 0 (queue q xs ⋆ R) ra a ∧ ArgU64 a q)
+      (fun a b => @ABI@.Ret 0 (afterNext q xs ⋆ R) ra a b ∧
+        RetU64 b (Prune.head xs) ∧ b.regs.@SND@.toBitVec = nextMask xs) (by decide) := by
+  cases xs with
+  | nil =>
+    simp only [afterNext,queue,head,nodes,sep_emp,nextMask]
+    exact PruneMachine.empty _ _ _
+  | cons b bs =>
+    have before : queue q (b::bs) ⋆ R =
+        link q b.addr (head bs) b.committed b.todo ⋆ (nodes bs ⋆ R) := by
+      simp only [queue,head,nodes,link,sep_assoc]
+    have after : afterNext q (b::bs) ⋆ R =
+        advance q b.addr (head bs) b.committed b.todo ⋆ (nodes bs ⋆ R) := by
+      rw [afterNext,←advanced,sep_assoc]
+    simp only [before,after,head,nextMask]
+    exact PruneMachine.take _ _ _ _ _ b.live _ ra
+
+def Selected (u : MachineData) (p g total first : W) (xs : List Batch)
+    (R : Region) (s : MachineState) :=
+  s.pc = code.toExecutable.addrOf @pc:drive_dequeue+5@ ∧ Preserved u s.data ∧
+  RetU64 s.data (head xs) ∧ s.data.regs.@SND@.toBitVec = nextMask xs ∧
+  (scratch s.data ⋆ (counters p g total first (p+168) ⋆ (afterNext (p+168) xs ⋆ R))) s.data.dmem
+
+/-- Reset the insertion cursor to the head before invoking the concrete
+queue routine. On return the first option is removed, with its header
+released exactly when the batch has no further alternatives. -/
+theorem linked_pop (p g total first tailPtr : W) (xs : List Batch) (R : Region)
+    (u : MachineData) (ctx : u.regs.@CTX@.toBitVec = p)
+    @{(align : u.regs.rsp.toBitVec.toNat % 16 = 0) (df : u.df = false)|(align : EntryAligned u)}@
+    (mem : (scratch u ⋆ (counters p g total first tailPtr ⋆ (queue (p+168) xs ⋆ R))) u.dmem) :
+    Eventually (step1 code.toExecutable) (Selected u p g total first xs R)
+      ⟨u, code.toExecutable.addrOf @pc:drive_dequeue@⟩ := by
+  simp only [counters,sep_assoc] at mem
+  repeat rw [sep_comm_l _ (wordAt (p+176) tailPtr)] at mem
+  have post := replace mem (p+168)
+  have before : (scratch u ⋆ (queue (p+168) xs ⋆ (counters p g total first (p+168) ⋆ R)))
+      (write u.dmem (p+176) (p+168)) := by
+    simpa only [counters,sep_assoc,sep_comm,sep_comm_l] using post
+  @{have step168 : BitVec.ofNat 64 ((168+p.toNat) % 18446744073709551616) = p+168 := by|}@
+  @{  apply BitVec.eq_of_toNat_eq; simp [Nat.add_comm]|}@
+  have call := next_call (p+168) xs (counters p g total first (p+168) ⋆ R)
+    (code.toExecutable.addrOf @pc:drive_dequeue+5@)
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at call
+  @{obtain ⟨bs,len,stack⟩ := Owned.elim before|rw [scratch,emp_sep] at before}@
+  sym only =>
+  kstep 3
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx]; exact mem
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  @{case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx]; rw [step168]; exact stack|}@
+  @{case h_len => exact len|}@
+  kstep 0
+  tactic =>
+  refine eventually_trans _ _ _ _ (embed_queue _ _ (call _ ?_)) ?_
+  · refine ⟨⟨?_,@{df|?_}@,?_⟩,?_⟩
+    · @{simp (config := {zetaDelta := true}) [BitVec.toNat_sub]; simp at align; omega|exact align}@
+    @{|· simp (config := {zetaDelta := true})}@
+    · simp (config := {zetaDelta := true}) [Owned.zero,emp_sep,ctx]
+      @{rw [step168]; exact Mem.storeInt_sep _ 8 _ _ _ ⟨stack,len⟩ _|simpa [write] using before}@
+    · simp (config := {zetaDelta := true}) [ctx]@{; exact BitVec.add_comm _ _|}@
+  rintro ⟨s,pc⟩ ⟨here,⟨sp,@{direction,|}@saved,hm⟩,addr,mask⟩
+  dsimp only at here sp addr mask
+  subst pc
+  simp (config := {zetaDelta := true}) [Owned.zero,emp_sep] at sp hm
+  @{rw [BitVec.sub_add_cancel] at sp|}@
+  refine .done _ ⟨rfl,⟨sp,@{direction,|}@saved⟩,addr,mask,?_⟩
+  rw [sep_comm_l (counters _ _ _ _ _) (afterNext _ _)]
+  @{rw [scratch,sp]|rw [scratch,emp_sep]}@
+  exact hm
+
+end GenericLasso.Interned.@ARCH@.Driver

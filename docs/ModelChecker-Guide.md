@@ -8,6 +8,11 @@ described in [DSL-Reference.md](DSL-Reference.md), and the model checking of
 temporal properties with `#temporal_check` in
 [TemporalChecker-Guide.md](TemporalChecker-Guide.md).
 
+Use [`#model_check assembly`](#generating-an-assembly-proof-task) to
+run the [generic sequential Lace checker](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/README.md)
+in assembly with Veil's compiled actions. It also prints a prompt for an
+agent to replace the actions with verified x86-64 or ARM64 assembly.
+
 ## Running the Checker
 
 ```lean
@@ -83,6 +88,106 @@ Append `assumptions_hold_by <tactic>` to also prove them at elaboration time.
 The checker tests only the instance and theory you provide. It does not
 enumerate other theories or type-class instances, so a passing run is a test,
 not a proof.
+
+## Generating an assembly proof task
+
+Inside a Veil module, put the following after `#gen_spec`. Substitute your
+instantiation and theory as for a regular safety check.
+
+```lean
+#model_check assembly { node := Fin 3 } { leader := 0 }
+```
+
+This experimental command runs a native check and exports `assemblyModel`
+in the module's namespace. Use a Lean file starting with `module` and
+`public import Veil`, as for compiled checks. The usual compiler emits C
+for the model, including its initial states, transitions, state constraints,
+safety checks, assertions and deadlock policy. A small adapter interns
+fingerprints as they are discovered. The assembly FIFO owns traversal,
+duplicate detection and the discovery log. On failure, compiled Veil code
+uses the logged indices to recover the trace and picks.
+
+The command also creates `assembly/<qualified declaration>/` and prints
+the proof target and verification commands. Give the generated `AGENT.md`
+to an agent. The workspace contains a shared model proof and separate
+`Actions.s`, `Proof.lean` and fixed `Check.lean` files for both architectures.
+Re-elaboration preserves edits. If another source or an older template
+already occupies the directory, choose a new name with `as`.
+
+The default run trusts the [compiled model and C bridge](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Compiled/README.md).
+It requires no assembly submission or Kraken installation. The separate
+plug-in verification step checks the theorem against a linked ELF.
+`set_option veil.assembly.proofOnly true` generates the task without running
+the native checker. Use `set_option veil.assembly.workspaceDir "my-tasks"`
+to change the directory or `""` to suppress file generation. The proof
+tools disable both execution and generation when re-elaborating the model.
+For several configurations, give each one a name.
+
+```lean
+#model_check assembly { node := Fin 3 } { leader := 0 } as threeNodes
+#model_check assembly { node := Fin 4 } { leader := 0 } as fourNodes
+```
+
+For a worked example, [Flip](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Example/Flip.lean)
+starts with a false bit. One toggle violates its safety property. Run
+`python3 Veil/Core/Tools/Assembly/test.py` from the repository root to
+generate the task, apply the supplied solution and verify both linked
+images. The proof tools use Python 3.10+, Git, Clang and LLD on Linux.
+The first check builds the pinned Kraken and the shared proofs.
+
+### What the agent proves
+
+The owner fixes the declaration and initial states. The agent supplies
+`Common.lean` with the representation and ordered successor specification,
+then `Actions.s` and `Proof.lean` for each selected architecture. In the
+example, the generated statement, with namespaces shortened, is
+
+```lean
+theorem linked_correct :
+    letI := LaceImage.layout
+    let initial := LaceTarget.roots.map Submission.pack
+    encoding (prog LaceImage.code) = some LaceImage.bytes ∧
+    MatchesLace Flip.assemblyModel initial.length
+      (Returns (prog LaceImage.code) Submission.keys initial)
+```
+
+The first conjunct ties the assembly, including the generic FIFO, to the
+entire linked `lace` symbol. The second requires a legal call and the exact
+same decoded result as sequential Lace for every 64-bit fuel value and
+legal placement of the buffers. The equality includes the counterexample
+and picks. See [the full contract](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Specification.lean)
+and [the proof obligations](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/templates/AGENT.md.in).
+The ordered initial list may be empty or contain duplicates.
+
+The model's captured safety predicates determine when the assembly
+returns a failure marker. The proof must also account for assertion
+failures, termination and deadlocks. In [Flip](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Example/Common.lean),
+the key 16 represents `bit = true`. The row tests that key before
+executing `toggle`, which implements the property `clear`. On failure the
+Lean decoder uses the first-discovery log to reconstruct the path and
+identify the reason. It only re-executes transitions along that path.
+
+A full check also proves [`binary_correct`](../Veil/Core/Tools/ModelChecker/Concrete/Assembly/Compare.lean.in)
+from the FIFO proof. The linked binary returns a conclusive answer at
+maximum fuel. A safe answer rules out all reachable violations and a
+counterexample follows real transitions.
+
+### Checking linked code
+
+Only the full `check` verifies the final theorem and audits its axioms.
+The intermediate checks `--until target`, `--until common` and
+`--until image` help debug individual stages. The default ELF contains
+a callable function without process startup code. Pass `--elf path` to
+check the function in an unstripped application binary after linking it.
+The ELF reader, the instruction encoders, the loader and the host code
+that prepares memory remain outside the Kraken proof. Review agent-written
+Lean as code before running it.
+
+The task uses the sequential fail-fast policy with Nat fingerprints and no
+depth cutoff. A model must satisfy its assumptions. The two ISA encoders
+currently support a subset of instructions. This command does not run the
+resulting assembly as the backend of a regular `#model_check`. For
+labelled actions in Lasso, use [`#temporal_check assembly`](TemporalChecker-Guide.md#generating-an-assembly-proof-task).
 
 ## Reading the Result
 

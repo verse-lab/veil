@@ -1,0 +1,93 @@
+module
+
+public import ControllerExpr
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace RaftController.@ARCH@
+open GenericLace.Native GenericLace.Native.Snapshots.@ARCH@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+def store (reg b : R) (off : Nat) : Directive :=
+  .instr @{(.regular .W64 .W64 (.mov (.mem (addr b off)) (.regOrMem (.reg (.low reg .W64)))))|⟨.W64,.STR (.low (.reg reg) .W64) (addr b off)⟩}@
+
+def Ready (p : Program) [Kraken.WellFormedLayout p] (orig : MachineData) (r c : W)
+    (k : Nat) (m : Mem 64) (s : MachineState) : Prop :=
+  s.pc = p.toExecutable.addrOf k ∧ Active orig s.data r ∧ ctx s.data = c ∧ s.data.dmem = m
+
+variable {p : Program} [Kraken.WellFormedLayout p] {orig s : MachineData}
+  {k off : Nat} {r c x y last : W} {m : Mem 64}
+
+theorem store_run {a b : R} (act : Active orig s r)
+    (image : Window p k [store a b off]) (pos : readReg s b + word off = y)
+    (value : readReg s a = x) (room : Cell y last s.dmem) :
+    Steps p s k (Ready p orig r (ctx s) (k+1) (write s.dmem y x)) := by
+  obtain ⟨_,mem⟩ := room
+  unfold Steps
+  apply step_at image.one
+  unfold store addr
+  sym only =>
+  kstep 0
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) only [ofNat64]
+    simp
+    rw [←pos] at mem
+    exact mem
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨rfl,act,rfl,?_⟩
+  rw [←pos,←value]
+  simp (config := {zetaDelta := true}) only [ofNat64]
+  simp; rfl
+
+def assign (off : Nat) (e : Expr) := expression 0 e ++ [store (reg 0) contextReg off]
+
+theorem assign_ok {e : Expr} (ev : Eval r c m e x) (fits : e.fits 0)
+    (room : Cell (c+word off) last m) (image : Window p k (assign off e))
+    (act : Active orig s r) (hc : ctx s = c) (hm : s.dmem = m) :
+    Steps p s k (Ready p orig r c (k+(assign off e).length) (write m (c+word off) x)) := by
+  obtain ⟨a,b⟩ := image.append
+  have hr := pointer act
+  refine (eval_code ev fits hr hc hm (hr.symm ▸ act) a).thenResult ?_
+  intro t st val
+  have frame := st.active
+  rw [hr] at frame
+  rw [assign,List.length_append,← Nat.add_assoc]
+  have h := store_run frame b (y := c+word off) (by rw [←hc,←st.context]; rfl)
+    ((read_reg t 0).trans val) (by rw [st.memory,hm]; exact room)
+  rw [st.context,hc,st.memory,hm] at h
+  exact h
+
+def poke (base : Expr) (off : Nat) (e : Expr) :=
+  expression 0 e ++ expression 2 base ++ [store (reg 0) (reg 2) off]
+
+theorem poke_ok {base e : Expr} (ev : Eval r c m e x) (fits : e.fits 0)
+    (addr : Eval r c m base y) (ok : base.fits 2)
+    (room : Cell (y+word off) last m) (image : Window p k (poke base off e))
+    (act : Active orig s r) (hc : ctx s = c) (hm : s.dmem = m) :
+    Steps p s k (Ready p orig r c (k+(poke base off e).length) (write m (y+word off) x)) := by
+  obtain ⟨ab,d⟩ := image.append
+  obtain ⟨a,b⟩ := ab.append
+  have hr := pointer act
+  refine (eval_code ev fits hr hc hm (hr.symm ▸ act) a).thenResult ?_
+  intro t st val
+  refine (eval_code addr ok ((pointer st.active).trans hr)
+    (st.context.trans hc) (st.memory.trans hm) st.again b).thenResult ?_
+  intro u su ptr
+  have ss := st.trans su.drop.drop
+  have frame := ss.active
+  rw [hr] at frame
+  have h := store_run frame d (y := y+word off) (by rw [read_reg,ptr])
+    ((read_reg u 0).trans (su.lower.1.2.trans val)) (by rw [ss.memory,hm]; exact room)
+  rw [ss.context,hc,ss.memory,hm,List.length_append,←Nat.add_assoc] at h
+  rw [poke,List.length_append,List.length_append,←Nat.add_assoc,←Nat.add_assoc]
+  exact h
+
+end RaftController.@ARCH@

@@ -1,0 +1,46 @@
+module
+
+public import InternLink
+public import InternTable
+import Lean
+import all Kraken.Separation
+
+public section
+
+namespace GenericLace.Native.Snapshots.@ISA@
+open InternImage Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+attribute [local instance] layout
+
+/-- The selected chain is an internal implementation detail. At this
+interface the returned key is specified by a search over *all* snapshots.
+On success the complete table represents the updated list of snapshots,
+including every bucket and the reverse index. -/
+theorem linked_table (d : Table) (bs : List W) (xs : List Node) (spare : List W)
+    (p link key : W) (ys : Payload) (nd : bs.Nodup) (used : bucket d ys ∈ bs)
+    (endIndex : d.stop = d.next + bytes spare)
+    (capacity : spare.length * 8 < 2 ^ 64) (short : ys.length * 8 < 2 ^ 64)
+    (width : ∀ x ∈ xs, x.ptr ≠ 0 ∧ x.data.length * 8 < 2 ^ 64)
+    (F : Heap) (ra : Int64) :
+    GenericLace.Native.@ISA@.encoding code = some InternImage.bytes ∧
+    CallSpec code "lace_intern" ra
+      (fun a => @ABI@.Call 0 (staged d bs xs spare p link key ys ⋆ F) ra a ∧
+        ArgU64 a d.addr ∧ a.regs.@R1@.toBitVec = p)
+      (fun a u => @ABI@.Ret 0 (after d bs xs spare p link key ys ⋆ F) ra a u ∧
+        RetU64 u (answer d xs ys)) (by decide) := by
+  obtain ⟨G,pre,post⟩ := focus_table d bs xs spare p link key ys nd used endIndex capacity
+  have fit : ∀ x ∈ chain d (bucket d ys) xs, x.ptr ≠ 0 ∧ x.data.length * 8 < 2 ^ 64 :=
+    fun x h => width x (List.mem_filter.mp h).1
+  have run := linked_intern d p link key (spare.headD 0) _ ys short fit (G ⋆ F) ra
+  rw [pre,post,sep_assoc,sep_assoc]
+  simpa only [answer,search_chain] using run
+
+end GenericLace.Native.Snapshots.@ISA@
+
+open Lean GenericLace.Native.Snapshots.@ISA@ in
+run_meta do
+  let used ← collectAxioms ``linked_table
+  unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+    throwError "Unexpected axioms in linked_table: {used}"
+  IO.println s!"@ISA@ linked_table uses {used}"

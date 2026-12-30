@@ -1,0 +1,161 @@
+module
+
+public import InternUpdate
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+public section
+
+namespace GenericLace.Native.Snapshots.@ISA@
+open InternImage Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {s : MachineData} {d : Table} {p : W} {t : MachineState}
+  {xs : List Node} {ys : Payload}
+
+private theorem select (r : Readable d p xs ys s.dmem)
+    (entry : Base s d.addr p (bytes ys) (digest ys) @pc:intern_bucket@ t) :
+    Run t (Cursor s d.addr p (bytes ys) (bucket d ys) (head xs) @pc:intern_probe@) := by
+  rcases t with ⟨a,pc⟩
+  rcases entry with ⟨here,hm,fr,hd,hp,hn,hh⟩
+  dsimp only at here hm hd hh
+  subst pc
+  rw [← hm] at r
+  obtain ⟨_,_,⟨_,base⟩,⟨_,mask⟩,_,_,_,⟨_,l⟩,_⟩ := r
+  @{have norm : BitVec.ofNat 64 ((d.heads.toNat + ((digest ys).toNat &&& d.mask.toNat)) %
+        18446744073709551616) = bucket d ys := by
+    apply BitVec.eq_of_toNat_eq
+    simp [bucket]|}@
+  unfold Run
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hd]; exact mask
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hd]; exact base
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hh,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    rw [@{norm|BitVec.add_comm}@]
+    exact l
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨⟨rfl,hm,fr,hd,hp,hn,?_⟩,?_⟩
+  all_goals simp (config := {zetaDelta := true}) [hh,@{norm|bucket,BitVec.add_comm}@,
+    BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+  @{rfl|}@
+
+private theorem read_key {x : Node} (mem : readNodes s.dmem xs) (present : x ∈ xs) :
+    Cell (x.ptr+16) x.key s.dmem := by
+  induction xs with
+  | nil => contradiction
+  | cons y ys ih =>
+    rcases List.mem_cons.mp present with rfl|tail
+    · exact mem.2.2.1
+    · exact ih mem.2.2.2.2 tail
+
+private theorem run {oldLink oldKey oldSlot : W} {F : Mem 64 → Prop}
+    (mem : (region d p oldLink oldKey oldSlot xs ys ⋆ F) s.dmem)
+    (short : ys.length * 8 < 2 ^ 64)
+    (width : ∀ x ∈ xs, x.ptr ≠ 0 ∧ x.data.length * 8 < 2 ^ 64)
+    (entry : Hashing s d.addr p (bytes ys) (bytes ys) 0 t) :
+    ∃ out, Run t (Finish s out (answer d xs ys)) ∧
+      (result d p oldLink oldKey oldSlot xs ys ⋆ F) out := by
+  have r := readable mem
+  have init : Run t (Destination s d.addr p (bytes ys) (bucket d ys) (search ys xs)) := by
+    refine eventually_trans _ _ _ _ (hash ys ?_ ?_ short entry) ?_
+    · simpa using r.data
+    · simp
+    intro u hu
+    refine eventually_trans _ _ _ _ (select r hu) ?_
+    exact fun _ h => probe ys xs r.data r.chain short width h
+  rw [answer,result]
+  cases h : search ys xs with
+  | some x =>
+    rw [h] at init
+    simp only [reduceCtorEq,false_and,ite_false]
+    refine ⟨_,?_,mem⟩
+    refine eventually_trans _ _ _ _ init ?_
+    exact fun _ h' => existing (read_key r.chain (search_found h).1) h'
+  | none =>
+    rw [h] at init
+    refine ⟨if d.next = d.stop then s.dmem else install d p xs ys s.dmem,?_,?_⟩
+    · refine eventually_trans _ _ _ _ init ?_
+      exact fun _ h' => absent r h' (fun room => (write_node room mem).1)
+    · by_cases room : d.next = d.stop
+      · simpa only [room,ne_eq,not_true_eq_false,and_false,ite_false,ite_true] using mem
+      · simpa only [room,not_false_eq_true,Ne,and_self,ite_true,ite_false] using (write_node room mem).2
+
+private theorem dispatch {oldLink oldKey oldSlot : W} {F : Mem 64 → Prop}
+    (mem : (region d p oldLink oldKey oldSlot xs ys ⋆ F) s.dmem)
+    (short : ys.length * 8 < 2 ^ 64)
+    (width : ∀ x ∈ xs, x.ptr ≠ 0 ∧ x.data.length * 8 < 2 ^ 64)
+    (entry : Hashing s d.addr p (bytes ys) (bytes ys) 0 t) :
+    Run t (fun u => ∃ out, Finish s out (answer d xs ys) u ∧
+      (result d p oldLink oldKey oldSlot xs ys ⋆ F) out) := by
+  obtain ⟨out,path,post⟩ := run mem short width entry
+  exact eventually_weaken _ _ _ _ (fun u hu => ⟨out,hu,post⟩) path
+
+/-- On the selected bucket the binary returns the key of a byte-for-byte
+equal snapshot, returns zero on exhaustion, or installs the new snapshot
+at the next key. The rest of the table and any disjoint frame survive. -/
+theorem linked_intern (d : Table) (p oldLink oldKey oldSlot : W) (xs : List Node) (ys : Payload)
+    (short : ys.length * 8 < 2 ^ 64)
+    (width : ∀ x ∈ xs, x.ptr ≠ 0 ∧ x.data.length * 8 < 2 ^ 64)
+    (F : Mem 64 → Prop) (ra : Int64) :
+    GenericLace.Native.@ISA@.encoding code = some InternImage.bytes ∧
+    CallSpec code "lace_intern" ra
+      (fun a => @ABI@.Call 0 (region d p oldLink oldKey oldSlot xs ys ⋆ F) ra a ∧
+        ArgU64 a d.addr ∧ a.regs.@R1@.toBitVec = p)
+      (fun a u => @ABI@.Ret 0 (result d p oldLink oldKey oldSlot xs ys ⋆ F) ra a u ∧
+        RetU64 u (answer d xs ys)) (by decide) := by
+  refine ⟨encoded,?_⟩
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro a ⟨⟨-, hcall, hmem⟩, hd, hp⟩
+  simp only [Owned.zero, emp_sep] at hmem
+  @{rw [sep_comm_l] at hmem|}@
+  have fr : GenericLace.Native.@ISA@.frame a a := by simp [GenericLace.Native.@ISA@.frame, SavedRegs]
+  obtain ⟨_,size⟩ := (readable hmem).size
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact size
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  refine eventually_trans _ _ _ _ (dispatch (s:=a) hmem short width
+    ⟨⟨rfl,rfl,fr,hd,hp,?_,?_⟩,rfl⟩) ?_
+  · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  rintro ⟨u,pc⟩ ⟨out,⟨hpc,hm,⟨hsp,hdir,hregs⟩,ans⟩,post⟩
+  dsimp only at hm hsp hdir ans
+  subst out
+  @{rw [sep_comm_l, ← hsp] at post|}@
+  rcases hpc with hpc|hpc|hpc
+  all_goals
+    dsimp only at hpc
+    subst pc
+    sym only => kstep 1; tactic =>
+    refine .done _ ⟨?_, ⟨?_, @{hdir.trans hcall, |}@hregs, ?_⟩, ans⟩
+    · @{rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]|simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, hdir, hcall]
+      exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])}@
+    · @{simp (config := {zetaDelta := true}) [hsp]|exact congrArg UInt64.toBitVec hsp}@
+    · simp only [Owned.zero, emp_sep@{, ← hsp|}@]
+      exact @{Owned.intro post (Int.toBytes_length _ _)|post}@
+
+end GenericLace.Native.Snapshots.@ISA@
+
+open Lean GenericLace.Native.Snapshots.@ISA@ in
+run_meta do
+  for decl in [``linked_intern, ``GenericLace.Native.Snapshots.search_found,
+      ``GenericLace.Native.Snapshots.search_absent] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"@ISA@ {decl} uses {used}"

@@ -1,0 +1,57 @@
+module
+
+public import PruneSearch
+import all Lasso.InternNat.Check
+import Lean
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Driver
+open GenericLace.Native DriveImage GenericLasso.Interned.Loop
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Lasso Lasso.InternNat
+
+set_option maxHeartbeats 8000000
+set_option maxRecDepth 16384
+attribute [local instance] DriveImage.layout
+
+variable {μ : Type x} (model : Program) [layout : Kraken.WellFormedLayout (code ++ model)]
+    (same : layout.take code = DriveImage.layout)
+    (caller : MachineData → Int64 → Prop) (store : μ → Region)
+
+/-- The only additional machine instructions are the caller and model
+code, linked after the byte-checked search image. -/
+def linkedHost (same : layout.take code = DriveImage.layout) : Host μ where
+  image := (code ++ model).toExecutable
+  caller := caller
+  store := store
+  includesSearch := by
+    intro post z run
+    apply Eventually.append_left code model (by decide +kernel)
+    rw [same]
+    exact run
+
+variable {σ : Type u} {L : Type w} [BEq σ] [Hashable σ] [Inhabited σ]
+    [LawfulBEq σ] [LawfulHashable σ]
+
+/-- Search from the public ABI entry. The result is specified by Lasso's
+actual first pass and pruneLoopM, including the state of the provider
+and all witness rows. No queue or DFS behavior is assumed of the model. -/
+theorem binary_search (c : Arena σ L) (i : Initial σ)
+    (expand : μ → σ → Expansion σ × μ) (kept : Prune.ExpansionFn σ L μ)
+    (rows : Provider (linkedHost model caller store same) c expand kept)
+    (ready : i.Ready c) (t : MachineData) (ra : Int64) (m : μ)
+    (frame : caller t ra) (arg : call t ra c.pass (i.memory (linkedHost model caller store same) c m)) :
+    encoding code = some bytes ∧
+    ∃ r, Outer.Search c.cs expand kept i.roots m r ∧
+      Eventually (step1 (code ++ model).toExecutable)
+        (observed (linkedHost model caller store same) c i r) (enter t) :=
+  ⟨encoded,linked_search rows ready frame m arg⟩
+
+open Lean in
+run_meta do
+  let used ← collectAxioms ``binary_search
+  unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+    throwError "Unexpected axioms in binary_search: {used}"
+  IO.println s!"{(``binary_search)} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Driver

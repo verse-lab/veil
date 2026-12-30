@@ -1,0 +1,86 @@
+module
+
+public import PruneEmbedded
+public import BucketSize
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import Lean
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Driver
+open GenericLace.Native DriveImage GenericLasso.Interned.Capture
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 16384
+attribute [local instance] layout
+
+/-- The caller's job, closing frame, component length, root buffer
+and batch pointers stay in registers while the bucket count doubles. -/
+def Sizing (orig : MachineData) (n i pc : Nat) (s : MachineState) : Prop :=
+  s.pc = code.toExecutable.addrOf pc ∧ s.data.dmem = orig.dmem ∧
+  GenericLace.Native.@ARCH@.frame orig s.data ∧
+  s.data.regs.@LEN@ = orig.regs.@LEN@ ∧ s.data.regs.@{r8|X4}@ = orig.regs.@{r8|X4}@ ∧
+  s.data.regs.@{r9|X5}@ = orig.regs.@{r9|X5}@ ∧
+  s.data.regs.@FST@.toBitVec = .ofNat 64 (n*4) ∧ s.data.regs.@ALIVE@.toBitVec = .ofNat 64 i
+
+private theorem next (orig : MachineData) (n i : Nat) (small : n < 2 ^ 58)
+    (bound : i ≤ Capture.width n)
+    (s : MachineState) (inv : Sizing orig n i @pc:drive_width@ s) :
+    Eventually (step1 code.toExecutable)
+      (if n*4 < 3*i+3 then Sizing orig n i @pc:drive_capture@
+       else Sizing orig n (i+i) @pc:drive_width@) s := by
+  obtain ⟨u,pc⟩ := s
+  obtain ⟨hp, hm, fr, len, dst, batch, count, size⟩ := inv
+  dsimp only at hp count size
+  subst pc
+  have fit := fits n small
+  have x : Scan.Status (n*4) (.ofNat 64 (n*4)) := ⟨by omega, .inl rfl⟩
+  have y : 0 < 3*i+3 ∧ 3*i+3 < 2^63 := by omega
+  sym only => kstep @{6|7}@; tactic =>
+  rename_i diff @FLAGS@
+  have less : @{diff.msb|(diff != 0)}@ = true ↔ n*4 < 3*i+3 := by
+    simp (config := {zetaDelta := true})
+    @{have val : u.regs.rcx.toNat = i := by change u.regs.rcx.toBitVec.toNat = _; rw [size, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]|}@
+    @{rw [val, count, Nat.mod_eq_of_lt (by omega), show 3+(i+(i+i)) = 3*i+3 by omega]|rw [size,count]}@
+    @{exact Scan.sign x y|have cmp := Scan.shifted x y; rw [← triple i] at cmp; exact cmp}@
+  simp only [less]
+  split
+  · sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,hm,fr,len,dst,batch,count,size⟩
+  · sym only => kstep 2; tactic =>
+    refine .done _ ⟨rfl,hm,fr,len,dst,batch,count,?_⟩
+    simp (config := {zetaDelta := true}) [size,BitVec.ofNat_add@{,Nat.mod_eq_of_lt (show i < 2 ^ 64 by omega)|}@]
+
+private theorem loop (orig : MachineData) (n i : Nat) (small : n < 2 ^ 58)
+    (steps : Growth n i) :
+    ∀ s, Sizing orig n i @pc:drive_width@ s →
+      Eventually (step1 code.toExecutable) (Sizing orig n (Capture.width n) @pc:drive_capture@) s := by
+  induction steps with
+  | @done i lt eq =>
+    intro s inv
+    have finish := next orig n i small (Nat.le_of_eq eq) s inv
+    rwa [ite_eq_left lt,eq] at finish
+  | @more i ge rest ih =>
+    intro s inv
+    have advance := next orig n i small (Growth.more ge rest).bound s inv
+    rw [ite_eq_right ge] at advance
+    exact eventually_trans _ _ _ _ advance ih
+
+theorem linked_width (u : MachineData) (n : Nat) (small : n < 2 ^ 58)
+    (len : u.regs.@FST@.toBitVec = BitVec.ofNat 64 (n*4)) (one : u.regs.@ALIVE@.toBitVec = 1) :
+    Eventually (step1 code.toExecutable) (Sizing u n (Capture.width n) @pc:drive_capture@)
+      ⟨u, code.toExecutable.addrOf @pc:drive_width@⟩ := by
+  apply loop u n 1 small (growth n)
+  exact ⟨rfl,rfl,by simp [GenericLace.Native.@ARCH@.frame, SavedRegs],rfl,rfl,rfl,len,one⟩
+
+open Lean in
+run_meta do
+  for decl in [``linked_image,``embed_pass,``embed_queue,``linked_width,``Capture.room] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Driver

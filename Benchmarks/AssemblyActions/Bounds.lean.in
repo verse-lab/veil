@@ -1,0 +1,11 @@
+/- Both instruction sequences use the high bit of the difference. Their
+comparisons are exact when the two unsigned arguments are below 2^63. -/
+private theorem compareWords (x y : W) (hx : x.toNat < 2^63) (hy : y.toNat < 2^63) :
+    (x - y).msb = true ↔ x < y := by
+  rw [BitVec.msb_eq_true_iff_two_mul_ge, BitVec.toNat_sub, BitVec.lt_def]
+  omega
+
+private theorem shiftedCompare (x y : W) (hx : x.toNat < 2^63) (hy : y.toNat < 2^63) :
+    (x - y) >>> 63 ≠ 0 ↔ x < y := by
+  rw [← compareWords _ _ hx hy]
+  simp [← BitVec.toNat_inj, Nat.shiftRight_eq_div_pow, BitVec.msb_eq_decide]

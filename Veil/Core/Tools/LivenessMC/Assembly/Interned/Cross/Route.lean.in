@@ -1,0 +1,94 @@
+module
+
+public import CrossApi
+public import CrossDispatch
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Cross
+open GenericLasso.Interned.Dispatch GenericLace.Native DijkstraImage GenericLasso.Interned.@ARCH@.Cross.DispatchBlock
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+def destination (action : W) : Int64 :=
+  if action = 1 then code.toExecutable.addrOf @pc:cross_dispatch@
+  else if action = 4 then code.toExecutable.addrOf @pc:cross_pop@
+  else code.toExecutable.addrOf @pc:cross_dispatch+13@
+
+/-- When the row is consumed, the Dijkstra controller compares its own
+root stack. All four policy arguments to the shared dispatcher are zero. -/
+theorem dispatch_call (i : Input) (frame : W) (R : Mem 64 → Prop)
+    (cursor : i.cursor = frame+16)
+    (low : i.low = 0) (pos : i.pos = 0) (mask : i.mask = 0) (full : i.full = 0) :
+    CallSpec code "cross_dispatch" (destination i.action)
+      (fun t => @{t.regs.rsp.toBitVec.toNat % 16 = 0 ∧ t.df = false|EntryAligned t}@ ∧
+        t.regs.@{r12|X20}@.toBitVec = frame ∧ Cell (frame + 32) i.edges t.dmem ∧
+        (spill t ⋆ (i.memory i.idx ⋆ R)) t.dmem)
+      (fun t s => SavedRegs t s ∧ s.regs.@{rsp|SP}@.toBitVec = t.regs.@{rsp|SP}@.toBitVec ∧
+        @{s.df = false ∧ |}@s.regs.@FST@.toBitVec = i.action ∧ s.regs.@SND@.toBitVec = i.raw ∧
+        (spill t ⋆ (i.memory i.next ⋆ R)) s.dmem) (by decide) := by
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro t ⟨align, @DF@ hf, ⟨_, edges⟩, mem⟩
+  have helper := computes i R (code.toExecutable.addrOf @pc:cross_dispatch+9@)
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at helper
+  @{obtain ⟨bs,len,stack⟩ := Owned.elim mem|simp only [spill,emp_sep] at mem}@
+  sym only =>
+  kstep 2
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hf]
+    exact edges
+  case h_len => exact Int.toBytes_length _ _
+  kstep 5
+@{  case h_mem =>|}@
+@{    tactic =>|}@
+@{    simp (config := { zetaDelta := true })|}@
+@{    exact stack|}@
+@{  case h_len => exact len|}@
+@{  kstep 0|}@
+  tactic =>
+  refine eventually_trans _ _ _ _ (helper _ ?_) ?_
+  · refine ⟨⟨@{?_, df|align, ?_}@, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · simp (config := { zetaDelta := true }) @{[BitVec.toNat_sub]|}@
+@{      simp at align|}@
+@{      omega|}@
+    · simp (config := { zetaDelta := true }) [Owned.zero, emp_sep]
+      @{exact Mem.storeInt_sep _ 8 _ _ _ ⟨stack, len⟩ _|exact mem}@
+    · simp (config := { zetaDelta := true }) [hf,cursor@{, BitVec.add_comm|}@]
+    all_goals simp (config := { zetaDelta := true })
+      [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, low, pos, mask, full]
+  rintro ⟨s, pc⟩ ⟨hpc, ⟨hsp, @{hdf, |}@saved, mem'⟩, ha, hs⟩
+  dsimp only at hpc @{hdf|hsp}@ ha hs
+  subst pc
+  @{simp (config := {zetaDelta := true}) [Owned.zero,emp_sep] at hsp mem'|simp only [Owned.zero,emp_sep] at mem'}@
+  @{rw [BitVec.sub_add_cancel] at hsp|rw [show spill t = emp from rfl,emp_sep]}@
+  unfold destination
+  sym only => kstep 2; tactic =>
+  rename_i v@{ _|}@
+  have test : (v == @{BitVec.zero 64|0}@) = true ↔ i.action = 1 := by
+    simp (config := { zetaDelta := true }) [ha,@{ BitVec.zero,|}@ BitVec.sub_eq_iff_eq_add]
+  simp only [test]
+  split
+  · sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,saved,hsp,@{hdf,|}@ha,hs,mem'⟩
+  sym only => kstep 2; tactic =>
+  rename_i v@{ _|}@
+  have test : (v == @{BitVec.zero 64|0}@) = true ↔ i.action = 4 := by
+    simp (config := { zetaDelta := true }) [ha,@{ BitVec.zero,|}@ BitVec.sub_eq_iff_eq_add]
+  simp only [test]
+  split
+  · sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,saved,hsp,@{hdf,|}@ha,hs,mem'⟩
+  sym only => kstep 0; tactic =>
+  exact .done _ ⟨rfl,saved,hsp,@{hdf,|}@ha,hs,mem'⟩
+
+@EDGE@
+
+end GenericLasso.Interned.@ARCH@.Cross

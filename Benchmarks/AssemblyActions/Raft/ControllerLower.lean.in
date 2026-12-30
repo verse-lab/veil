@@ -1,0 +1,79 @@
+module
+
+public import ControllerFlow
+public import ControllerSign
+
+@[expose] public section
+
+namespace RaftController.@ARCH@
+open GenericLace.Native GenericLace.Native.Snapshots.@ARCH@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+abbrev startContext : Directive :=
+  .instr @{(.regular .W64 .W64 (.mov (.reg (.low .r11 .W64)) (.regOrMem (.reg (.low .rdi .W64)))))|⟨.W64,.ORR_s (.low (.reg .X11) .W64) (.low .XZR .W64) ⟨.low (.reg .X0) .W64,0,.LSL⟩⟩}@
+
+abbrev reloadContext : Directive :=
+  .instr @{(.regular .W64 .W64 (.mov (.reg (.low .r11 .W64)) (.regOrMem (.mem (addr .r15 96)))))|⟨.W64,.LDR (.low (.reg .X11) .W64) (.addr (addr .X28 96))⟩}@
+
+abbrev ret0 : R := .@{rax|X0}@
+abbrev ret1 : R := .@{rdx|X1}@
+
+def saveOutputs : ReturnSlots → Program
+  | .none => []
+  | .one x => [store ret0 contextReg x]
+  | .two x y => [store ret0 contextReg x, store ret1 contextReg y]
+
+def parameters (i : Nat) : List Expr → Program
+  | [] => []
+  | a :: as => expression i a ++ parameters (i+1) as
+
+def conditions (signed take : Bool) (name shadow : Kraken.Label) :=
+  if signed then sign take name shadow else same take name
+
+def compare (a b : Expr) (signed take : Bool) (name shadow : Kraken.Label) :=
+  expression 0 a ++ expression 1 b ++ conditions signed take name shadow
+
+def allocate (dst free limit : Nat) (count : Expr) :=
+  assign dst (.slot free) ++ expression 1 count ++
+    [shift 1 true 3, arith 0 (.add 1), store (reg 0) contextReg free] ++
+    compare (.slot limit) (.slot free) true true "model_overflow" ""
+
+def addSpan (cursor total : Nat) (start words : Expr) :=
+  parameters 0 [.slot cursor,start,words] ++
+    [store (reg 1) (reg 0) 0, store (reg 2) (reg 0) 8, arith 0 (.plus 16),
+     store (reg 0) contextReg cursor, load 1 contextReg total,
+     arith 1 (.add 2), store (reg 1) contextReg total]
+
+def copyTest (exit : Kraken.Label) : Program :=
+@{  [.instr (.regular .W64 .W64 (.cmp (.reg (.low .rdx .W64)) (.imm (.int64 0)))),
+   .instr (.regular .W64 .W64 (.jcc .z exit))]
+|  [.instr ⟨.W64,.CBZ (.low (.reg .X2) .W64) (.label exit)⟩]
+}@
+def copyBody (top exit : Kraken.Label) :=
+  [.label top] ++ copyTest exit ++
+  [load 3 (reg 1) 0, store (reg 3) (reg 0) 0, arith 0 (.plus 8),
+   arith 1 (.plus 8), arith 2 (.minus 1), jump top,.label exit]
+
+def lower : Command → Program
+  | .label name => [.label name]
+  | .jump name => [jump name]
+  | .assign off e => assign off e
+  | .poke a off e => poke a off e
+  | .branch a b s t name shadow => compare a b s t name shadow
+  | .alloc dst free limit n => allocate dst free limit n
+  | .span cursor total start words => addSpan cursor total start words
+  | .copy d s n top exit => parameters 0 [d,s,n] ++ copyBody top exit
+  | .call name args out =>
+    parameters 0 args ++ [direct (name ++ "_entry"),reloadContext] ++ saveOutputs out
+
+def lowerAll (script : List Command) := script.flatMap lower
+
+def entry : Program := [.label "model_next",startContext]
+
+def linked (p : Program) (start : Nat) (script : List Command) : Prop :=
+  Window p start (entry ++ lowerAll script)
+
+end RaftController.@ARCH@

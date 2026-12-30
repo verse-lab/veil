@@ -1,0 +1,91 @@
+module
+
+public import LinkedSize
+public import CombinedImage
+public import DriveImage
+public import PathImage
+public import BranchImage
+import Kraken.@CPU@.OmniSemantics
+import Lean
+
+/-! The three controllers inhabit adjacent ranges of the same linked ELF.
+The path selector has distinct labels from the DFS selector. Every result
+below refers to the same executable layout and the same machine state. -/
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Linked
+open Kraken.@CPU@
+
+set_option maxHeartbeats 32000000
+set_option maxRecDepth 32768
+
+abbrev body := DriveImage.code ++ PathImage.code
+
+@[instance_reducible] def whole : Kraken.WellFormedLayout (body ++ BranchImage.code) :=
+  CombinedImage.layout
+
+@[instance_reducible] def bodyLayout : Kraken.WellFormedLayout body := whole.take body
+
+theorem search_layout :
+    @Kraken.WellFormedLayout.take _ _ DriveImage.code PathImage.code bodyLayout =
+      DriveImage.layout := by rfl
+
+theorem path_layout :
+    @Kraken.WellFormedLayout.drop _ _ DriveImage.code PathImage.code bodyLayout =
+      PathImage.layout := by
+  exact LinkedSize.drop_eq bodyLayout PathImage.layout (by decide +kernel) rfl
+
+theorem branch_layout :
+    @Kraken.WellFormedLayout.drop _ _ body BranchImage.code whole =
+      BranchImage.layout := by
+  exact LinkedSize.drop_eq whole BranchImage.layout (by decide +kernel) rfl
+
+attribute [local instance] CombinedImage.layout DriveImage.layout PathImage.layout BranchImage.layout
+
+theorem linked_image :
+    CombinedImage.code = DriveImage.code ++ PathImage.code ++ BranchImage.code ∧
+    encoding CombinedImage.code = some CombinedImage.bytes ∧
+    CombinedImage.bytes = DriveImage.bytes ++ PathImage.bytes ++ BranchImage.bytes :=
+  ⟨rfl,CombinedImage.encoded,rfl⟩
+
+private theorem embed_body (post : MachineState → Prop) (s : MachineState)
+    (h : letI := bodyLayout; Eventually (step1 body.toExecutable) post s) :
+    Eventually (step1 CombinedImage.code.toExecutable) post s := by
+  letI := whole
+  exact Eventually.append_left body BranchImage.code (by decide +kernel) post s h
+
+theorem embed_search (post : MachineState → Prop) (s : MachineState)
+    (h : Eventually (step1 DriveImage.code.toExecutable) post s) :
+    Eventually (step1 CombinedImage.code.toExecutable) post s := by
+  letI := bodyLayout
+  apply embed_body
+  apply Eventually.append_left DriveImage.code PathImage.code (by decide +kernel)
+  rw [search_layout]
+  exact h
+
+theorem embed_path (post : MachineState → Prop) (s : MachineState)
+    (h : Eventually (step1 PathImage.code.toExecutable) post s) :
+    Eventually (step1 CombinedImage.code.toExecutable) post s := by
+  letI := bodyLayout
+  apply embed_body
+  apply Eventually.append_right DriveImage.code PathImage.code (by decide +kernel)
+  rw [path_layout]
+  exact h
+
+theorem embed_branch (post : MachineState → Prop) (s : MachineState)
+    (h : Eventually (step1 BranchImage.code.toExecutable) post s) :
+    Eventually (step1 CombinedImage.code.toExecutable) post s := by
+  letI := whole
+  apply Eventually.append_right body BranchImage.code (by decide +kernel)
+  rw [branch_layout]
+  exact h
+
+open Lean in
+run_meta do
+  for decl in [``linked_image,``embed_search,``embed_path,``embed_branch] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext,``Classical.choice,``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Linked

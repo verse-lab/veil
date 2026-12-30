@@ -1,0 +1,51 @@
+module
+
+public import Proof
+public import ScanFrame
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@
+open GenericLace.Native Kraken.@CPU@ Kraken.@CPU@.@ABI@ Std.ExtHashMap
+open PassImage Scan
+set_option maxRecDepth 8192
+set_option maxHeartbeats 3000000
+
+/-- The two result registers decode to exactly Lasso's two masks for
+this closing component. The routine reads the live index from memory,
+preserves every byte and always returns. -/
+theorem linked_scan {State : Type u} {L : Type w} [BEq State] [Hashable State]
+    (cs : Lasso.CompiledSpec State L) (liveIndex : Std.HashMap State Nat)
+    (lsuccs : Array (Array State)) (lopts : Array (Array Nat)) (lo : Nat)
+    (bits : ∀ e ∈ records liveIndex lsuccs lopts lo, e.bits < 2 ^ (cs.numOptions + cs.numOptMarks))
+    (small : cs.numOptions ≤ 64) (bound : lo + 1 < 2^63)
+    (short : (records liveIndex lsuccs lopts lo).length < 2^64)
+    (p : W) (R : Mem 64 → Prop) (ra : Int64) :
+    letI := layout
+    let es := records liveIndex lsuccs lopts lo
+    GenericLasso.Interned.@ARCH@.encoding code = some bytes ∧
+    CallSpec code "lasso_scan" ra
+      (fun t => @ABI@.Call 0 R ra t ∧ ArgU64 t p ∧ t.regs.@LEN@.toBitVec = .ofNat 64 es.length ∧
+        t.regs.@LOW@.toBitVec = .ofNat 64 (lo+1) ∧
+        t.regs.@ALIVE@.toBitVec = .ofNat 64 ((1 <<< cs.numOptions) - 1) ∧ Readable t.dmem p es)
+      (fun t s => @ABI@.Ret 0 R ra t s ∧ s.dmem = t.dmem ∧
+        (s.regs.@FST@.toBitVec.toNat, s.regs.@SND@.toBitVec.toNat >>> cs.numOptions) =
+          Lasso.scanFrameF cs liveIndex lsuccs lopts lo) (by decide) := by
+  letI := layout
+  refine ⟨encoded, ?_⟩
+  have machine := scan _ p (lo+1) ((1 <<< cs.numOptions) - 1) ⟨by omega, bound⟩ short R ra
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at machine ⊢
+  intro t ht
+  have fits : (1 <<< cs.numOptions) - 1 < 2^64 := by
+    rw [Nat.shiftLeft_eq, Nat.one_mul]
+    have := Nat.pow_le_pow_right (by decide : 0 < 2) small
+    omega
+  have ⟨ha, hb⟩ := bounds (lower := lo+1) ht.2.2.2.2.2 fits (by decide : 0 < 2^64)
+  refine eventually_weaken _ _ _ _ ?_ (machine t ht)
+  rintro s ⟨pc, ret, mem, va, vb⟩
+  refine ⟨pc, ret, mem, ?_⟩
+  unfold RetU64 at va
+  rw [va, vb, BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.mod_eq_of_lt ha, Nat.mod_eq_of_lt hb]
+  exact fold_eq_scanFrameF cs liveIndex lsuccs lopts lo bits
+
+end GenericLasso.Interned.@ARCH@

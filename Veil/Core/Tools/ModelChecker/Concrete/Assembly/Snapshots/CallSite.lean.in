@@ -1,0 +1,96 @@
+module
+
+public import DispatchInvoke
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLace.Native.Snapshots.@ISA@.Dispatch
+open GenericLace.Native.@ISA@
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+structure Args where
+  a : W
+  b : W
+  c : W
+  d : W
+
+def args (t : MachineData) : Args :=
+  ⟨t.regs.@R0@.toBitVec,t.regs.@R1@.toBitVec,t.regs.@R2@.toBitVec,t.regs.@R3@.toBitVec⟩
+
+def stackFrame (orig : MachineData) (n : Nat) (F : Heap) : Heap :=
+  @{returnSlot orig ⋆ (Reserve n (orig.regs.rsp.toBitVec - 8 - 8) ⋆ F)|Reserve n orig.regs.SP.toBitVec ⋆ F}@
+
+def direct (name : Kraken.Label) : Directive :=
+  .instr @{(.regular .W64 .W64 (.call (.rel (.sub (.label name) .after_current_instruction))))|⟨.W64,.BL (.label name)⟩}@
+
+variable (code : Program) [Kraken.WellFormedLayout code]
+
+def Contract (dest name : Kraken.Label) (n : Nat) (input : Args → Prop)
+    (pre post : Heap) (out : W) : Prop :=
+  ∃ h : name ∈ Kraken.Program.labels code,
+    code.toExecutable.labels.label? dest = code.toExecutable.labels.label? name ∧
+    ∀ ra, CallSpec code name ra
+      (fun a => @ABI@.Call n pre ra a ∧ input (args a))
+      (fun a b => @ABI@.Ret n post ra a b ∧ RetU64 b out) h
+
+def Returned (orig : MachineData) (p : W) (k n : Nat) (post : Heap) (out : W)
+    (s : MachineState) : Prop :=
+  s.pc = code.toExecutable.addrOf (k+1) ∧ Active orig s.data p ∧
+  RetU64 s.data out ∧ stackFrame orig n post s.data.dmem
+
+theorem call {dest name : Kraken.Label} {n k : Nat} {pre post : Heap} {out p : W}
+    {input : Args → Prop} {orig t : MachineData} (instruction : code[k]? = some (direct dest))
+    (ready : CallReady orig) (active : Active orig t p)
+    (mem : stackFrame orig n pre t.dmem) (values : input (args t))
+    (site : Contract code dest name n input pre post out) :
+    Eventually (step1 code.toExecutable) (Returned code orig p k n post out)
+      ⟨t,code.toExecutable.addrOf k⟩ := by
+  obtain ⟨entry,alias,contract⟩ := site
+  have link := Kraken.Labels.label!_of_label? (alias.trans
+    (Option.some_get (Kraken.label?_isSome_of_mem entry)).symm)
+  obtain ⟨@{sp,df,b,bp,c,d,e,hp|sp,a,b,c,d,e,f,g,h,j,l,hp}@⟩ := active
+  have run := contract (code.toExecutable.addrOf (k+1))
+  unfold CallSpec Kraken.CallSpec at run
+  @{obtain ⟨al,hdf⟩ := ready
+  obtain ⟨bs,len,stack⟩ := Owned.elim mem|unfold stackFrame at mem}@
+  apply step_at instruction
+  unfold direct
+  sym only =>
+  kstep 0
+@{  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [sp]
+    exact stack
+  case h_len => exact len
+  kstep 0
+|}@  tactic =>
+  rw [link]
+  refine eventually_trans _ _ _ _ (run _ ⟨⟨?_,?_,?_⟩,values⟩) ?_
+@{  · dsimp only [EntryAligned] at al ⊢
+    simp (config := {zetaDelta := true}) only
+    rw [sp]
+    bv_omega
+  · exact df.trans hdf
+  · have pushed := Mem.storeInt_sep _ 8 bs _ _ ⟨stack,len⟩
+      (code.toExecutable.addrOf (k+1)).toBitVec.toInt
+    simp (config := {zetaDelta := true}) [sp]
+    exact pushed|  · exact sp ▸ ready
+  · simp (config := {zetaDelta := true}) only [Int64.toInt,BitVec.ofInt_toInt]
+  · rw [← sp] at mem
+    exact mem}@
+  rintro ⟨u,pc⟩ ⟨here,⟨stack',@{df',|}@saved,hm⟩,ret⟩
+  dsimp only at here stack' saved hm ret@{ df'|}@
+  obtain ⟨@{b',bp',c',d',e',hp'|a',b',c',d',e',f',g',h',j',hp',l'}@⟩ := saved
+  refine .done _ ⟨here,?_,ret,?_⟩
+  · simp (config := {zetaDelta := true}) [Active, *]
+    @{exact BitVec.sub_add_cancel _ _|exact (UInt64.toBitVec_inj.mp stack').trans sp}@
+  · unfold stackFrame@{ returnSlot|}@
+    rw [← sp]
+    exact hm
+
+end GenericLace.Native.Snapshots.@ISA@.Dispatch

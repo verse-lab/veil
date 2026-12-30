@@ -1,0 +1,146 @@
+module
+
+public import PathBuilderMatch
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path.Build
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Stitch
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+open GenericLasso.Interned.Stack (endAt)
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
+  (d : Network σ) (req : Request σ) (stamp : W) (x : Control)
+
+private theorem onRowRequest (selected : W) (c : Cursor) (b : Buffer σ) (R : Region)
+    (v : σ) (known : v ∈ d.g.scc) (ready : req.ready d.g d.ptr x)
+    (valid : req.valid d.g) (which : Network.fromRow req) (a : Activation) (s : MachineState)
+    (ask : Asked (a.caller d.p) req.phase 1
+      (wordAt (d.p+24) (d.ptr v) ⋆ (rest d req stamp x selected c b R ⋆ a.frame d.p)) s) :
+    Run d.g d.ptr d.p (Tested d req stamp x c b v R) a s := by
+  rw [←sep_assoc] at ask
+  refine Run.chain (a.request d.p s ask) ?_
+  intro z ret
+  refine .ask v known (.inl rfl) ret ?_
+  intro addr extra t ra nz a' call
+  exact Run.chain (replyMatch d req stamp x selected c b R v known ready valid which addr
+    extra t ra nz call) (fun _ z => .done z)
+
+theorem test (src selected : W) (c : Cursor) (b : Buffer σ) (R : Region)
+    (v : σ) (known : v ∈ d.keys) (here : ∃ T, b.pool = wordAt c.probe (d.ptr v) ⋆ T)
+    (ready : req.ready d.g d.ptr x) (valid : req.valid d.g) :
+    ∀ a s, Loc d req stamp x src selected (c,.probe) b R a s →
+      Run d.g d.ptr d.p (Tested d req stamp x c b v R) a s := by
+  intro a s loc
+  have cut : ∃ T, rest d req stamp x selected c b R ⋆ a.frame d.p =
+      c.atMem (d.p+144) ⋆ (wordAt c.probe (d.ptr v) ⋆ (wordAt (d.p+120) x.first ⋆
+        (wordAt (d.p+64) (d.ptr d.g.anchor) ⋆ T))) := by
+    obtain ⟨T,eq⟩ := here
+    unfold rest owned Bfs.buffer Bfs.storage fixed Control.atMem
+    rw [eq]
+    simp only [sep_assoc,BitVec.add_assoc]
+    rw [show (88 : W) + 32 = 120 from rfl]
+    repeat rw [sep_comm_l _ (wordAt (d.p+64) _)]
+    repeat rw [sep_comm_l _ (wordAt (d.p+120) _)]
+    repeat rw [sep_comm_l _ (wordAt c.probe _)]
+    repeat rw [sep_comm_l _ (c.atMem _)]
+    exact ⟨_,rfl⟩
+  obtain ⟨T,eq⟩ := cut
+  unfold Loc at loc
+  dsimp only at loc
+  rw [split,sep_assoc,eq] at loc
+  refine Run.chain (linked_reconstruct_test (a.caller d.p) req.phase src (d.ptr v)
+    x.first (d.ptr d.g.anchor) c T s loc) ?_
+  intro u h
+  dsimp only [TestNext] at h
+  rw [show (a.caller d.p).base = d.p from rfl,←eq] at h
+  have inside := (d.mem v).mp known
+  by_cases first : req.phase = 3
+  · rw [ite_eq_left first,←sep_assoc,←split] at h
+    cases req with
+    | link q w =>
+      rw [ready.2.1] at h
+      exact Run.chain (compare d _ stamp x src selected c b v q R a inside valid.2.1
+        rfl (.inl first) u h) (fun _ z => .done z)
+    | _ => simp [Request.phase] at first
+  rw [ite_eq_right first] at h
+  by_cases back : req.phase = 4
+  · rw [ite_eq_left back,←sep_assoc,←split] at h
+    cases req with
+    | close q =>
+      exact Run.chain (compare d _ stamp x src selected c b v d.g.anchor R a inside d.inside
+        rfl (.inr back) u h) (fun _ z => .done z)
+    | _ => simp [Request.phase] at back
+  rw [ite_eq_right back] at h
+  have which : Network.fromRow req := by
+    cases req <;> simp [Request.phase,Network.fromRow] at first back ⊢
+  exact onRowRequest d req stamp x selected c b R v inside ready valid which a u h
+
+def Found (src selected : W) (answer : Option (List σ)) (a : Activation) :=
+  ∃ path v, answer = some path ∧ path.getLast? = some v ∧
+    d.selected req v src selected (a.frame d.p)
+
+def EndSearch (arena : Arena σ) (answer : Option (List σ)) (R : Region) : Goal :=
+  fun a s => ∃ c b src selected,
+    arena.Reusable (d.search req stamp) c.tail b ∧
+    match answer with
+    | none => Loc d req stamp x src selected (c,.empty) b R a s
+    | some path =>
+      Loc d req stamp x src selected (c,.found) b R a s ∧
+      Chain d.ptr b.pool c.probe path.reverse ∧ Found d req src selected (some path) a
+
+private theorem after_ne (c : Cursor) (p d : W) : (c.after p d).2 ≠ .found := by
+  unfold Cursor.after Cursor.start
+  dsimp only
+  repeat' first | split | simp
+
+theorem linked_reconstruct_search (ready : req.ready d.g d.ptr x) (valid : req.valid d.g)
+    {arena : Arena σ} {answer : Option (List σ)} {b : Buffer σ} {out : Cursor × Event}
+    (plan : (d.search req stamp).Remaining answer b out)
+    (reuse : arena.Reusable (d.search req stamp) out.1.tail b) (R : Region)
+    {src selected : W} {a : Activation} {s : MachineState}
+    (cur : Loc d req stamp x src selected out b R a s)
+    (selectedAt : out.2 = .found → Found d req src selected answer a) :
+    Run d.g d.ptr d.p (EndSearch d req stamp x arena answer R) a s := by
+  induction plan generalizing src selected a s with
+  | @empty b c same =>
+    refine .done ⟨c,b,src,selected,reuse,?_⟩
+    rw [same]
+    exact cur
+  | @found b c path same chain =>
+    have result := selectedAt rfl
+    refine .done ⟨c,b,src,selected,reuse,?_⟩
+    rw [same] at result ⊢
+    exact ⟨cur,by rw [List.reverse_reverse];exact chain,result⟩
+  | @probe b c v known here hit _ ih =>
+    refine linked_reconstruct_run (test d req stamp x src selected c b R v known here
+      ready valid a s cur) ?_
+    rintro a' u ⟨src',selected',loc,ok⟩
+    refine ih (by rw [Cursor.answer_tail];exact reuse) loc ?_
+    intro found
+    have yes : req.target d.g v := by
+      change (c.answer (req.target d.g v)).2 = .found at found
+      cases eq : req.target d.g v
+      · simp [eq,Cursor.answer] at found
+        split at found <;> contradiction
+      · rfl
+    obtain ⟨path,same,last⟩ := hit yes
+    exact ⟨_,_,same,last,ok yes⟩
+  | @expand b c v nz known here room _ ih =>
+    refine linked_reconstruct_run (linked_reconstruct_expand d req stamp x src selected c b R
+      v known here room a s cur) ?_
+    rintro a' u ⟨src',loc⟩
+    refine ih (by rw [Cursor.after_tail];exact reuse.append _ _ room) loc ?_
+    intro found
+    exact (after_ne _ _ _ found).elim
+
+end GenericLasso.Interned.@ARCH@.Path.Build

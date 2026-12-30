@@ -1,0 +1,59 @@
+module
+
+public import InsertProof
+public import InsertModel
+import all Kraken.Separation
+
+public section
+
+namespace PaxosNative.@ISA@.InsertRun
+open Veil Paxos GenericLace.Native Insertion InsertImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+attribute [local instance] layout
+
+variable {A V Q : Type} {n : Nat} {C : Type} [Ord A] [Ord V]
+  [DecidableEq A] [Inhabited A] [DecidableEq V] [Inhabited V]
+  [DecidableEq Q] [Inhabited Q] [Membership A Q]
+  [DecidableEq C] [Inhabited C] [TSet A C] [Enumeration A]
+  [Std.TransOrd A] [Std.LawfulEqOrd A] [Std.TransOrd V] [Std.LawfulEqOrd V]
+
+local notation "M" => PaxosMsg A V n
+local notation "S" => Paxos.State (FieldConcreteType A V Q n (OrdList M) C)
+
+/-- The binary accepts an encoded parent message array and change row.
+It returns the end of the exact successor's ordered message array,
+preserving the entire input and all unused output storage. -/
+theorem linked_successor_messages (k : Codec A V) (s : S) (m : M)
+    (ord : Ordered k) (bound : n + 2 ≤ 2 ^ 63) (p ptr dst : W) (spare : List Row)
+    (cap : (messages k s).length + 1 ≤ spare.length)
+    (short : (messages k s).length < 2 ^ 64) (F : Mem 64 → Prop) (ra : Int64) :
+    let op := encode k m
+    let xs := messages k s
+    let ys := messages k (successor k s op)
+    GenericLace.Native.@ISA@.encoding code = some bytes ∧
+    CallSpec code "paxos_insert" ra
+      (fun a => @ABI@.Call 0 (region p ptr dst op xs spare ⋆ F) ra a ∧
+        ArgU64 a p ∧ a.regs.@R1@.toBitVec = .ofNat 64 xs.length ∧
+        a.regs.@R2@.toBitVec = ptr ∧ a.regs.@R3@.toBitVec = dst)
+      (fun a u => @ABI@.Ret 0 (region p ptr dst op xs (ys ++ spare.drop ys.length) ⋆ F)
+        ra a u ∧ RetU64 u (endAt dst ys)) (by decide) := by
+  have fit : ∀ x ∈ messages k s, fits x := by
+    intro x h
+    obtain ⟨msg,_,rfl⟩ := List.mem_map.mp h
+    exact encode_fits k ord bound msg
+  have call := linked_insert p ptr dst (encode k m) (messages k s) spare
+    (encode_fits k ord bound m) fit cap short F ra
+  dsimp only at call
+  rwa [step_messages k s m ord bound] at call
+
+end PaxosNative.@ISA@.InsertRun
+
+open Lean PaxosNative.@ISA@.InsertRun in
+run_meta do
+  for decl in [``linked_successor_messages, ``PaxosNative.finCodec_ordered] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"@ISA@ {decl} uses {used}"

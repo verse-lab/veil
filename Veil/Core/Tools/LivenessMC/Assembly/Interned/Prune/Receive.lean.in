@@ -1,0 +1,140 @@
+module
+
+public import Supply
+public import PruneKeep
+public import PruneEmbedded
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+import Lean
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Driver
+open GenericLace.Native DriveImage GenericLasso.Interned.Loop
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 16384
+attribute [local instance] DriveImage.layout PruneImage.layout
+
+variable {σ : Type u} {L : Type w} [BEq σ] [Hashable σ] (c : Arena σ L)
+    (i : Input σ) (q : σ) (f : W) (h n : Nat) (R : Region)
+
+def scratch (u : MachineData) : Region := @{Owned 8 (u.regs.rsp.toBitVec - 8)|emp}@
+
+def supplied (orig : MachineData) (s : MachineState) : Prop :=
+  s.pc = code.toExecutable.addrOf @pc:drive_resume@ ∧
+  s.data.regs.@{rsp|SP}@.toBitVec = orig.regs.@{rsp|SP}@.toBitVec ∧
+  @{s.data.df = false ∧|}@
+  SavedRegs orig {s.data with regs := {s.data.regs with @{r12 := orig.regs.r12|X20 := orig.regs.X20}@}} ∧
+  s.data.regs.@{r12|X20}@.toBitVec = f ∧
+  (scratch s.data ⋆ (c.response q f h n i.output ⋆ (i.source c f ⋆ R))) s.data.dmem
+
+/-- After an expansion, the controller reads the unfiltered model row,
+checks the available capacity, calls the filter and updates the precise
+frame that asked for successors. The postcondition is the DFS response. -/
+theorem linked_supply (room : n + i.xs.length ≤ c.capacity)
+    (u : MachineData) (ctx : u.regs.@CTX@.toBitVec = c.pass)
+    @{(align : u.regs.rsp.toBitVec.toNat % 16 = 0) (df : u.df = false)|(align : EntryAligned u)}@
+    (mem : (scratch u ⋆ i.start c q f h n R) u.dmem) :
+    Eventually (step1 code.toExecutable) (supplied c i q f h n R u)
+      ⟨u, code.toExecutable.addrOf @pc:drive_supply@⟩ := by
+  have cap : c.capacity < 2^60 := c.d.edges
+  have short : i.xs.length < 2^64 := by omega
+  have data : i.start c q f h n (scratch u ⋆ R) u.dmem := by
+    rw [Input.start,sep_comm_l _ (scratch u),sep_comm_l _ (scratch u)]
+    exact mem
+  obtain ⟨⟨_,ptr⟩,⟨_,len⟩,⟨_,edge⟩,⟨_,label⟩,⟨_,gen⟩,⟨_,free⟩⟩ := i.read c q f h n _ data
+  obtain ⟨slots,size,ready⟩ := i.prepare c q f h n _ data
+  have before : (scratch u ⋆ i.ready c q f h n R slots) u.dmem := by
+    rw [Input.ready,Input.rest] at ready
+    repeat rw [sep_comm_l _ (scratch u)] at ready
+    exact ready
+  have ample : i.output.val.1.size ≤ slots.length := Nat.le_trans i.size (by omega)
+  have filter := (Restriction.linked_filter i.member c.ptr i.keys i.unique i.gen i.tag i.test
+    i.opts i.xs slots i.covered short i.ptr (c.edge n) (c.label n) (i.rest c q f h n R)
+    (code.toExecutable.addrOf @pc:drive_supply+@{10|11}@@) ample).2
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at filter
+  @{obtain ⟨bs, bytes, stack⟩ := Owned.elim before|rw [scratch,emp_sep] at before}@
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx]; exact ptr
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx]; exact len
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx]; exact edge
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx]; exact label
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx]; exact gen
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx]; exact free
+  case h_len => exact Int.toBytes_length _ _
+  kstep @{2|3}@
+  tactic =>
+  rename_i delta @FLAGS@
+  have ok : ¬ @{delta.msb|(delta != 0)}@ = true := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,Arena.free,
+      @{BitVec.msb_eq_decide|← BitVec.toNat_inj}@,BitVec.toNat_sub,Nat.shiftRight_eq_div_pow]
+    omega
+  simp only [Bool.eq_false_iff.mpr ok, Bool.false_eq_true, ite_false]
+  sym only =>
+  kstep 1
+  @{case h_mem => tactic => simp (config := {zetaDelta := true}); exact stack|}@
+  @{case h_len => exact bytes|}@
+  kstep 0
+  tactic =>
+  refine eventually_trans _ _ _ _ (embed_queue _ _ (filter _ ?_)) ?_
+  · refine ⟨⟨?_, @{df|?_}@, ?_⟩, ?_, ?_, ?_, ?_, ?_⟩
+    · @{simp (config := {zetaDelta := true}) [BitVec.toNat_sub]; simp at align; omega|exact align}@
+    @{|· simp (config := {zetaDelta := true})}@
+    · simp (config := {zetaDelta := true}) [Owned.zero, emp_sep]
+      @{exact Mem.storeInt_sep _ 8 _ _ _ ⟨stack, bytes⟩ _|exact before}@
+    all_goals simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  rintro ⟨s,pc⟩ ⟨atPC,⟨sp,@{direction,|}@ saved,out⟩,count⟩
+  dsimp only at atPC count
+  subst pc
+  simp (config := {zetaDelta := true}) [Owned.zero,emp_sep] at sp out
+  @{rw [BitVec.sub_add_cancel] at sp|}@
+  have p : s.regs.@CTX@.toBitVec = c.pass := by
+    have same : s.regs.@CTX@ = u.regs.@CTX@ := saved.1
+    rw [same,ctx]
+  change s.regs.@FST@.toBitVec = BitVec.ofNat 64 i.output.val.1.size at count
+  have result : (scratch s ⋆ i.filled c q f h n R slots) s.dmem := by
+    @{rw [scratch,sp]|rw [scratch,emp_sep]}@
+    exact out
+  have finish : i.filled c q f h n (scratch s ⋆ R) slots s.dmem := by
+    rw [Input.filled,Input.rest]
+    repeat rw [sep_comm_l _ (scratch s)]
+    exact result
+  obtain ⟨⟨_,top⟩,⟨_,dst⟩,after⟩ := i.finish c q f h n _ size finish
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [p]; exact top
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]; exact dst
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  tactic =>
+  refine .done _ ⟨rfl,sp,@{direction,|}@ ?_,?_,?_⟩
+  · exact @{⟨saved.1,saved.2.1,rfl,saved.2.2.2⟩|⟨saved.1,rfl,saved.2.2⟩}@
+  · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  · rw [sep_comm_l _ (scratch s),sep_comm_l _ (scratch s)] at after
+    simpa (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,count,write,scratch] using after
+
+open Lean in
+run_meta do
+  for decl in [``linked_supply,``Input.unrestricted,``Input.restricted] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Driver

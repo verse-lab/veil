@@ -1,0 +1,95 @@
+module
+
+public import BoundaryProof
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.X64
+open GenericLasso.Interned.Boundary GenericLace.Native PassImage
+open Kraken.X64 Kraken.X64.SysV Kraken.X64.Stack Std.ExtHashMap
+
+/-- State invariant internal to a pass. The current frame can change
+when traversing the DFS stack, but the ABI save area is fixed. -/
+structure Inside (t : MachineData) (_ra : Int64) (p f : W) (s : MachineData) : Prop where
+  sp : s.regs.rsp.toBitVec = t.regs.rsp.toBitVec - 24
+  align : s.regs.rsp.toBitVec.toNat % 16 = 0
+  df : s.df = false
+  ctx : s.regs.rbx.toBitVec = p
+  top : s.regs.r12.toBitVec = f
+  saved : s.regs.rbp = t.regs.rbp ∧ s.regs.r13 = t.regs.r13 ∧
+          s.regs.r14 = t.regs.r14 ∧ s.regs.r15 = t.regs.r15
+
+def spill (s : MachineData) := Owned 8 (s.regs.rsp.toBitVec - 8)
+
+def saveArea (t : MachineData) (ra : Int64) (p phase top : W) :=
+  let sp := t.regs.rsp.toBitVec
+  wordAt (sp - 24) t.regs.rbx.toBitVec ⋆
+  (wordAt (sp - 16) t.regs.r12.toBitVec ⋆
+    (Owned 8 (sp - 8) ⋆ (RetCell ra sp ⋆ header p phase top)))
+
+variable {t s u : MachineData} {ra : Int64} {p phase top f : W} {R : Mem 64 → Prop}
+
+theorem inside_iff :
+    Active t ra p phase top f R s ↔ Inside t ra p f s ∧
+      (spill s ⋆ (saveArea t ra p phase top ⋆ R)) s.dmem := by
+  constructor
+  · rintro ⟨sp, align, df, hp, hf, bp, r13, r14, r15, mem⟩
+    refine ⟨⟨sp, align, df, hp, hf, bp, r13, r14, r15⟩, ?_⟩
+    simpa only [spill, saveArea, stack, sp, BitVec.sub_sub, show (24 : W) + 8 = 32 by rfl, sep_assoc] using mem
+  · rintro ⟨⟨sp, align, df, hp, hf, bp, r13, r14, r15⟩, mem⟩
+    refine ⟨sp, align, df, hp, hf, bp, r13, r14, r15, ?_⟩
+    simpa only [spill, saveArea, stack, sp, BitVec.sub_sub, show (24 : W) + 8 = 32 by rfl, sep_assoc] using mem
+
+theorem Inside.savedRegs (h : Inside t ra p f s) (regs : SavedRegs s u)
+    (sp : u.regs.rsp.toBitVec = s.regs.rsp.toBitVec) (df : u.df = false) :
+    Inside t ra p f u := by
+  obtain ⟨bx, bp, r12, r13, r14, r15⟩ := regs
+  refine ⟨sp.trans h.sp, by rw [sp]; exact h.align, df, by rw [bx]; exact h.ctx,
+    by rw [r12]; exact h.top, ?_⟩
+  rw [bp, r13, r14, r15]
+  exact h.saved
+
+theorem Inside.frame (h : Inside t ra p f s) (fr : GenericLace.Native.X64.frame s u) :
+    Inside t ra p f u :=
+  h.savedRegs fr.2.2 (by rw [fr.1]) (fr.2.1.trans h.df)
+
+theorem Inside.noCall (h : Inside t ra p f s) (regs : SavedRegs s u)
+    (sp : u.regs.rsp = s.regs.rsp) (df : u.df = s.df) :
+    Inside t ra p f u :=
+  h.frame ⟨sp, df, regs⟩
+
+theorem Inside.reframe (h : Inside t ra p f s) (sp : u.regs.rsp = s.regs.rsp) (df : u.df = s.df)
+    (regs : SavedRegs s {u with regs := {u.regs with r12 := s.regs.r12}})
+    {g : W} (top : u.regs.r12.toBitVec = g) : Inside t ra p g u := by
+  have kept := h.noCall regs sp df
+  exact ⟨kept.sp, kept.align, kept.df, kept.ctx, top, kept.saved⟩
+
+theorem Inside.rewind (h : Inside t ra p f s) {g : W}
+    (rewound : u.regs.rsp.toBitVec = s.regs.rsp.toBitVec ∧ u.df = false ∧
+      u.regs.r12.toBitVec = g ∧ SavedRegs s {u with regs := {u.regs with r12 := s.regs.r12}}) :
+    Inside t ra p g u := by
+  obtain ⟨sp, df, top, regs⟩ := rewound
+  have kept := h.savedRegs regs sp df
+  exact ⟨kept.sp, kept.align, kept.df, kept.ctx, top, kept.saved⟩
+
+theorem Inside.spill_eq {g : W} (h : Inside t ra p f s) (h' : Inside t ra p g u) :
+    spill u = spill s := by rw [spill, spill, h.sp, h'.sp]
+
+theorem Inside.ready {Q : Prop} (h : Inside t ra p f s) (more : Q) :
+    s.regs.rsp.toBitVec.toNat % 16 = 0 ∧ s.df = false ∧ Q :=
+  ⟨h.align, h.df, more⟩
+
+theorem Inside.afterCall {Q : Prop} (h : Inside t ra p f s)
+    (out : SavedRegs s u ∧ u.regs.rsp.toBitVec = s.regs.rsp.toBitVec ∧ u.df = false ∧ Q) :
+    Inside t ra p f u ∧ Q := by
+  obtain ⟨regs, sp, df, rest⟩ := out
+  exact ⟨h.savedRegs regs sp df, rest⟩
+
+theorem Inside.afterNoCall {Q : Prop} (h : Inside t ra p f s)
+    (out : SavedRegs s u ∧ u.regs.rsp = s.regs.rsp ∧ u.df = s.df ∧ Q) :
+    Inside t ra p f u ∧ Q := by
+  obtain ⟨regs, sp, df, rest⟩ := out
+  exact ⟨h.noCall regs sp df, rest⟩
+
+end GenericLasso.Interned.X64

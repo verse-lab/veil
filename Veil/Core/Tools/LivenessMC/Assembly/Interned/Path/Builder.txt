@@ -1,0 +1,143 @@
+# The first call starts stitching. A PROBE or EXPAND return requests
+# the selected component row for the vertex stored in source.
+lasso_reconstruct:
+enter
+mov P A
+load F P top
+load X P phase
+eq X 1 probe
+eq X 2 expand
+initial:
+mov F 0
+missing:
+mov C 0
+mov D 0
+stitch:
+mov A P
+add A 88
+mov B F
+call stitch
+after_stitch:
+eq R 0 full
+mov F R
+load E P 40
+load G P 48
+add G 1
+store P 48 G
+load X P 56
+store P 144 X
+store P 152 X
+store P 160 X
+mov D 0
+store P 168 D
+eq F 1 all
+# The source and two mark words start the control record. This
+# prefix is also the single seed row for every connector and seek.
+mov A P
+add A 88
+mov B 1
+jmp bfs
+all:
+load A P 72
+load B P 80
+bfs:
+mov C P
+add C 144
+call bfs
+after_bfs:
+eq R 1 test
+eq R 2 more
+eq R 3 found
+# A failed connector emits its singleton fallback. A seek or
+# first-edge miss has no path and ends the stitching route.
+eq F 1 missing
+eq F 2 missing
+mov A 0
+jmp emit
+
+test:
+load X P 168
+load E X 0
+eq F 3 first
+eq F 4 anchor
+store P 24 E
+mov R 1
+jmp return
+first:
+load G P 120
+jmp equal
+anchor:
+load G P 64
+equal:
+mov A 0
+mov B 0
+mov C 0
+mov D 0
+jmp match
+probe:
+load A P 8
+load B P 16
+load C P 96
+load D P 104
+mov E 0
+mov G 0
+eq F 1 match
+load E P 24
+match:
+call probe
+after_match:
+store P 176 S
+mov B R
+mov A 0
+mov D 1
+jmp bfs
+
+more:
+eq F 1 skip
+load X P 144
+load E X 0
+store P 24 E
+mov R 2
+jmp return
+skip:
+# All SCC vertices were already probed in encounter order.
+mov A 0
+mov B 0
+jmp row
+expand:
+load A P 8
+load B P 16
+row:
+load E P 40
+load G P 48
+mov D 2
+jmp bfs
+
+found:
+eq F 1 chosen
+load A P 168
+emit:
+load B P 112
+load C P 88
+call emit
+after_emit:
+mov C S
+mov D 0
+ne F 2 stitch
+load D P 176
+jmp stitch
+chosen:
+load C P 24
+load X P 176
+load D X 0
+jmp stitch
+
+full:
+mov R 4
+jmp return
+empty:
+mov R 0
+return:
+store P top F
+store P phase R
+leave

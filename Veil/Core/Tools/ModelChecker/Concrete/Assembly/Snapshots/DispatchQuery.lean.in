@@ -1,0 +1,209 @@
+module
+
+public import DispatchLink
+import all Kraken.Separation
+import Lean
+
+@[expose] public section
+
+namespace GenericLace.Native.Snapshots.@ISA@.Dispatch
+open GenericLace.Native.@ISA@
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+theorem Connected.linked {src : Program} [wf : Kraken.WellFormedLayout (prog src)]
+    (h : Connected src) {model : Program} (eq : src = bridge ++ model) :
+    @Linked model (eq ▸ wf) := by
+  obtain ⟨suffix,other,link⟩ := h
+  have same := List.append_cancel_left (other.symm.trans eq)
+  subst suffix
+  exact link
+
+private theorem focus_nodes {x : Node} {xs : List Node} (hx : x ∈ xs) :
+    ∃ G, nodes xs = dataAt x.ptr x.data ⋆ G := by
+  induction xs with
+  | nil => contradiction
+  | cons y ys ih =>
+    rw [nodes]
+    rcases List.mem_cons.mp hx with rfl | inTail
+    · repeat rw [sep_comm_l _ (dataAt _ _)]
+      exact ⟨_,rfl⟩
+    obtain ⟨G,rest⟩ := ih inTail
+    rw [rest,sep_comm_l (dataAt y.ptr y.data) (dataAt x.ptr x.data),
+      sep_comm_l (wordAt (y.ptr+16) y.key) (dataAt x.ptr x.data),sep_comm_l]
+    exact ⟨_,rfl⟩
+
+private theorem focus_buckets {d : Table} {bs : List W} {x : Node} {xs : List Node}
+    (hx : x ∈ xs) (hb : bucket d x.data ∈ bs) :
+    ∃ G, bucketsAt d xs bs = dataAt x.ptr x.data ⋆ G := by
+  induction bs with
+  | nil => contradiction
+  | cons b bs ih =>
+    rw [bucketsAt]
+    rcases List.mem_cons.mp hb with rfl | inTail
+    · obtain ⟨G,eq⟩ := focus_nodes (show x ∈ chain d (bucket d x.data) xs by simp [chain,hx])
+      rw [eq,sep_assoc,sep_comm_l]
+      exact ⟨_,rfl⟩
+    obtain ⟨G,rest⟩ := ih inTail
+    rw [rest]
+    repeat rw [sep_comm_l _ (dataAt _ _)]
+    exact ⟨_,rfl⟩
+
+theorem focus_parent {d : Table} {bs : List W} {x : Node} {xs : List Node}
+    (hx : x ∈ xs) (hb : bucket d x.data ∈ bs) (free : List W) :
+    ∃ G, tableAt d bs xs free = dataAt x.ptr x.data ⋆ G := by
+  obtain ⟨G,rest⟩ := focus_buckets hx hb
+  rw [tableAt,rest,sep_assoc (dataAt _ _)]
+  repeat rw [sep_comm_l _ (dataAt _ _)]
+  exact ⟨_,rfl⟩
+
+inductive Response where
+  | rejected
+  | done
+  | edge (ys : Payload)
+
+structure Query where
+  orig : MachineData
+  v : V
+  i : W
+  r : Runtime
+  d : Table
+  bs : List W
+  xs : List Node
+  free : List W
+  x : Node
+  link : W
+  key : W
+
+namespace Query
+
+variable (q : Query)
+
+def candidate :=
+  wordAt (q.r.candidate+8) q.link ⋆ wordAt (q.r.candidate+16) q.key
+
+def table := tableAt q.d q.bs q.xs q.free
+
+def stores : Response → Heap
+  | .edge ys => after q.d q.bs q.xs q.free q.r.candidate q.link q.key ys
+  | _ => q.candidate ⋆ q.table
+
+def result : Response → W
+  | .rejected => 1
+  | .done => 0
+  | .edge ys => Snapshots.answer q.d q.xs ys
+
+def runtime : Response → Runtime
+  | .edge ys => recorded q.r q.xs ys
+  | _ => q.r
+
+def enough : Response → Prop
+  | .edge ys => Room q.r q.d q.bs q.xs q.free ys
+  | _ => True
+
+def start (scratch : Scratch) (old : W) (input F : Heap) : Heap :=
+  pending q.v q.r scratch old q.d q.bs q.xs q.free
+    (returnSlot q.orig ⋆ (q.candidate ⋆ (input ⋆ F)))
+
+def finish (out : Response) (output F : Heap) : Heap :=
+  emission q.orig q.v q.x.key q.i (q.runtime out) q.x.ptr (q.stores out)
+    (wordAt q.v.base q.r.ptr ⋆ (output ⋆ F))
+
+def frame (G : Heap) : Heap :=
+  (saving q.orig q.v q.x.key q.i).heap q.r.ptr ⋆ (q.r.heap q.x.ptr ⋆
+    (wordAt q.v.base q.r.ptr ⋆ (q.candidate ⋆ G)))
+
+def supplied (input G : Heap) :=
+  returnSlot q.orig ⋆ (q.frame G ⋆ (dataAt q.x.ptr q.x.data ⋆ input))
+
+def written (out : Response) (output G : Heap) :=
+  q.supplied (match out with
+    | .edge ys => dataAt q.r.candidate ys ⋆ output
+    | _ => output) G
+
+def pc : Response → Nat
+  | .rejected => @pc:model_bad@
+  | .done => @pc:model_done@
+  | .edge _ => @pc:model_emit@
+
+variable (model : Program) [Kraken.WellFormedLayout (prog (bridge ++ model))]
+local notation "image" => prog (bridge ++ model)
+
+/-- The model owns its input, the parent payload, and the supplied
+return slot. It can read the saved FIFO words and runtime pointers, and
+must preserve the unknown disjoint frame. Only an edge transfers a new
+payload to the interner. -/
+def Executes (input : Heap) (out : Response) (output : Heap) :=
+  ∀ G m t, q.supplied input G m → Request model q.orig q.r q.x.ptr q.i m t →
+    Eventually (step1 (image).toExecutable)
+      (fun u => u.pc = (image).toExecutable.addrOf (pc out) ∧
+        Active q.orig u.data q.r.ptr ∧ q.written out output G u.data.dmem) t
+
+def Completed (out : Response) (output F : Heap) (u : MachineState) :=
+  ∃ m, (driver (bridge ++ model) q.orig).accept q.v q.x.key q.i (q.result out) m u ∧
+    q.finish out output F m
+
+private theorem supplied_eq (input G F : Heap) (h : q.table = dataAt q.x.ptr q.x.data ⋆ G) :
+    q.start (saving q.orig q.v q.x.key q.i) q.x.ptr input F = q.supplied input (G ⋆ F) := by
+  unfold table at h
+  simp only [start,pending,h,supplied,frame]
+  ac_rfl
+
+private theorem written_eq (out : Response) (output G F : Heap)
+    (h : q.table = dataAt q.x.ptr q.x.data ⋆ G) :
+    q.written out output (G ⋆ F) =
+      emission q.orig q.v q.x.key q.i q.r q.x.ptr
+        (match out with
+        | .edge ys => staged q.d q.bs q.xs q.free q.r.candidate q.link q.key ys
+        | _ => q.candidate ⋆ q.table)
+        (wordAt q.v.base q.r.ptr ⋆ (output ⋆ F)) := by
+  unfold table at h
+  cases out <;> simp only [written,supplied,frame,emission,staged,table,h,candidateAt,candidate]
+  all_goals ac_rfl
+
+/-- A complete FIFO request and reply, including the lookup of the
+actual parent in the interner, model execution, optional interning of
+the result, and restoration of all live FIFO registers. -/
+theorem run (linked : Linked model) (ready : CallReady q.orig)
+    (addr : q.r.table = q.d.addr) (member : q.x ∈ q.xs)
+    (used : bucket q.d q.x.data ∈ q.bs)
+    {input output F : Heap} {out : Response} (room : q.enough out)
+    (execute : q.Executes model input out output)
+    {scratch : Scratch} {old : W} {m : Mem 64} {s : MachineState}
+    (ask : (driver (bridge ++ model) q.orig).ask q.v q.x.key q.i m s)
+    (mem : q.start scratch old input F m) :
+    Eventually (step1 (image).toExecutable) (q.Completed model out output F) s := by
+  obtain ⟨G,eq⟩ := focus_parent member used q.free
+  refine eventually_trans _ _ _ _ (enter model ask mem addr member) ?_
+  rintro t ⟨m,req,stored⟩
+  have supplied := (q.supplied_eq input G F eq) ▸
+    (show q.start (saving q.orig q.v q.x.key q.i) q.x.ptr input F m from stored)
+  refine eventually_trans _ _ _ _ (execute _ _ _ supplied req) ?_
+  rintro ⟨u,pc⟩ ⟨here,active,written⟩
+  dsimp only at here active written
+  subst pc
+  rw [q.written_eq out output G F eq] at written
+  cases out with
+  | edge ys => exact emit model linked ready active room written
+  | rejected | done =>
+    have saved := written
+    unfold emission at saved
+    repeat rw [sep_comm_l _ (Scratch.heap _ _)] at saved
+    have state := saved_of_heap saved
+    first
+    | refine eventually_weaken _ _ _ _ ?_ (bad model active state)
+    | refine eventually_weaken _ _ _ _ ?_ (done model active state)
+    exact fun _ ret => ⟨_,ret,written⟩
+
+end Query
+
+end GenericLace.Native.Snapshots.@ISA@.Dispatch
+
+open Lean in
+run_meta do
+  let used ← collectAxioms ``GenericLace.Native.Snapshots.@ISA@.Dispatch.Query.run
+  unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+    throwError "Unexpected axioms in Query.run: {used}"
+  IO.println s!"@ISA@ Query.run uses {used}"

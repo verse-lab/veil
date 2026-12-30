@@ -1,0 +1,70 @@
+module
+
+public import Handoff
+public import SingleImage
+import Kraken.@CPU@.OmniSemantics
+import Lean
+
+/-! The two fairness routes and witness controller share an executable.
+Both routines are label-closed and use their actual linked addresses. -/
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Linked
+open Kraken.@CPU@
+set_option maxHeartbeats 32000000
+set_option maxRecDepth 32768
+attribute [local instance] SingleImage.layout HandoffImage.layout DijkstraImage.layout
+
+@[instance_reducible] def singleLayout :
+    Kraken.WellFormedLayout (HandoffImage.code ++ DijkstraImage.code) :=
+  SingleImage.layout
+
+theorem handoff_executable :
+    (singleLayout.take HandoffImage.code).toLayout.apply HandoffImage.code =
+      HandoffImage.code.toExecutable := by
+  refine sameExecutable (singleLayout.take HandoffImage.code).toLayout HandoffImage.layout.toLayout rfl ?_
+  intro i hi
+  change SingleImage.width i = HandoffImage.width i
+  @{change i < @SPLIT@ at hi
+  unfold SingleImage.width
+  exact ite_eq_left hi|rfl}@
+
+theorem cross_layout :
+    singleLayout.drop HandoffImage.code = DijkstraImage.layout := by
+  refine LinkedSize.drop_eq singleLayout DijkstraImage.layout (by decide +kernel) ?_
+  @{funext i
+  change SingleImage.width (i + @SPLIT@) = DijkstraImage.width i
+  unfold SingleImage.width
+  rw [ite_eq_right (Nat.not_lt.mpr (Nat.le_add_left _ _)), Nat.add_sub_cancel]|rfl}@
+
+theorem linked_single_image :
+    SingleImage.code = HandoffImage.code ++ DijkstraImage.code ∧
+    encoding SingleImage.code = some SingleImage.bytes ∧
+    SingleImage.bytes = HandoffImage.bytes ++ DijkstraImage.bytes :=
+  ⟨rfl,SingleImage.encoded,rfl⟩
+
+theorem embed_handoff (post : MachineState → Prop) (s : MachineState)
+    (h : Eventually (step1 HandoffImage.code.toExecutable) post s) :
+    Eventually (step1 SingleImage.code.toExecutable) post s := by
+  exact @Eventually.append_left HandoffImage.code DijkstraImage.code singleLayout
+    (by decide +kernel) post s
+    (Eq.mp (congrArg (fun e => Eventually (step1 e) post s) handoff_executable.symm) h)
+
+theorem embed_cross (post : MachineState → Prop) (s : MachineState)
+    (h : Eventually (step1 DijkstraImage.code.toExecutable) post s) :
+    Eventually (step1 SingleImage.code.toExecutable) post s := by
+  refine @Eventually.append_right HandoffImage.code DijkstraImage.code singleLayout
+    (by decide +kernel) post s ?_
+  rw [cross_layout]
+  exact h
+
+open Lean in
+run_meta do
+  for decl in [``linked_single_image,``embed_handoff,``embed_cross] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext,``Classical.choice,``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Linked

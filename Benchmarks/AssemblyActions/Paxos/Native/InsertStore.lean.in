@@ -1,0 +1,132 @@
+module
+
+public import InsertCompare
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.InsertRun
+open GenericLace.Native Insertion InsertImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {s : MachineData} {b : Cursor} {m : Mem 64} {t : MachineState}
+
+theorem store {p : W} {x : Row} (can : Transfer p b.dst x m)
+    (h : At s b m @pc:insert_store@ t) (ptr : t.data.regs.@R5@.toBitVec = p) :
+    Run t (At s {b with dst:=b.dst+40} (put b.dst x m) @pc:insert_loop@) := by
+  rcases t with ⟨a,pc⟩
+  rcases h with ⟨here,hm,fr,hp,hn,ht,hd,pend⟩
+  dsimp only at here hm hd ptr
+  subst pc m
+  obtain ⟨⟨_,⟨_,w0⟩,⟨_,w1⟩,⟨_,w2⟩,⟨_,w3⟩,⟨_,w4⟩⟩,
+    ⟨_,r0⟩,⟨_,r1⟩,⟨_,r2⟩,⟨_,r3⟩,⟨_,r4⟩⟩ := can
+  unfold Run
+  sym only =>
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hd,ptr,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact r0
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hd,ptr,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact w0
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hd,ptr,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact r1
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hd,ptr,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact w1
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hd,ptr,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact r2
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hd,ptr,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact w2
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hd,ptr,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact r3
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hd,ptr,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact w3
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hd,ptr,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact r4
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hd,ptr,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact w4
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  refine .done _ ⟨rfl,?_,fr,hp,hn,ht,?_,pend⟩
+  all_goals simp (config := {zetaDelta := true})
+    [hd,put,write,BitVec.ofInt_ofBytes_toBytes 64 8 rfl@{, BitVec.add_comm|}@]
+
+theorem emit {op : Row} (can : Transfer b.ptr b.dst op m)
+    (h : At s b m @pc:insert_new@ t) :
+    Run t (At s {b with dst:=b.dst+40, pending:=false} (put b.dst op m) @pc:insert_loop@) := by
+  rcases t with ⟨a,pc⟩
+  rcases h with ⟨here,hm,fr,hp,hn,ht,hd,pend⟩
+  dsimp only at here hm ht
+  subst pc m
+  unfold Run
+  sym only => kstep 3; tactic =>
+  refine store (b:={b with pending:=false}) can ⟨rfl,rfl,fr,hp,hn,ht,hd,rfl⟩ ?_
+  simpa (config := {zetaDelta := true}) using ht
+
+theorem advance {x : Row} (n : Nat) (count : b.count = n+1)
+    (can : Transfer b.src b.dst x m) (h : At s b m @pc:insert_copy@ t) :
+    Run t (At s ⟨b.src+40,b.ptr,b.dst+40,n,b.pending⟩ (put b.dst x m) @pc:insert_loop@) := by
+  rcases t with ⟨a,pc⟩
+  rcases h with ⟨here,hm,fr,hp,hn,ht,hd,pend⟩
+  dsimp only at here hm hp hn
+  subst pc m
+  unfold Run
+  sym only => kstep 3; tactic =>
+  refine store (b:={b with count:=n, src:=b.src+40}) can ⟨rfl,rfl,fr,?_,?_,ht,hd,pend⟩ ?_
+  all_goals simp (config := {zetaDelta := true}) [hp@{, BitVec.add_comm|}@]
+  rw [hn,count]
+  exact PaxosNative.pred _
+
+theorem copy {x : Row} (n : Nat) (count : b.count = n+1)
+    (how : Ordering) (no : how ≠ .lt) (pending : how = .gt → b.pending = true)
+    (can : Transfer b.src b.dst x m) (h : At s b m (branch how) t) :
+    Run t (At s ⟨b.src+40,b.ptr,b.dst+40,n,decide (how = .gt)⟩
+      (put b.dst x m) @pc:insert_loop@) := by
+  cases how with
+  | lt => contradiction
+  | gt =>
+    have yes := pending rfl
+    simpa only [yes,decide_true] using advance n count can h
+  | eq =>
+    rcases t with ⟨a,pc⟩
+    rcases h with ⟨here,hm,fr,hp,hn,ht,hd,pend⟩
+    dsimp only [branch] at here hm
+    subst pc m
+    unfold Run
+    sym only => kstep 1; tactic =>
+    exact advance (b:={b with pending:=false}) n count can ⟨rfl,rfl,fr,hp,hn,ht,hd,rfl⟩
+
+end PaxosNative.@ISA@.InsertRun

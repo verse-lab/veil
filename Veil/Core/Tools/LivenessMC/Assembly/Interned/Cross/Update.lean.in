@@ -1,0 +1,203 @@
+module
+
+public import RootMemory
+public import DijkstraImage
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Cross
+open GenericLace.Native DijkstraImage GenericLasso.Interned.Cross.RootStack Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 8000000
+set_option maxRecDepth 16384
+attribute [local instance] DijkstraImage.layout
+
+private def Scanning (a : MachineData) (idx : Nat) (base target full p bits : W) (m : Mem 64)
+    (s : MachineState) : Prop :=
+  s.pc = code.toExecutable.addrOf idx ∧ s.data.dmem = m ∧
+  GenericLace.Native.@ARCH@.frame a s.data ∧
+  s.data.regs.@{rdi|X9}@.toBitVec = base ∧ s.data.regs.@LOW@.toBitVec = target ∧
+  s.data.regs.@{r8|X4}@.toBitVec = full ∧ s.data.regs.@FST@.toBitVec = p ∧
+  s.data.regs.@ALIVE@.toBitVec = bits
+
+private theorem shifted (x : W) : (x >>> 63 ≠ 0) ↔ x.msb = true := by
+  simp [← BitVec.toNat_inj, Nat.shiftRight_eq_div_pow, BitVec.msb_eq_decide]
+
+private theorem scan (a : MachineData) (full : W) {base target p bits q acc : W} {m : Mem 64}
+    (steps : Fold base target m p bits q acc) :
+    ∀ s, Scanning a @pc:cross_fold@ base target full p bits m s →
+      Eventually (step1 code.toExecutable)
+        (Scanning a @pc:cross_keep@ base target full q acc m) s := by
+  induction steps with
+  | @last p bits acc mask first =>
+    rintro ⟨u,pc⟩ ⟨hpc, hm, fr, hb, ht, hf, hp, hk⟩
+    dsimp only at hpc hm hb hp hk
+    subst pc m
+    obtain ⟨_,src⟩ := mask
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact src
+    case h_len => exact Int.toBytes_length _ _
+    kstep 3
+    tactic =>
+    rename_i v @FLAGS@
+    simp only [show (v == @ZERO@) = true by simp (config := {zetaDelta := true}) [hb,hp,first@BV@], ite_true]
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl,rfl,fr,hb,ht,hf,hp,?_⟩
+    simp (config := {zetaDelta := true}) [hk,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  | @keep p bits acc root mask ne pos stop =>
+    rintro ⟨u,pc⟩ ⟨hpc, hm, fr, hb, ht, hf, hp, hk⟩
+    dsimp only at hpc hm hb ht hp hk
+    subst pc m
+    obtain ⟨_,src⟩ := mask
+    obtain ⟨_,head⟩ := pos
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact src
+    case h_len => exact Int.toBytes_length _ _
+    kstep 3
+    tactic =>
+    rename_i v @FLAGS@
+    simp only [show (v == @ZERO@) = false by simp (config := {zetaDelta := true}) [hb,hp,ne,BitVec.sub_eq_iff_eq_add@BV@], Bool.false_eq_true, ite_false]
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact head
+    case h_len => exact Int.toBytes_length _ _
+    kstep @{2|3}@
+    tactic =>
+    rename_i w @FLAGS@
+    have cond : @{w.msb|(w != 0)}@ = true ↔ (target - root).msb = true := by
+      simp (config := {zetaDelta := true}) [ht,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+      @{|exact shifted _}@
+    simp only [cond, stop, Bool.false_eq_true,ite_false]
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl,rfl,fr,hb,ht,hf,hp,?_⟩
+    simp (config := {zetaDelta := true}) [hk,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  | @more p bits acc root entry q k mask ne pos again incoming rest ih =>
+    rintro ⟨u,pc⟩ ⟨hpc, hm, fr, hb, ht, hf, hp, hk⟩
+    dsimp only at hpc hm hb ht hp hk
+    subst pc m
+    unfold List.toExecutable at ih
+    obtain ⟨_,src⟩ := mask
+    obtain ⟨_,head⟩ := pos
+    obtain ⟨_,edge⟩ := incoming
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact src
+    case h_len => exact Int.toBytes_length _ _
+    kstep 3
+    tactic =>
+    rename_i v @FLAGS@
+    simp only [show (v == @ZERO@) = false by simp (config := {zetaDelta := true}) [hb,hp,ne,BitVec.sub_eq_iff_eq_add@BV@], Bool.false_eq_true, ite_false]
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact head
+    case h_len => exact Int.toBytes_length _ _
+    kstep @{2|3}@
+    tactic =>
+    rename_i w @FLAGS@
+    have cond : @{w.msb|(w != 0)}@ = true ↔ (target - root).msb = true := by
+      simp (config := {zetaDelta := true}) [ht,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+      @{|exact shifted _}@
+    simp only [cond, again, ite_true]
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact edge
+    case h_len => exact Int.toBytes_length _ _
+    kstep 3
+    tactic =>
+    refine ih _ ⟨rfl,rfl,fr,hb,ht,hf,?_,?_⟩
+    · simp (config := {zetaDelta := true}) [hp]
+    · simp (config := {zetaDelta := true}) [hk,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+
+/-- The nonempty open-root stack is scanned down to the first enclosing
+candidate, then its accumulator is updated. The return pair is the new
+stack pointer and the immediate Dijkstra acceptance flag. -/
+theorem linked_update (base : W) (target bits full cap : Nat) (rs : List RootEntry)
+    (room : cap * 24 < 2 ^ 64) (lt : target < 2 ^ 63) (width : bits < 2 ^ 64)
+    (bound : full < 2 ^ 64) (fit : rs.length ≤ cap)
+    (small : ∀ x ∈ rs, fits x) (ne : rs ≠ []) (R : Mem 64 → Prop) (ra : Int64) :
+    let result := merge target full rs bits
+    encoding code = some bytes ∧
+    CallSpec code "lasso_cross_update" ra
+      (fun t => @ABI@.Call 0 (heap base rs cap ⋆ R) ra t ∧
+        ArgU64 t base ∧ t.regs.@LEN@.toBitVec = top base rs.length ∧
+        t.regs.@LOW@.toBitVec = .ofNat 64 target ∧
+        t.regs.@ALIVE@.toBitVec = .ofNat 64 bits ∧
+        t.regs.@{r8|X4}@.toBitVec = .ofNat 64 full)
+      (fun t u => @ABI@.Ret 0 (heap base result.1 cap ⋆ R) ra t u ∧
+        u.regs.@FST@.toBitVec = top base result.1.length ∧
+        u.regs.@SND@.toBitVec = if result.2 then 1 else 0)
+      (by decide) := by
+  intro result
+  refine ⟨encoded, ?_⟩
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro t ⟨⟨-, @{hdf|hlr}@, mem⟩, hb, hp, ht, hk, hf⟩
+  simp only [Owned.zero, emp_sep] at mem
+  @{rw [sep_comm_l] at mem|}@
+  have nz := top_ne base (Nat.lt_of_le_of_lt (Nat.mul_le_mul_right _ fit) room)
+    (show rs.length ≠ 0 by simpa using ne)
+  cases rs with
+  | nil => contradiction
+  | cons r rs =>
+    change top base (rs.length + 1) ≠ base at nz
+    obtain ⟨q,acc,k,loop,⟨_,cell⟩,ret,flag,post⟩ :=
+      reduce full bound room lt r rs bits width fit small mem
+    change q + 24 = top base result.1.length at ret
+    change (k == BitVec.ofNat 64 full) = result.2 at flag
+    have fr : GenericLace.Native.@ARCH@.frame t t := by
+      simp [GenericLace.Native.@ARCH@.frame, SavedRegs]
+    unfold ArgU64 at hb
+    sym only => kstep @{3|4}@; tactic =>
+    rename_i v @FLAGS@
+    simp only [show (v == @ZERO@) = false by
+      simp (config := {zetaDelta := true}) [hb,hp,nz,BitVec.sub_eq_iff_eq_add@BV@], Bool.false_eq_true, ite_false]
+    sym only => kstep 1; tactic =>
+    refine eventually_trans _ _ _ _
+      (scan t (.ofNat 64 full) loop _ ⟨rfl,rfl,fr,?_,ht,hf,?_,hk⟩) ?_
+    · simp (config := {zetaDelta := true}) [hb]
+    · simp (config := {zetaDelta := true}) [hp,top_next,-BitVec.toNat_add,BitVec.add_sub_cancel]
+    rintro ⟨u,pc⟩ ⟨hpc,hm,⟨sp,@{df|lr}@,saved⟩,_,_,fullReg,cursor,key⟩
+    dsimp only at hpc hm sp fullReg cursor key @{df|lr}@
+    subst pc
+    rw [←hm] at cell post
+    @{rw [sep_comm_l, ←sp] at post|}@
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [cursor]; exact cell
+    case h_len => exact Int.toBytes_length _ _
+    kstep 3
+    tactic =>
+    rename_i w @FLAGS@
+    have cond : (w == @ZERO@) = result.2 := by
+      rw [←flag]
+      apply Bool.eq_iff_iff.mpr
+      simp (config := {zetaDelta := true}) [key,fullReg,BitVec.sub_eq_iff_eq_add@BV@]
+      @{rw [Nat.mod_eq_of_lt bound]|}@
+    simp only [cond]
+    split
+    all_goals
+      sym only =>
+      kstep 2
+      @{case h_mem => tactic => simp (config := {zetaDelta := true}) [cursor,key]; exact post|}@
+      @{case h_len => exact Int.toBytes_length _ _|}@
+      @{kstep 0|}@
+      tactic =>
+      refine .done _ ⟨?_,⟨?_, @{df.trans hdf, saved|saved}@, ?_⟩,?_,?_⟩
+      · @{rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]|simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, lr, hlr]; exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])}@
+      · @{simp (config := {zetaDelta := true}) [sp]|exact congrArg UInt64.toBitVec sp}@
+      · simp only [Owned.zero, emp_sep@{, ←sp|}@]
+        simp (config := {zetaDelta := true}) [cursor,key]
+        @{exact Owned.intro post (Int.toBytes_length _ _)|exact post}@
+      · simp (config := {zetaDelta := true}) [cursor]
+        @{rw [BitVec.add_comm]|}@
+        exact ret
+      · rfl
+
+#print axioms linked_update
+end GenericLasso.Interned.@ARCH@.Cross

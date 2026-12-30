@@ -1,0 +1,134 @@
+module
+
+public import PassFrame
+public import PassBegin
+public import BoundaryPacked
+import all Lasso.InternNat.Check
+import all Lasso.SCC.StreettPruneFastP
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@
+open GenericLace.Native Lasso Lasso.InternNat PassImage Boundary Loop
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {σ : Type u} {L : Type w} {μ : Type x}
+  [BEq σ] [Hashable σ] [Inhabited σ]
+  (c : Arena σ L)
+  (expand : μ → σ → Expansion σ × μ)
+
+abbrev Answer (σ : Type u) (μ : Type x) [BEq σ] [Hashable σ] :=
+  Option (σ × List σ) × StreettAuxF σ × μ
+
+def entry (t : MachineData) : MachineState := ⟨t,code.toExecutable.addrOf @pc:lasso_pass@⟩
+
+def Called (t : MachineData) (ra : Int64) (pass phase frame : W) (body : Loop.Region) :=
+  @ABI@.Call 32 (header pass phase frame ⋆ body) ra t ∧ ArgU64 t pass
+
+/-- The DFS base and the top in the returned header delimit the exact
+stem, including the anchor. The live range similarly delimits the rows.
+Both byte differences fit in one word without modular ambiguity. -/
+structure WitnessBounds (x : Component σ) (a : StreettAuxF σ) (path : List σ)
+    (mem : Mem 64) : Prop where
+  base : Cell (x.pass+24) x.l.dfs mem
+  frames : (x.frame - x.l.dfs).toNat = path.length * 80
+  rows : (Stack.endAt x.l.live x.a.live.size 24 -
+    Stack.endAt x.l.live x.step.pos 24).toNat = a.witness.size * 24
+
+/-- A single pass of the linked program, with arbitrary interleaved model
+and queue callbacks. Every internal step is a Kraken step. Each callback
+requires an actual ABI return, carries the caller's separate storage, and
+must work for every fresh ABI entry satisfying the reply. Both terminal
+returns contain the exact exploration count. The external frame is
+an index, so a callback may replace it on re-entry. The natural number
+tracks retired vertices. Each capture accounts for its entire slice, and
+silent retirements may only increase the count. FOUND also gives a readback
+of the witness rows, the frame walk, and the active restriction bits. -/
+inductive Execution (answer : Answer σ μ) (owned : Loop.Region) :
+    (μ → Array (Candidate σ) → Loop.Region) →
+    μ → Array (Candidate σ) → MachineData → Int64 → Nat → MachineState → Prop where
+  | retire {external m ps t ra n k u} (le : n ≤ k)
+      (rest : Execution answer owned external m ps t ra k u) :
+      Execution answer owned external m ps t ra n u
+  | step {external m ps t ra used u} (post : MachineState → Prop)
+      (run : step1 code.toExecutable u post)
+      (rest : ∀ z, post z → Execution answer owned external m ps t ra used z) :
+      Execution answer owned external m ps t ra used u
+  | empty {external m ps t ra used u} (a : StreettAuxF σ)
+      (exactAnswer : answer = (none,a,m)) (pending : a.pending = ps)
+      (retired : used ≤ a.live.size+a.dead.size)
+      (fits : c.prior+(a.live.size+a.dead.size) < 2^64) (current stop old : W)
+      (ret : Returned t ra c.pass 0 c.dfs (c.exhausted a current stop old
+        ⋆ (owned ⋆ external m ps)) u) :
+      Execution answer owned external m ps t ra used u
+  | found {external m ps t ra used u} (a : StreettAuxF σ) (x : Component σ) (path : List σ)
+      (samePass : x.pass = c.pass) (layout : x.l = c.l)
+      (exactAnswer : answer = (some (x.step.state,(x.step.state::path).reverse),a,m))
+      (pending : a.pending = ps)
+      (retired : used ≤ a.live.size+a.dead.size)
+      (fits : c.prior+(a.live.size+a.dead.size) < 2^64) (tail : Loop.Region)
+      (ret : Returned t ra c.pass 3 x.frame (wordAt (c.pass+152) (.ofNat 64 (c.prior+(a.live.size+a.dead.size)))
+        ⋆ (external m ps ⋆ tail)) u)
+      (stable : ∀ F mem,
+        (wordAt (c.pass+152) (.ofNat 64 (c.prior+(a.live.size+a.dead.size))) ⋆ (F ⋆ tail)) mem →
+          Witness.Readback x a mem ∧ Witness.walk mem c.ptr x.frame (x.step.state::path) ∧
+          Cell (c.pass+136) (.ofNat 64 c.committed) mem ∧ WitnessBounds x a path mem)
+      (readback : Witness.Readback x a u.data.dmem)
+      (stem : Witness.walk u.data.dmem c.ptr x.frame (x.step.state::path)) :
+      Execution answer owned external m ps t ra used u
+  | need {external m ps t ra used u} (q : σ) (known : q ∈ c.d.keys)
+      (frame : W) (height n : Nat) (saved : Loop.Region)
+      (room : n + c.d.degree ≤ c.capacity)
+      (restriction : ∃ T, saved = wordAt (c.pass+136) (.ofNat 64 c.committed) ⋆ T)
+      (ret : Returned t ra c.pass 1 frame
+        (c.request q frame height n ⋆ (saved ⋆ external m ps)) u)
+      (reply : ∀ (nextFrame : μ → Array (Candidate σ) → Loop.Region) t' ra', Called t' ra' c.pass 1 frame
+          (c.response q frame height n (expand m q).1 ⋆ (saved ⋆ nextFrame (expand m q).2 ps)) →
+        Execution answer owned nextFrame (expand m q).2 ps t' ra' used (entry t')) :
+      Execution answer owned external m ps t ra used u
+  | pending {external m ps t ra used u} (x : Component σ)
+      (samePass : x.pass = c.pass) (layout : x.l = c.l)
+      (domain : x.keys = c.d.keys)
+      (valid : x.Valid c.cs.numMarks)
+      (unique : (x.a.live.extract x.step.pos x.a.live.size).toList.Nodup)
+      (present : (sccSetOf x.a.live x.step.pos).isEmpty = false)
+      (prior : x.a.pending = ps)
+      (within : used + (x.a.live.size - x.step.pos) ≤ c.d.keys.length)
+      (mask status : W) (chosen : mask ≠ 0) (failed : status ≠ 0)
+      (saved : Loop.Region)
+      (ret : Returned t ra c.pass 2 x.frame
+        (x.pending.before (c.selection x mask saved) ⋆ external m ps) u)
+      (read : Cell (c.pass+160) mask u.data.dmem)
+      (reply : let next := (Close.resume c.committed x.a x.step mask status).1.pending
+        ∀ (nextFrame : μ → Array (Candidate σ) → Loop.Region) t' ra', Called t' ra' c.pass 2 x.frame
+          (x.pending.before (c.selection x mask saved) ⋆ nextFrame m next) →
+        Execution answer owned nextFrame m next t' ra'
+          (used + (x.a.live.size - x.step.pos)) (entry t')) :
+      Execution answer owned external m ps t ra used u
+
+variable {c expand} {external : μ → Array (Candidate σ) → Loop.Region}
+
+theorem Execution.chain {answer : Answer σ μ} {owned : Loop.Region} {m ps t ra used u} {post : MachineState → Prop}
+    (run : Eventually (step1 code.toExecutable) post u)
+    (after : ∀ z, post z → Execution c expand answer owned external m ps t ra used z) :
+    Execution c expand answer owned external m ps t ra used u := by
+  induction run with
+  | done z hit => exact after z hit
+  | step z mid one _ ih => exact .step mid one ih
+
+omit [Inhabited σ] in
+theorem pending_mask {t ra u} {x : Component σ} {mask : W} {saved F : Loop.Region}
+    (ret : Returned t ra c.pass 2 x.frame (x.pending.before (c.selection x mask saved) ⋆ F) u)
+    (same : x.pass = c.pass) : Cell (c.pass+160) mask u.data.dmem := by
+  obtain ⟨_,⟨_,@DF@ _,mem⟩,_⟩ := ret
+  simp only [Pending.before,Arena.selection,Component.fields,Component.property,Select.inputAt,
+    same,sep_assoc] at mem
+  repeat rw [sep_comm_l _ (wordAt (c.pass+160) _)] at mem
+  exact ⟨_,mem⟩
+
+end GenericLasso.Interned.@ARCH@

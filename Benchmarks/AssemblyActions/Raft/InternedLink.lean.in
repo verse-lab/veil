@@ -1,0 +1,48 @@
+module
+
+public import InternTableLink
+public import StateIntern
+import Lean
+
+@[expose] public section
+
+namespace RaftWords.@ARCH@
+open Veil Raft RaftTimeout GenericLace.Native Std.ExtHashMap InternImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@
+
+set_option synthInstance.maxSize 8192
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+/-- Interning a candidate compares the full Veil state with every stored
+state for the purposes of both the returned ID and the updated table.
+Hash collisions are allowed and equality includes all history fields. -/
+theorem linked_intern {n : Nat} [NeZero n] (d : Snapshots.Table) (bs : List W)
+    (xs : List (Stored n)) (free : List W) (p link old : W) (s : Snapshot n)
+    (nd : bs.Nodup) (used : Snapshots.bucket d (key s) ∈ bs)
+    (endIndex : d.stop = d.next + Snapshots.bytes free)
+    (capacity : free.length * 8 < 2 ^ 64) (short : (key s).length * 8 < 2 ^ 64)
+    (width : ∀ x ∈ xs, x.ptr ≠ 0 ∧ (key x.state).length * 8 < 2 ^ 64)
+    (F : Snapshots.Heap) (ra : Int64) :
+    GenericLace.Native.@ARCH@.encoding code = some bytes ∧
+    CallSpec code "lace_intern" ra
+      (fun a => @ABI@.Call 0 (Snapshots.staged d bs (xs.map node) free p link old (key s) ⋆ F) ra a ∧
+        ArgU64 a d.addr ∧ a.regs.@REG1@.toBitVec = p)
+      (fun a u => @ABI@.Ret 0 (after d bs xs free p link old s ⋆ F) ra a u ∧
+        RetU64 u (identifier d xs s)) (by decide) := by
+  have fit : ∀ x ∈ xs.map node, x.ptr ≠ 0 ∧ x.data.length * 8 < 2 ^ 64 := by
+    simpa only [List.forall_mem_map, node] using width
+  have h := Snapshots.@ARCH@.linked_table d bs (xs.map node) free p link old (key s)
+    nd used endIndex capacity short fit F ra
+  rw [identifier_eq, after_eq] at h
+  exact h
+
+open Lean in
+run_meta do
+  let used ← collectAxioms ``linked_intern
+  unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+    throwError "Unexpected axioms in linked_intern: {used}"
+  IO.println s!"RaftWords.@ARCH@.linked_intern uses {used}"
+
+end RaftWords.@ARCH@

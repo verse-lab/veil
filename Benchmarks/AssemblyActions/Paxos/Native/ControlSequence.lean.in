@@ -1,0 +1,306 @@
+module
+
+public import ControlBuffers
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Controller
+open GenericLace.Native.Snapshots.@ISA@
+open Veil Paxos GenericLace.Native GenericLace.Native.Snapshots GenericLace.Native.@ISA@
+open GenericLace.Native.Snapshots.@ISA@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Input Snapshot
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+variable {A V Q : Type} {n : Nat} {C : Type} [Ord A] [Ord V]
+  [DecidableEq A] [Inhabited A] [DecidableEq V] [Inhabited V]
+  [DecidableEq Q] [Inhabited Q] [Membership A Q]
+  [DecidableEq C] [Inhabited C] [TSet A C] [Enumeration A]
+  [Std.TransOrd A] [Std.LawfulEqOrd A] [Std.TransOrd V] [Std.LawfulEqOrd V]
+  [Enumeration V] [Enumeration Q] [Enumeration C]
+  [∀ (a : A) (q : Q), Decidable (a ∈ q)]
+
+local notation "M" => PaxosMsg A V n
+local notation "L" => OrdList M
+local notation "S" => Paxos.State (FieldConcreteType A V Q n L C)
+local notation "R" => Theory A V Q n L C
+
+attribute [local instance] LaceImage.layout
+
+/-- The only model memory that lives across calls. The candidate buffer
+is borrowed from the interner for each request. -/
+structure Retained where
+  cache : Cache
+  operation : W
+
+/-- Only the runtime context is read by the model's private storage. -/
+def domainRuntime (a : Addresses) : Runtime := ⟨a.ptr,0,0,0,a.context⟩
+
+def retainedHeap (d : Domain) (a : Addresses) (orig : MachineData) (ss : List Slot)
+    (c : Cache) :=
+  stack orig ⋆ (c.header.heap a.context ⋆ (Controller.immutable d (domainRuntime a) ss ⋆
+    (rowAt d.clear Protocol.copy ⋆ (Maps.slotsAt d.stable c.stable ⋆
+    cacheArea d (domainRuntime a) c.stop c.parent c.spare))))
+
+/-- Whenever the machine takes the cache-hit branch the cached operations
+are exactly the expansion of the stored parent. -/
+structure Retained.Valid (k : Codec A V) (decodeKey : W → S) (d : Domain) (capacity : Nat)
+    (s : Store) (r : Retained) : Prop where
+  stable : r.cache.stable.length = (keysOnly k).length
+  spare : r.cache.spare.length = capacity
+  hit : ∀ x ∈ s.xs, r.cache.parent = x.ptr →
+    holds (decodeKey x.key) ∧ r.cache = Cache.updated d x.ptr (slots k (decodeKey x.key))
+      (messages k (decodeKey x.key)) (changes k (decodeKey x.key)) r.cache.spare
+
+def model (k : Codec A V) (decodeKey : W → S) (d : Domain) (a : Addresses) (orig : MachineData)
+    (capacity : Nat) : Dispatch.Model Retained where
+  valid := Retained.Valid k decodeKey d capacity
+  heap r := retainedHeap d a orig (keysOnly k) r.cache ⋆ wordAt (a.context+112) r.operation
+
+variable {k : Codec A V}
+  {decodeKey : W → Paxos.State (FieldConcreteType A V Q n (OrdList (PaxosMsg A V n)) C)}
+  {d : Domain} {a : Addresses} {orig : MachineData}
+  {capacity : Nat} {s : Store} {r : Retained} {u : Catalog} {seen : List W} {x : Node}
+
+theorem Retained.initial (hs : Store.Valid u seen s) (empty : r.cache.parent = 0)
+    (stable : r.cache.stable.length = (keysOnly k).length)
+    (spare : r.cache.spare.length = capacity) :
+    r.Valid k decodeKey d capacity s := by
+  refine ⟨stable,spare,?_⟩
+  intro x hx eq
+  exact False.elim ((hs.nodes x hx).1 (eq.symm.trans empty))
+
+private theorem sameParent {xs : List Node} {x y : Node}
+    (h : (xs.map Node.ptr).Nodup) (hx : x ∈ xs) (hy : y ∈ xs) (eq : x.ptr = y.ptr) : x = y := by
+  induction xs with
+  | nil => simp at hx
+  | cons z zs ih =>
+    rw [List.map_cons,List.nodup_cons] at h
+    rcases List.mem_cons.mp hx with rfl | hxs <;> rcases List.mem_cons.mp hy with rfl | hy
+    · rfl
+    · exact False.elim (h.1 (eq.symm ▸ List.mem_map_of_mem hy))
+    · exact False.elim (h.1 (eq ▸ List.mem_map_of_mem hxs))
+    · exact ih h.2 hxs hy
+
+def newCache (k : Codec A V) (decodeKey : W → S) (d : Domain) (r : Retained) (x : Node)
+    (op : W) : Retained :=
+  ⟨Cache.updated d x.ptr (slots k (decodeKey x.key)) (messages k (decodeKey x.key))
+    (changes k (decodeKey x.key)) r.cache.spare,op⟩
+
+private theorem Retained.renew (hs : Store.Valid u seen s) (hr : r.Valid k decodeKey d capacity s)
+    (hx : x ∈ s.xs) (ok : holds (decodeKey x.key))
+    (room : (changes k (decodeKey x.key)).length ≤ capacity) (op : W) :
+    (newCache k decodeKey d r x op).Valid k decodeKey d capacity s := by
+  constructor
+  · simp [newCache,Cache.updated,slots,keysOnly]
+  · simp only [newCache,Cache.updated,overwritten,List.length_append,List.length_drop,hr.spare]
+    omega
+  · intro y hy eq
+    have := sameParent hs.separate hx hy eq
+    subst y
+    exact ⟨ok,by simp [newCache,Cache.updated,overwritten]⟩
+
+/-- On insertion the new node is strictly beyond every stored parent.
+On a duplicate the interner leaves the list of parents unchanged. -/
+private theorem Retained.commit (hs : Store.Valid u seen s) (hr : r.Valid k decodeKey d capacity s)
+    (hx : x ∈ s.xs) (parent : r.cache.parent = x.ptr) (link key : W) (ys tail : Payload) :
+    r.Valid k decodeKey d capacity (s.commit link key ys tail) := by
+  unfold Store.commit
+  split
+  · refine ⟨hr.stable,hr.spare,?_⟩
+    intro y hy eq
+    rcases List.mem_cons.mp hy with rfl | hy
+    · have h : x.ptr = s.p := parent.symm.trans eq
+      have := (hs.nodes x hx).2.1
+      rw [h] at this
+      exact False.elim (Nat.lt_irrefl _ this)
+    · exact hr.hit y hy eq
+  · exact ⟨hr.stable,hr.spare,hr.hit⟩
+
+def borrowed (d : Domain) (r : Retained) (b : Slice) : Workspace :=
+  ⟨d,r.cache,b.buffer r.operation⟩
+
+private theorem reserve_eq (w : Workspace) {ss tt : List Slot} (len : ss.length = tt.length)
+    (v : GenericLace.Native.V)
+    (a : Addresses) (s : Store) (orig : MachineData) (x : Node) (i link key : W) (c : Cache) :
+    w.reserved (a.query s orig v x i link key) ss c =
+      retainedHeap w.d a orig tt c := by
+  simp only [Workspace.reserved,retainedHeap,Controller.immutable,stride,len,
+    Addresses.query,Addresses.runtime,domainRuntime,cacheArea]
+
+private theorem splitCandidate (k : Codec A V) (decodeKey : W → S) (d : Domain) (a : Addresses)
+    (orig : MachineData) (capacity : Nat) (r : Retained) (v : GenericLace.Native.V) (x : Node) (i : W)
+    (b : Slice) (words : s.words = b.words) :
+    let q := a.query s orig v x i b.link b.key
+    wordsAt s.p s.words ⋆ (model k decodeKey d a orig capacity).heap r =
+      q.candidate ⋆ ((borrowed d r b).input q (slots k (decodeKey x.key)) ⋆ b.extra s.p) := by
+  dsimp only
+  rw [Workspace.input,reserve_eq _ (ss := slots k (decodeKey x.key)) (tt := keysOnly k)
+    (by simp [slots,keysOnly]),words,b.layout]
+  simp only [model,borrowed,Dispatch.Query.candidate,Buffer.heap,Slice.buffer,
+    Addresses.query,Addresses.runtime]
+  ac_rfl
+
+variable [Repr A] [Repr V] [Display V] [Display Q] [Display C]
+
+private theorem settled (hs : Store.Valid u seen s) (hr : r.Valid k decodeKey d capacity s)
+    (hx : x ∈ s.xs) (a : Addresses) (orig : MachineData) (v : GenericLace.Native.V) (i : W)
+    (b : Slice) (words : s.words = b.words)
+    (maps : b.maps.length = (slots k (decodeKey x.key)).length)
+    (count : b.messages.length = (messages k (decodeKey x.key)).length + 1)
+    (sem : Semantics LaceImage.code k (decodeKey x.key))
+    (room : (parameters Q C k).capacity (messages k (decodeKey x.key)).length
+      (labels k (decodeKey x.key)) ≤ capacity)
+    (before rest : List Row) (split : changes k (decodeKey x.key) = before ++ rest)
+    (idx : i.toNat = before.length) :
+    let q := a.query s orig v x i b.link b.key
+    (model k decodeKey d a orig capacity).settled s q (reply k (decodeKey x.key) i.toNat)
+      (output q (borrowed d r b) k (decodeKey x.key) before rest ⋆ b.extra s.p) := by
+  dsimp only
+  by_cases ok : holds (decodeKey x.key)
+  · obtain ⟨tr,_,_,_,eff⟩ := sem
+    change transitions (decodeKey x.key) = _ at tr
+    have valid := Retained.renew hs hr hx ok (Nat.le_trans eff.length room)
+    simp only [reply,output,ite_eq_left ok,tr,idx,decoded,split,List.getElem?_map,
+      List.getElem?_append_right (Nat.le_refl before.length),Nat.sub_self]
+    cases rest with
+    | nil =>
+      refine ⟨_,valid r.operation,?_⟩
+      rw [← split]
+      exact (splitCandidate k decodeKey d a orig capacity
+        (newCache k decodeKey d r x r.operation) v x i b words).symm
+    | cons op ops =>
+      obtain ⟨len,more,_⟩ := eff.steps op (by rw [split]; simp)
+      obtain ⟨sz,left⟩ := b.unused s.p (slots k (successor k (decodeKey x.key) op))
+        (messages k (successor k (decodeKey x.key) op)) (len.trans maps.symm)
+        (by rw [count]; rcases more with h | h <;> rw [h] <;> simp)
+      refine ⟨_,_,words ▸ sz,Retained.commit hs (valid (endAt d.first before)) hx rfl _ _ _ _,?_⟩
+      simp only [snapshot,Workspace.ready]
+      rw [reserve_eq _ (ss := slots k (decodeKey x.key)) (tt := keysOnly k)
+        (by simp [slots,keysOnly]),← split,← left]
+      simp only [model,borrowed,Slice.buffer,Addresses.query,Addresses.runtime,newCache]
+      ac_rfl
+  · simp only [reply,ite_eq_right ok]
+    trivial
+
+/-- The parameter data must be laid out correctly, and the operations
+buffer must be large enough for each state in the logical catalog. -/
+structure ParametersFit (k : Codec A V) (decodeKey : W → S) (u : Catalog) (d : Domain)
+    (a : Addresses) (orig : MachineData) (capacity : Nat) : Prop where
+  ready : CallReady orig
+  region : d.first.toNat + capacity * 40 < 2 ^ 63
+  votes : ∀ i ∈ u.keys, ∀ p : W, (voting d (domainRuntime a) p
+    (slots k (decodeKey i)) (messages k (decodeKey i)) (PaxosNative.members Q k)).Valid
+  expansion : ∀ i ∈ u.keys, ∀ p : W, (view d (domainRuntime a) p
+    (slots k (decodeKey i)) (messages k (decodeKey i)) (parameters Q C k)).Valid
+      (labels k (decodeKey i))
+  changes : ∀ i ∈ u.keys, (parameters Q C k).capacity (messages k (decodeKey i)).length
+    (labels k (decodeKey i)) ≤ capacity
+
+private theorem cursor_bound {st : Fifo} {i : W} {pre : List W}
+    (path : GenericLace.Native.Cursor u.rows u.roots st i pre)
+    (response : ∀ j, Response.atIndex u i j = reply k (decodeKey i) j) :
+    pre.length ≤ (transitions (decodeKey i)).successes.length := by
+  rcases path.row with ⟨_,rfl⟩ | ⟨rest,row⟩
+  · exact Nat.zero_le _
+  apply Nat.le_of_not_gt
+  intro lt
+  have mismatch := response (transitions (decodeKey i)).successes.length
+  simp only [Response.atIndex,row,List.getElem?_append_left lt,List.getElem?_eq_getElem lt,
+    reply,List.getElem?_eq_none (Nat.le_refl _)] at mismatch
+  split at mismatch <;> contradiction
+
+private theorem readyForQuery {st : Fifo} {pre : List W} (hu : Catalog.Valid u)
+    (fit : ParametersFit k decodeKey u d a orig capacity)
+    (path : GenericLace.Native.Cursor u.rows u.roots st x.key pre)
+    (hs : Store.Valid u st.seen s) (hr : r.Valid k decodeKey d capacity s)
+    (hx : x ∈ s.xs) (payload : u.payload x.key = snapshot k (decodeKey x.key))
+    (response : ∀ j, Response.atIndex u x.key j = reply k (decodeKey x.key) j)
+    (room : (snapshot k (decodeKey x.key)).length + 8 ≤ s.words.length)
+    (v : GenericLace.Native.V) (b : Slice)
+    (maps : b.maps.length = (slots k (decodeKey x.key)).length)
+    (count : b.messages.length = (messages k (decodeKey x.key)).length + 1) :
+    Ready (a.query s orig v x (.ofNat 64 pre.length) b.link b.key) (borrowed d r b)
+      k (decodeKey x.key) := by
+  have hk := hs.key_mem hx
+  have data := (hs.nodes x hx).2.2
+  have small := cursor_small hu hk path
+  have signed := hs.signed
+  have limit : (Snapshots.bytes s.words).toNat = s.words.length * 8 := by
+    exact Nat.mod_eq_of_lt (by omega)
+  refine ⟨rfl,hx,?_,data.trans payload,?_,?_,hr.hit x hx,?_⟩
+  · change Snapshots.bucket s.d x.data ∈ s.bs
+    rw [data]
+    exact hs.buckets x.key hk
+  · change (BitVec.ofNat 64 pre.length).toNat ≤ _
+    rw [BitVec.toNat_ofNat,Nat.mod_eq_of_lt small]
+    exact cursor_bound path response
+  · have size : (slots k (decodeKey x.key)).length < 2 ^ 64 ∧
+        (messages k (decodeKey x.key)).length < 2 ^ 64 := by
+      simp only [snapshot,pack,List.length_cons,List.length_append,fields_length,packets_length] at room
+      omega
+    refine ⟨fit.ready,Workspace.words _ _,size.1,size.2,?_,maps,fit.votes x.key hk x.ptr,
+      fit.expansion x.key hk x.ptr,?_,?_,?_,?_,Nat.le_of_eq count.symm⟩
+    · exact hr.stable.trans (by simp [slots,keysOnly])
+    · exact Nat.le_trans (fit.changes x.key hk) (Nat.le_of_eq hr.spare.symm)
+    · change d.first.toNat + r.cache.spare.length * 40 < _
+      rw [hr.spare]
+      exact fit.region
+    · exact limit.symm ▸ signed
+    · change _ ≤ (Snapshots.bytes s.words).toNat
+      rw [limit,← Snapshot.width,Snapshots.bytes,BitVec.toNat_ofNat,Nat.mod_eq_of_lt]
+      all_goals unfold snapshot at room; omega
+  · have enough := a.enough hs hu hk orig v x (.ofNat 64 pre.length) b.link b.key
+    rw [response] at enough
+    exact enough
+
+/-- The linked FIFO, interner and Paxos controller implement the ordered
+search for every fuel bound. The logical catalog appears in the specification
+only. Model memory contains the static parameters and reusable scratch. -/
+theorem linked_search (k : Codec A V) (ord : Ordered k) (zero : k.val none = 0)
+    (bound : n + 2 ≤ 2 ^ 63) (inter : quorum_intersection ({} : R))
+    (hu : Catalog.Valid u)
+    (payload : ∀ i ∈ u.keys, u.payload i = snapshot k (decodeKey i))
+    (response : ∀ i ∈ u.keys, ∀ j, Response.atIndex u i j = reply k (decodeKey i) j)
+    (width : ∀ i ∈ u.keys, (u.payload i).length + 8 ≤ u.width)
+    (fit : ParametersFit k decodeKey u d a orig capacity) :
+    Protocol.Images ∧ ∀ base, RunsOnline (driver LaceImage.code orig) u.keys u.rows u.roots base
+      ((model k decodeKey d a orig capacity).storage u a orig base) := by
+  obtain ⟨encoded,handle⟩ := linked_query k ord zero bound inter
+  refine ⟨encoded,fun base => Dispatch.Model.search _ hu ?_ base⟩
+  rintro st _ pre hk path s r x hs hr hx rfl v
+  have room := Nat.le_trans (width x.key hk) hs.capacity
+  rw [payload x.key hk] at room
+  obtain ⟨b,maps,count,words⟩ := Slice.borrow _ _ _ room
+  let i := BitVec.ofNat 64 pre.length
+  let q := a.query s orig v x i b.link b.key
+  let w := borrowed d r b
+  let parent := decodeKey x.key
+  have ready : Ready q w k parent := readyForQuery hu fit path hs hr hx
+    (payload x.key hk) (response x.key hk) room v b maps count
+  have idx : q.i.toNat = pre.length := Nat.mod_eq_of_lt (cursor_small hu hk path)
+  refine ⟨b.link,b.key,w.input q (slots k parent),workspaceAfter q w k parent,
+    b.extra s.p,splitCandidate k decodeKey d a orig capacity r v x i b words,?_⟩
+  change q.Handles _ _ (Response.atIndex u x.key pre.length) _ ∧
+    Dispatch.Model.settled _ s q (Response.atIndex u x.key pre.length) _
+  rw [response x.key hk,← idx]
+  refine ⟨handle parent q w ready,?_⟩
+  have sem := effects k ord zero bound inter parent
+  have tr : transitions parent = ⟨decoded k parent (changes k parent),[]⟩ := sem.1
+  have le := ready.cursor
+  rw [tr] at le
+  simp only [decoded,List.length_map] at le
+  exact settled hs hr hx a orig v i b words maps count sem (fit.changes x.key hk)
+    ((changes k parent).take q.i.toNat) ((changes k parent).drop q.i.toNat)
+    (List.take_append_drop _ _).symm (by rw [List.length_take,Nat.min_eq_left le]; rfl)
+
+end PaxosNative.@ISA@.Controller
+
+open Lean PaxosNative.@ISA@.Controller in
+run_meta do
+  let used ← collectAxioms ``linked_search
+  unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+    throwError "Unexpected axioms in linked_search: {used}"
+  IO.println s!"@ISA@ linked_search uses {used}"

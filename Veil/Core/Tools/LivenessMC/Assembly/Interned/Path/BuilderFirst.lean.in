@@ -1,0 +1,97 @@
+module
+
+public import PathBuilderAppend
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path.Build
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Stitch
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+open GenericLasso.Interned.Stack (endAt)
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
+  (d : Network σ) (req : Request σ) (stamp : W) (x : Control)
+  (w : Scratch σ)
+
+def chosenReply :=
+  match findAnyEdge d.g.succs d.g.scc with
+  | none => Reply.first 0 0
+  | some (a,b) => Reply.first (d.ptr a) (d.ptr b)
+
+theorem linked_reconstruct_first (usable : w.Fit d) (R : Region)
+    (a : Activation) (s : MachineState)
+    (endp : waitingFor d .first x w d.g.firstSearch R a s) :
+    Eventually (step1 code.toExecutable) (After d .first x w (chosenReply d) R a) s := by
+  have found := d.g.first_edge d.filtered
+  unfold chosenReply
+  rw [found]
+  cases eq : d.g.firstSearch with
+  | none =>
+    rw [eq] at endp
+    exact missing d .first x w usable (.first 0 0) rfl (.inl rfl) rfl rfl rfl R a s endp
+  | some path =>
+    rw [eq] at endp
+    obtain ⟨c,b,src,selected,reuse,loc,chain,hit⟩ := endp
+    obtain ⟨p,v,same,last,source,y,head,T,row⟩ := hit
+    cases same
+    simp only [Option.bind_some,last,head,Option.map_some]
+    refine eventually_trans _ _ _ _ (onFound (a.caller d.p) 1 c _ s loc) ?_
+    intro u h
+    let body := store d .first (w.word+1) x src selected c b (R ⋆ a.frame d.p)
+    have cut : ∃ U, body = wordAt (d.p+24) src ⋆
+        (wordAt (d.p+176) selected ⋆ (wordAt selected (d.ptr y) ⋆ U)) := by
+      unfold body store fields owned Bfs.buffer Bfs.storage
+      rw [row]
+      repeat rw [sep_comm_l _ (wordAt selected _)]
+      repeat rw [sep_comm_l _ (wordAt (d.p+176) _)]
+      repeat rw [sep_comm_l _ (wordAt (d.p+24) _)]
+      exact ⟨_,rfl⟩
+    obtain ⟨U,split⟩ := cut
+    change (a.caller d.p).At @pc:reconstruct_chosen@ 1 body u at h
+    have work : Eventually (step1 code.toExecutable)
+        (Send (a.caller d.p) 1 src (d.ptr y) body) u := by
+      rw [split] at h ⊢
+      exact chosen (a.caller d.p) src selected (d.ptr y) U u h
+    subst src
+    exact eventually_trans _ _ _ _ work
+      (linked_reconstruct_release d .first x w usable _ selected c b reuse
+        (.first (d.ptr v) (d.ptr y)) rfl R a ⟨a.frame d.p,by simp [Reply.body,emp_sep]⟩)
+
+def Marked (cur v y : σ) (need : MarkSet) (done path : List σ) (slots : List W) : Goal :=
+  fun a s => ∃ p, ∃ nz : p ≠ 0,
+    let r := Reply.marked (endAt d.base (done++path).length 8) (edgeAt d.g d.ptr v y p) nz
+    After d (.seek cur need) x w r (output d (done++path) (slots.drop path.length)) a s
+
+theorem marked (usable : w.Fit d) (cur v y : σ) (need : MarkSet)
+    (done path : List σ) (slots : List W)
+    (last : path.getLast? = some v) (choice : d.g.pick need v = some y)
+    (room : path.length ≤ slots.length) (source : x.src = d.ptr cur)
+    (pos : Position d.base done.length x) (a : Activation) (s : MachineState)
+    (endp : waitingFor d (.seek cur need) x w (some path) (output d done slots) a s) :
+    Eventually (step1 code.toExecutable) (Marked d x w cur v y need done path slots a) s := by
+  obtain ⟨c,b,src,selected,reuse,loc,chain,hit⟩ := endp
+  obtain ⟨p,q,same,final,y',pick,nz,held⟩ := hit
+  cases same
+  rw [last,Option.some.injEq] at final
+  subst q
+  rw [choice,Option.some.injEq] at pick
+  subst y'
+  have ne : path ≠ [] := by intro nil; simp [nil] at last
+  have same : emitted cur path.reverse = path := by simp [emitted,ne]
+  refine eventually_trans _ _ _ _ (onFound (a.caller d.p) 2 c _ s loc) ?_
+  intro u h
+  let r := Reply.marked (endAt d.base (done++path).length 8) (edgeAt d.g d.ptr v y selected) nz
+  have work := linked_reconstruct_append d (.seek cur need) x w usable src selected c b reuse
+    c.probe path.reverse chain cur done path slots same room source pos r rfl rfl rfl a held u h
+  exact eventually_trans _ _ _ _ work (fun _ z => .done _ ⟨selected,nz,z⟩)
+
+end GenericLasso.Interned.@ARCH@.Path.Build

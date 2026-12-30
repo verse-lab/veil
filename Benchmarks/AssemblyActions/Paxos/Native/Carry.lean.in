@@ -1,0 +1,133 @@
+module
+
+public import ExpandMemory
+public import FusedAllowed
+public import FusedResponses
+public import FusedRequest
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Fused
+open GenericLace.Native Input ExpandImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+structure Cursor where
+  l : W
+  v : W
+  q : W
+  c : W
+
+/-- Each phase of the nested loop has its own live register prefix. -/
+inductive Position where
+  | labels (l : W)
+  | values (l v : W)
+  | quorums (l v q : W)
+  | selections (l v q c : W)
+
+def AtCursor (s : MachineData) : Position → Prop
+  | .labels l => s.regs.@L@.toBitVec = l
+  | .values l v => s.regs.@L@.toBitVec = l ∧ s.regs.@V@.toBitVec = v
+  | .quorums l v q => s.regs.@L@.toBitVec = l ∧ s.regs.@V@.toBitVec = v ∧ s.regs.@Q@.toBitVec = q
+  | .selections l v q c => s.regs.@L@.toBitVec = l ∧ s.regs.@V@.toBitVec = v ∧
+      s.regs.@Q@.toBitVec = q ∧ s.regs.@C@.toBitVec = c
+
+abbrev Keep (t s : MachineData) :=
+  s.regs.@SP@ = t.regs.@SP@ ∧
+  @{s.df = t.df|s.regs.X30 = t.regs.X30 ∧ s.regs.X25 = t.regs.X25 ∧ s.regs.X26 = t.regs.X26 ∧ s.regs.X27 = t.regs.X27 ∧ s.regs.X28 = t.regs.X28 ∧ s.regs.X29 = t.regs.X29}@
+
+abbrev Ready (d : View) (t : MachineData) (pos : Position) (dst : W) (spare : List Row)
+    (F : Heap) (s : MachineData) :=
+  Keep t s ∧ s.regs.@H@.toBitVec = d.header ∧ s.regs.@D@.toBitVec = dst ∧
+  AtCursor s pos ∧ d.live dst spare F s.dmem
+
+abbrev Done (d : View) (t : MachineData) (pos : Position) (dst : W) (spare : List Row)
+    (F : Heap) (i : Nat) (ys : List Row) (z : MachineState) :=
+  z.pc = code.toExecutable.addrOf i ∧ Ready d t pos (endAt dst ys) (spare.drop ys.length) (rowsAt dst ys ⋆ F) z.data
+
+abbrev Runs (s : MachineData) (i : Nat) (post : MachineState → Prop) :=
+  Eventually (step1 code.toExecutable) post ⟨s, code.toExecutable.addrOf i⟩
+
+theorem keep_frame {a t u : MachineData} (h : Keep t a)
+    (fr : GenericLace.Native.@ISA@.frame a u) : Keep t u := by
+  simp only [Keep, GenericLace.Native.@ISA@.frame, SavedRegs] at *
+  grind
+
+theorem frame_header {t s : MachineData} (h : GenericLace.Native.@ISA@.frame t s) :
+    s.regs.@H@ = t.regs.@H@ := h.2.2.1
+
+theorem frame_output {t s : MachineData} (h : GenericLace.Native.@ISA@.frame t s) :
+    s.regs.@D@ = t.regs.@D@ := @{h.2.2.2.2.1|h.2.2.2.1}@
+
+theorem frame_cursor {t s : MachineData} (h : GenericLace.Native.@ISA@.frame t s) (pos : Position) :
+    AtCursor s pos ↔ AtCursor t pos := by
+  cases pos <;> simp only [AtCursor, Proposal.frame_l h, Proposal.frame_v h,
+    Proposal.frame_q h, Proposal.frame_c h]
+
+variable {d : View} {ls : List Action} {t s : MachineData} {dst l v q c : W}
+  {spare : List Row} {F : Heap}
+
+theorem attempt (valid : d.Valid ls) (b tag value : W) (pos : Position)
+    (ballot : Word d.fields (l+8) b)
+    (space : 1 ≤ spare.length)
+    (ready : Ready d t pos dst spare F s) (hl : s.regs.@L@.toBitVec = l)
+    (ht : s.regs.@R2@.toBitVec = tag) (hv : s.regs.@R4@.toBitVec = value) :
+    Runs s @pc:attempt@
+      (Done d t pos dst spare F (if tag = 1 then @pc:label_next@ else @pc:selection_next@)
+        (request tag b value d.messages)) := by
+  obtain ⟨keep, header, output, cursor, mem⟩ := ready
+  obtain ⟨_, src⟩ := View.cell mem valid.source
+  obtain ⟨_, num⟩ := View.cell mem valid.count
+  obtain ⟨_, bal⟩ := View.cell mem ballot
+  have read := View.read mem
+  rw [View.live, sep_comm_l] at mem
+  have span := valid.wf.2.1
+  unfold Runs
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [header]; exact src
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [header]; exact num
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hl]; exact bal
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  refine eventually_trans _ _ _ _ (Request.attempt _ d.rows tag b value dst d.messages spare _ space
+    (by omega) read ?_ ?_ ht ?_ hv ?_ mem) ?_
+  · simp (config := {zetaDelta := true}) [ArgU64, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  · simp (config := {zetaDelta := true}) [output]
+  rintro ⟨u,pc⟩ ⟨pc', fr, ht', last, final⟩
+  dsimp only at pc' ht' last final
+  subst pc
+  rw [sep_comm_l] at final
+  have final := (congrFun (filled d dst spare (request tag b value d.messages) F) u.dmem).mp final
+  have held : Keep t u := keep_frame (a := _) keep fr
+  have h : u.regs.@H@.toBitVec = d.header := by rw [frame_header fr]; exact header
+  have inside : AtCursor u pos := (frame_cursor fr pos).mpr cursor
+  sym only => kstep 3; tactic =>
+  rename_i x@{ _|}@
+  have guard : (x == @{BitVec.zero 64|0}@) = true ↔ tag = 1 := by
+    simp (config := {zetaDelta := true}) [ht', BitVec.sub_eq_iff_eq_add@{, BitVec.zero|}@]
+  simp only [guard]
+  split <;> rename_i eq
+  · sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl, held, h, ?_, ?_, final⟩
+    · simp (config := {zetaDelta := true}) [last]
+    cases pos <;> exact inside
+  · sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl, held, h, ?_, ?_, final⟩
+    · simp (config := {zetaDelta := true}) [last]
+    cases pos <;> exact inside
+
+end PaxosNative.@ISA@.Fused

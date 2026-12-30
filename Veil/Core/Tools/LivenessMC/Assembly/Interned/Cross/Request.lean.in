@@ -1,0 +1,72 @@
+module
+
+public import CrossInvoke
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Cross
+open GenericLace.Native Lasso GenericLasso.Interned.Cross GenericLasso.Interned.Stack
+open GenericLasso.Interned.Push Request Loop Boundary
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap DijkstraImage
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [Inhabited σ] [LawfulBEq σ] [LawfulHashable σ]
+    {c : Search σ} {a : DijkstraAux σ} {fs : List (Step σ)} {q : σ} {ms : Std.HashSet Nat}
+    {t : MachineData} {phase top : W} {ra : Int64} {R ext : Region} {n : Nat} {s : MachineState}
+
+theorem linked_push_request (inv : Invariant c a fs) (hq : q ∈ c.d.keys)
+    (fresh : dijkstraGetStatus a q = .unknown)
+    (start : AtPush t ra c.pass phase top (c.frame fs.length) (c.loop n a fs (R ⋆ ext))
+      (c.ptr q) (.ofNat 64 (marksToBitmask ms)) s) :
+    Eventually (step1 code.toExecutable) (Returned t ra c.pass 1 (c.frame fs.length)
+      (c.request q (c.frame fs.length) a.live.size (used fs) ⋆
+       (c.preserved n a fs q ms R ⋆ ext))) s := by
+  rcases s with ⟨u,pc⟩
+  rcases start with ⟨hpc,active,hqptr,hb⟩
+  dsimp only at hpc active hqptr hb
+  subst pc
+  obtain ⟨inside,mem⟩ := inside_iff.mp active
+  let save := saveArea t ra c.pass phase top
+  have move : spill u ⋆ (save ⋆ c.loop n a fs (R ⋆ ext)) =
+      c.loop n a fs (spill u ⋆ (save ⋆ (R ⋆ ext))) := by
+    unfold Search.loop
+    ac_rfl
+  rw [move] at mem
+  obtain ⟨f,v,x,mem⟩ := Search.reserve_request inv mem
+  have roomF := c.frame_ne (Nat.lt_of_le_of_lt inv.stack_size inv.height) (Nat.le_refl _)
+  have roomL := c.slot_ne inv.height (Nat.le_refl _)
+  have roomM : RootStack.top c.spec a.roots.size ≠ RootStack.top c.spec c.count := by
+    have fit : c.count * 80 < 2 ^ 64 := c.d.vertices
+    exact distinct _ _ (by decide) (Nat.lt_of_le_of_lt inv.roots_size inv.height)
+      (by change c.count * 24 < 2 ^ 64; omega)
+  let rest := save ⋆ c.waiting n a fs (R ⋆ ext)
+  refine eventually_trans _ _ _ _ (invoke hq fresh ms v x (c.frame fs.length)
+    (RootStack.top c.spec a.roots.size) (RootStack.top c.spec c.count) (c.plan a fs f)
+    rfl rfl roomF roomL roomM rest u inside.align @{inside.df|}@ inside.ctx inside.top hqptr hb ?_) ?_
+  · refine Eq.mp (congrArg (fun P : Region => P u.dmem) ?_) mem
+    unfold rest Search.waiting
+    ac_rfl
+  rintro ⟨z,pc⟩ ⟨here,regs,sp,@DF@ ret,post⟩
+  have kept : Inside t ra c.pass (c.frame fs.length) z :=
+    inside.savedRegs regs sp @{df|}@
+  apply linked_return (phase := phase) (top := top)
+  refine ⟨here,inside_iff.mpr ⟨kept,?_⟩,ret⟩
+  dsimp only at post ⊢
+  rw [inside.spill_eq kept]
+  have pull : rest = c.waiting n a fs (R ⋆ (ext ⋆ save)) := by
+    unfold rest Search.waiting
+    ac_rfl
+  rw [pull] at post
+  repeat rw [sep_comm_l _ (spill u)] at post
+  refine sep_mono (fun _ x => x) (fun _ h => ?_) post
+  have done := Search.finish_request (f := f) (q := q) (ms := ms)
+    (R := R) (ext := ext ⋆ save) (n := n) (c := c) (a := a) (fs := fs) h
+  refine Eq.mp (congrArg (fun P : Region => P _) ?_) done
+  ac_rfl
+
+#print axioms linked_push_request
+end GenericLasso.Interned.@ARCH@.Cross

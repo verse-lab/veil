@@ -1,0 +1,98 @@
+module
+
+public import DispatchQuery
+public import ControlEffects
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Controller
+open GenericLace.Native.Snapshots.@ISA@
+open GenericLace.Native GenericLace.Native.Snapshots GenericLace.Native.@ISA@
+open GenericLace.Native.Snapshots.@ISA@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Input Snapshot
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+structure Workspace where
+  d : Domain
+  cache : Cache
+  spare : Buffer
+
+namespace Workspace
+
+variable (w : Workspace) (q : Dispatch.Query)
+
+def entry (G : Input.Heap) : InputState :=
+  ⟨q.orig,q.r,w.d,q.x.ptr,q.frame G,w.cache,w.spare⟩
+
+def reserved (ss : List Slot) (c : Cache) :=
+  stack q.orig ⋆ (c.header.heap q.r.context ⋆ (immutable w.d q.r ss ⋆
+    (rowAt w.d.clear Protocol.copy ⋆ (Maps.slotsAt w.d.stable c.stable ⋆
+    cacheArea w.d q.r c.stop c.parent c.spare))))
+
+def input (ss : List Slot) := w.reserved q ss w.cache ⋆ w.spare.heap q.r
+
+def failed (ss : List Slot) (xs : List Row) :=
+  w.reserved q ss {w.cache with header := header q.x.ptr ss xs, stable := ss} ⋆ w.spare.heap q.r
+
+def complete (ss : List Slot) (xs ys : List Row) :=
+  w.reserved q ss (Cache.updated w.d q.x.ptr ss xs ys w.cache.spare) ⋆ w.spare.heap q.r
+
+def ready (ss : List Slot) (xs before ys : List Row) (maps : List Slot) (messages : List Row) :=
+  w.reserved q ss (Cache.updated w.d q.x.ptr ss xs ys w.cache.spare) ⋆
+    (wordAt (q.r.context+112) (endAt w.d.first before) ⋆
+      rowsAt (endAt (source q.r.candidate maps) messages) (w.spare.messages.drop messages.length))
+
+theorem words (G : Input.Heap) :
+    ControlWords q.r q.x.ptr q.i (q.frame G) := by
+  refine ⟨⟨?_,?_⟩,?_,?_,?_⟩
+  all_goals
+    simp only [Dispatch.Query.frame,Runtime.heap,Scratch.heap,saving,sep_assoc]
+    unfold Word Part
+  · repeat rw [sep_comm_l _ (wordAt (q.r.ptr+96) _)]
+    exact ⟨_,rfl⟩
+  · repeat rw [sep_comm_l _ (wordAt (q.r.ptr+112) _)]
+    exact ⟨_,rfl⟩
+  · repeat rw [sep_comm_l _ (wordAt (q.r.ptr+80) _)]
+    exact ⟨_,rfl⟩
+  · repeat rw [sep_comm_l _ (wordAt (q.r.ptr+88) _)]
+    exact ⟨_,rfl⟩
+  · repeat rw [sep_comm_l _ (wordAt (q.r.ptr+48) _)]
+    exact ⟨_,rfl⟩
+
+theorem vary (G : Input.Heap) {ss : List Slot} {xs : List Row} {ls : List Action}
+    {pars : Parameters} {qs : List Agreement.Members}
+    (valid : Valid (w.entry q emp) ss xs q.i ls pars qs) :
+    Valid (w.entry q G) ss xs q.i ls pars qs :=
+  ⟨valid.ready,words q G,valid.slotsSize,valid.sourceSize,valid.stableLen,valid.mapsLen,
+   valid.votes,valid.expansion,valid.changes,valid.region,valid.limit,valid.space,valid.messages⟩
+
+variable {ss : List Slot} {xs : List Row}
+
+theorem before_eq (parent : q.x.data = pack ss xs) (G : Input.Heap) :
+    q.supplied (w.input q ss) G = beforeHeap (w.entry q G) ss xs := by
+  simp only [Dispatch.Query.supplied,parent,input,reserved,beforeHeap,entry,Cache.heap,arena,buffers]
+  ac_rfl
+
+theorem excluded_eq (parent : q.x.data = pack ss xs) (G : Input.Heap) :
+    excluded (w.entry q G) ss xs = q.written .rejected (w.failed q ss xs) G := by
+  simp only [Dispatch.Query.written,Dispatch.Query.supplied,parent,failed,reserved,excluded,entry,arena,buffers]
+  ac_rfl
+
+theorem ended_eq (parent : q.x.data = pack ss xs) (G : Input.Heap) (ys : List Row) :
+    ended (w.entry q G) ss xs ys = q.written .done (w.complete q ss xs ys) G := by
+  simp only [Dispatch.Query.written,Dispatch.Query.supplied,parent,complete,reserved,ended,entry,Cache.heap,arena,buffers]
+  ac_rfl
+
+theorem emitted_eq (parent : q.x.data = pack ss xs) (G : Input.Heap)
+    (before ys : List Row) (maps : List Slot) (messages : List Row) :
+    emitted (w.entry q G) ss xs before ys maps messages =
+      q.written (.edge (pack maps messages)) (w.ready q ss xs before ys maps messages) G := by
+  simp only [Dispatch.Query.written,Dispatch.Query.supplied,parent,ready,reserved,emitted,entry,Cache.heap,arena,
+    buffers,Buffer.out]
+  ac_rfl
+
+end Workspace
+end PaxosNative.@ISA@.Controller

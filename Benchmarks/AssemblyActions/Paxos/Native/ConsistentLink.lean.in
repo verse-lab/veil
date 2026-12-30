@@ -1,0 +1,96 @@
+module
+
+public import ConsistentScan
+public import ConsistentModel
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+public section
+
+namespace PaxosNative.@ISA@.ConsistencyRun
+open Veil Paxos GenericLace.Native Agreement ConsistentImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+theorem linked_scan (d : Agreement.Input) (valid : d.Valid)
+    (F : Input.Heap) (ra : Int64) :
+    GenericLace.Native.@ISA@.encoding code = some bytes ∧
+    CallSpec code "paxos_consistent" ra
+      (fun a => @ABI@.Call 0 (d.live F) ra a ∧ ArgU64 a d.header)
+      (fun a u => @ABI@.Ret 0 (d.live F) ra a u ∧ u.dmem = a.dmem ∧
+        RetU64 u (bit (scan d.messages d.members d.messages 0))) (by decide) := by
+  refine ⟨encoded, ?_⟩
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro a ⟨⟨-, hcall, hmem⟩, hd⟩
+  have c : Check a d := by
+    refine ⟨valid,?_⟩
+    simp only [Owned.zero, emp_sep] at hmem
+    @{rw [Agreement.Input.live, sep_comm_l, sep_comm_l _ d.fields] at hmem|}@
+    exact ⟨_,hmem⟩
+  have fr : GenericLace.Native.@ISA@.frame a a := by simp [GenericLace.Native.@ISA@.frame, SavedRegs]
+  obtain ⟨_,first⟩ := c.cell valid.source
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hd]; exact first
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  tactic =>
+  refine eventually_trans _ _ _ _ (execute (seen:=0) c d.messages c.rows rfl valid.span
+    ⟨rfl,rfl,fr,hd,?_,rfl⟩) ?_
+  · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  rintro ⟨u,pc⟩ ⟨hpc,hm,⟨hsp,hdir,hregs⟩⟩
+  dsimp only at hpc hm hsp hdir
+  rw [← hm@{, ← hsp|}@] at hmem
+  rcases Bool.eq_false_or_eq_true (scan d.messages d.members d.messages 0) with ans|ans
+  all_goals
+    simp only [ans, Bool.false_eq_true,ite_true,ite_false] at hpc
+    subst pc
+    sym only => kstep 2; tactic =>
+    refine .done _ ⟨?_, ⟨?_, @{hdir.trans hcall, |}@hregs, ?_⟩, hm, ?_⟩
+    · @{rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]|simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, hdir, hcall]
+      exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])}@
+    · @{simp (config := {zetaDelta := true}) [hsp]|exact congrArg UInt64.toBitVec hsp}@
+    · @{rw [← hsp]; exact Owned.intro hmem (Int.toBytes_length _ _)|exact hmem}@
+    · rw [ans]; rfl
+
+variable {A V Q : Type} {n : Nat} {L C : Type} [Ord A] [TSet (PaxosMsg A V n) L]
+  [DecidableEq A] [Inhabited A] [DecidableEq V] [Inhabited V]
+  [DecidableEq Q] [Inhabited Q] [Membership A Q]
+  [DecidableEq L] [Inhabited L] [DecidableEq C] [Inhabited C]
+  [TSet A C] [Enumeration A] [Std.TransOrd A] [Std.LawfulEqOrd A]
+  [Enumeration Q] [∀ (a : A) (q : Q), Decidable (a ∈ q)]
+
+local notation "S" => Paxos.State (FieldConcreteType A V Q n L C)
+local notation "R" => Theory A V Q n L C
+
+/-- On any state of the original model and its quorum family, the
+linked binary returns one exactly when Veil's Consistency holds. -/
+theorem linked_consistency (k : Codec A V) (s : S) (zero : k.val none = 0)
+    (bound : n + 2 ≤ 2 ^ 63) (inter : quorum_intersection ({} : R))
+    (d : Agreement.Input) (valid : d.Valid) (source : d.messages = messages k s)
+    (domain : d.members = PaxosNative.members Q k) (F : Input.Heap) (ra : Int64) :
+    GenericLace.Native.@ISA@.encoding code = some bytes ∧
+    ∃ answer : W, (answer = 1 ↔ Consistency ({} : R) s) ∧
+      CallSpec code "paxos_consistent" ra
+        (fun a => @ABI@.Call 0 (d.live F) ra a ∧ ArgU64 a d.header)
+        (fun a u => @ABI@.Ret 0 (d.live F) ra a u ∧ u.dmem = a.dmem ∧ RetU64 u answer)
+        (by decide) := by
+  obtain ⟨enc,run⟩ := linked_scan d valid F ra
+  refine ⟨enc,_,?_,run⟩
+  have one (v : Bool) : bit v = 1 ↔ v = true := by cases v <;> decide
+  rw [one,source,domain]
+  exact consistent_iff k s zero bound inter
+
+end PaxosNative.@ISA@.ConsistencyRun
+
+open Lean PaxosNative.@ISA@.ConsistencyRun in
+run_meta do
+  for decl in [``linked_consistency, ``linked_scan, ``PaxosNative.consistent_iff] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"@ISA@ {decl} uses {used}"

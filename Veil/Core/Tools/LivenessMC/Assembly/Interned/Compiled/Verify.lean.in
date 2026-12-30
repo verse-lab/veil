@@ -1,0 +1,14 @@
+import Proof
+import Check
+import ProviderBytes
+import Lean
+
+abbrev verifiedLasso := LassoTarget.linked_correct implementation
+  ProviderBytes.address ProviderBytes.bytes bound
+
+open Lean in
+run_meta do
+  let used ← collectAxioms ``verifiedLasso
+  unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+    throwError "Unexpected axioms in the linked Lasso proof: {used}"
+  IO.println s!"Verified the linked checker and model. Axioms: {used}"

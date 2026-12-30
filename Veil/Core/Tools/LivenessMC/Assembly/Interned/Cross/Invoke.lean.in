@@ -1,0 +1,138 @@
+module
+
+public import CrossPush
+public import CrossBoundary
+public import RequestMemory
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Cross
+open GenericLace.Native Lasso GenericLasso.Interned.Cross GenericLasso.Interned.Stack
+open GenericLasso.Interned.Push Request Loop Boundary
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap DijkstraImage
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 16384
+attribute [local instance] layout
+
+@AFTER_CALL@
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
+    {c : Search σ} {a : DijkstraAux σ} {fs : List (Step σ)} {q : σ} {ms : Std.HashSet Nat}
+
+theorem invoke (hq : q ∈ c.d.keys) (fresh : dijkstraGetStatus a q = .unknown)
+    (ms : Std.HashSet Nat) (v : Spare) (x : SpareLive) (f m endM : W) (t : Fields)
+    (slot : t.next = c.slot a.live.size) (size : t.liveSize = BitVec.ofNat 64 a.live.size)
+    (roomF : f ≠ t.framesEnd) (roomL : t.next ≠ t.liveEnd) (roomM : m ≠ endM)
+    (R : Region) (u : MachineData) (align : @{u.regs.rsp.toBitVec.toNat % 16 = 0|EntryAligned u}@)
+    @{(df : u.df = false)|}@
+    (hp : u.regs.@CTX@.toBitVec = c.pass) (hf : u.regs.@{r12|X20}@.toBitVec = f)
+    (hqptr : u.regs.@LOW@.toBitVec = c.ptr q)
+    (hb : u.regs.@ALIVE@.toBitVec = BitVec.ofNat 64 (marksToBitmask ms))
+    (mem : (fieldsAt c.pass f t ⋆ (rootsAt c.pass m endM x m ⋆
+       (spill u ⋆ (c.states a ⋆ (v.atSlots (c.slot a.live.size) f ⋆ R))))) u.dmem) :
+    let bits := BitVec.ofNat 64 (marksToBitmask ms)
+    Eventually (step1 code.toExecutable)
+      (fun z => z.pc = code.toExecutable.addrOf @pc:cross_return@ ∧ SavedRegs u z.data ∧
+        z.data.regs.@{rsp|SP}@.toBitVec = u.regs.@{rsp|SP}@.toBitVec ∧
+        @{z.data.df = false ∧|}@ RetU64 z.data 1 ∧
+        (fieldsAt c.pass f (t.prepare bits).finish ⋆
+        (rootsAt c.pass m endM ⟨t.liveSize,0,bits⟩ (m+24) ⋆
+        (spill u ⋆ (c.states (dijkstraPush a q ms).1 ⋆
+        ((liveSlot (c.slot a.live.size) (c.ptr q) 0 0 ⋆ dfsSlot f (.ofNat 64 a.live.size) 0) ⋆
+          R))))) z.data.dmem)
+      ⟨u, code.toExecutable.addrOf @pc:cross_push@⟩ := by
+  intro bits
+  let header := fieldsAt c.pass f (t.prepare bits)
+  let roots := rootsAt c.pass m endM ⟨t.liveSize,0,bits⟩ (m+24)
+  have helper := linked_push c a q ms f v hq fresh (header ⋆ (roots ⋆ R))
+    (code.toExecutable.addrOf @pc:cross_push+24@)
+  dsimp only at helper
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at helper
+  obtain ⟨⟨_, endF⟩, ⟨_, posL⟩, ⟨_, endL⟩, ⟨_, posM⟩, ⟨_, lastM⟩, ⟨_, incoming⟩,
+    ⟨_, dstSlot⟩, ⟨_, entry⟩, ⟨_, liveSize⟩, ⟨_, root⟩, ⟨_, mask⟩, ⟨_, spec⟩,
+    ⟨_, dstPos⟩, ready⟩ := Request.prepare bits mem
+  repeat rw [sep_comm_l _ (v.atSlots _ _)] at ready
+  repeat rw [sep_comm_l _ (c.states _)] at ready
+  repeat rw [sep_comm_l _ (spill _)] at ready
+  unfold spill at ready
+  @{obtain ⟨bs,len,stack⟩ := Owned.elim ready|rw [emp_sep] at ready}@
+  sym only =>
+  wordAccess 1 endF by simp (config := { zetaDelta := true }) [hp]
+  kstep 2
+  tactic =>
+  rename_i cmpFrame @FLAGS@
+  simp only [show (cmpFrame == @ZERO@) = false by
+    simp (config := { zetaDelta := true }) [hf, BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      BitVec.sub_eq_iff_eq_add, roomF@BV@], Bool.false_eq_true, ite_false]
+  sym only =>
+  wordAccess 1 posL by simp (config := { zetaDelta := true }) [hp]
+  wordAccess 1 endL by simp (config := { zetaDelta := true }) [hp]
+  kstep 2
+  tactic =>
+  rename_i cmpLive @FLAGS@
+  simp only [show (cmpLive == @ZERO@) = false by
+    simp (config := { zetaDelta := true }) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      BitVec.sub_eq_iff_eq_add, roomL@BV@], Bool.false_eq_true, ite_false]
+  sym only =>
+  wordAccess 1 posM by simp (config := { zetaDelta := true }) [hp]
+  wordAccess 1 lastM by simp (config := { zetaDelta := true }) [hp]
+  kstep 2
+  tactic =>
+  rename_i cmpRoot @FLAGS@
+  simp only [show (cmpRoot == @ZERO@) = false by
+    simp (config := { zetaDelta := true }) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      BitVec.sub_eq_iff_eq_add, roomM@BV@], Bool.false_eq_true, ite_false]
+  sym only =>
+  wordAccess 1 incoming by simp (config := { zetaDelta := true }) [hf]
+  wordAccess 1 dstSlot by simp (config := { zetaDelta := true }) [hf, hb]
+  wordAccess 1 entry by
+    simp (config := { zetaDelta := true }) [hf, hb, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  wordAccess 1 liveSize by simp (config := {zetaDelta := true}) [hp,hf,hb,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,-BitVec.toInt_add,-BitVec.toNat_add]
+  wordAccess 1 root by simp (config := {zetaDelta := true}) [hf,hb,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,-BitVec.toInt_add,-BitVec.toNat_add]
+  wordAccess 2 mask by simp (config := {zetaDelta := true}) [hf,hb,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,-BitVec.toInt_add,-BitVec.toNat_add]
+  wordAccess 2 spec by simp (config := {zetaDelta := true}) [hp,hf,hb,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,-BitVec.toInt_add,-BitVec.toNat_add]
+  wordAccess 2 dstPos by simp (config := {zetaDelta := true}) [hp,hf,hb,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,-BitVec.toInt_add,-BitVec.toNat_add@{, BitVec.add_comm (24#64)|}@]
+  kstep 1
+@{  case h_mem =>|}@
+@{    tactic =>|}@
+@{    simp (config := {zetaDelta := true}) [hp,hf,hb,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,-BitVec.toInt_add,-BitVec.toNat_add,BitVec.add_comm (24#64)]|}@
+@{    exact stack|}@
+@{  case h_len => exact len|}@
+@{  kstep 0|}@
+  tactic =>
+  refine eventually_trans _ _ _ _ (helper _ ?_) ?_
+  · refine ⟨⟨@{?_, df|align, ?_}@, ?_⟩, ?_, ?_, hqptr, ?_⟩
+@{    · simp (config := { zetaDelta := true }) [BitVec.toNat_sub]|    · simp (config := { zetaDelta := true })}@
+@{      simp at align|}@
+@{      omega|}@
+    · simp (config := {zetaDelta := true}) [Owned.zero,emp_sep,hp,hf,hb,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+        -BitVec.toInt_add,-BitVec.toNat_add@{, BitVec.add_comm (24#64)|}@]
+      @{exact Mem.storeInt_sep _ 8 _ _ _ ⟨stack, len⟩ _|exact ready}@
+    · simpa (config := {zetaDelta := true}) only [BitVec.ofInt_ofBytes_toBytes 64 8 rfl] using slot
+    · @{exact hf|simpa (config := {zetaDelta := true}) using hf}@
+    · simpa (config := {zetaDelta := true}) only [BitVec.ofInt_ofBytes_toBytes 64 8 rfl] using size
+  rintro ⟨s, pc⟩ ⟨hpc, ⟨hsp, @{hdf,|}@ saved, mem'⟩, _⟩
+  dsimp only at hpc @{hdf|hsp}@
+  subst pc
+  @{simp (config := { zetaDelta := true }) [Owned.zero, emp_sep] at hsp mem'|simp only [Owned.zero, emp_sep] at mem'}@
+  @{rw [BitVec.sub_add_cancel] at hsp|}@
+  repeat rw [sep_comm_l _ (rootsAt _ _ _ _ _)] at mem'
+  repeat rw [sep_comm_l _ (fieldsAt _ _ _)] at mem'
+  have preserve : SavedRegs u s := saved
+  have hp' : s.regs.@CTX@.toBitVec = c.pass := by rw [preserve.1, hp]
+  have hf' : s.regs.@{r12|X20}@.toBitVec = f := by rw [preserve.@{2.2.1|2.1}@, hf]
+  refine eventually_weaken _ _ _ _ ?_ (afterCall c.pass f _ _ s hp' hf' mem')
+  rintro ⟨b,pc⟩ ⟨here, regs, sp, @{dir,|}@ ret, post⟩
+  refine ⟨here, ?_, ?_, @{dir.trans hdf,|}@ ret, ?_⟩
+  · simp only [SavedRegs] at preserve regs ⊢
+    grind
+  · dsimp only at sp ⊢
+    rw [sp]
+    exact hsp
+  · @{exact post|rw [spill,emp_sep]; exact post}@
+
+end GenericLasso.Interned.@ARCH@.Cross

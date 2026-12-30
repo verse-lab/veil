@@ -1,0 +1,140 @@
+module
+
+public import InsertStore
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.InsertRun
+open GenericLace.Native Insertion InsertImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {s : MachineData} {b : Cursor} {m : Mem 64} {t : MachineState}
+
+theorem empty (count : b.count = 0) (h : At s b m @pc:insert_loop@ t) :
+    Run t (At s b m (if b.pending then @pc:insert_new@ else @pc:insert_done@)) := by
+  rcases t with ⟨a,pc⟩
+  rcases h with ⟨here,hm,fr,hp,hn,ht,hd,pend⟩
+  dsimp only at here hm hn pend
+  subst pc
+  unfold Run
+  sym only => kstep @{2|1}@; tactic =>
+  rename_i n@{ _|}@
+  simp only [show (n == @{BitVec.zero 64|0}@) = true by
+    simp (config := {zetaDelta := true}) [hn,count@{, BitVec.zero|}@],ite_true]
+  sym only => kstep @{2|1}@; tactic =>
+  rename_i q@{ _|}@
+  have done : (q == @{BitVec.zero 64|0}@) = true ↔ b.pending = false := by
+    simp (config := {zetaDelta := true}) [pend@{, BitVec.zero|}@]
+  cases hq : b.pending <;> simp only [done,hq,Bool.false_eq_true,Bool.true_eq_false,ite_false,ite_true] at pend ⊢
+  all_goals
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,hm,fr,hp,hn,ht,hd,pend⟩
+
+theorem pick {x op : Row} (nz : BitVec.ofNat 64 b.count ≠ 0)
+    (row : ReadRow b.src x m) (arg : ReadRow b.ptr op m)
+    (small : fits x) (safe : fits op) (h : At s b m @pc:insert_loop@ t) :
+    Run t (At s b m (branch (choose op x b.pending))) := by
+  rcases t with ⟨a,pc⟩
+  rcases h with ⟨here,hm,fr,hp,hn,ht,hd,pend⟩
+  dsimp only at here hm hn pend
+  subst pc
+  have nonzero : a.regs.@R1@.toBitVec ≠ 0 := hn.symm ▸ nz
+  unfold Run
+  sym only => kstep @{2|1}@; tactic =>
+  rename_i n@{ _|}@
+  simp only [show (n == @{BitVec.zero 64|0}@) = false by
+    simp (config := {zetaDelta := true}) @{[BitVec.zero]|}@; exact nonzero, Bool.false_eq_true,ite_false]
+  sym only => kstep @{2|1}@; tactic =>
+  rename_i q@{ _|}@
+  have done : (q == @{BitVec.zero 64|0}@) = true ↔ b.pending = false := by
+    simp (config := {zetaDelta := true}) [pend@{, BitVec.zero|}@]
+  have cond : (q == @{BitVec.zero 64|0}@) = true ↔ b.pending ≠ true := by
+    rw [done]; cases b.pending <;> decide
+  by_cases hq : b.pending ≠ true
+  · simp only [cond, hq, ite_true, choose, if_neg hq] at pend ⊢
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,hm,fr,hp,hn,ht,hd,pend⟩
+  · have yes : b.pending = true := Classical.byContradiction hq
+    have test : (q == @{BitVec.zero 64|0}@) ≠ true := mt cond.mp hq
+    simp only [Bool.eq_false_iff.mpr test, Bool.false_eq_true, ite_false, show choose op x b.pending = order op x by simp [choose,yes]]
+    sym only => kstep 0; tactic =>
+    refine compare_rows _ _ row arg small safe ?_
+    exact ⟨rfl,hm,fr,hp,hn,ht,hd,pend⟩
+
+abbrev Finish (s : MachineData) (m : Mem 64) (stop : W) (u : MachineState) :=
+  u.pc = code.toExecutable.addrOf @pc:insert_done@ ∧ u.data.dmem = m ∧
+  GenericLace.Native.@ISA@.frame s u.data ∧ u.data.regs.@R3@.toBitVec = stop
+
+theorem run {ptr p dst stop : W} {op : Row} {n : Nat} {pending : Bool} {out : Mem 64}
+    (short : n < 2 ^ 64) (safe : fits op) (steps : Steps ptr op p dst n pending m stop out)
+    (h : At s ⟨p,ptr,dst,n,pending⟩ m @pc:insert_loop@ t) :
+    Run t (Finish s out stop) := by
+  induction steps generalizing t with
+  | done =>
+    refine eventually_trans _ _ _ _ (empty rfl h) ?_
+    rintro u ⟨pc,hm,fr,_,_,_,hd,_⟩
+    exact .done _ ⟨pc,hm,fr,hd⟩
+  | last can =>
+    refine eventually_trans _ _ _ _ (empty rfl h) ?_
+    intro u hu
+    refine eventually_trans _ _ _ _ (emit can hu) ?_
+    intro v hv
+    refine eventually_trans _ _ _ _ (empty rfl hv) ?_
+    rintro w ⟨pc,hm,fr,_,_,_,hd,_⟩
+    exact .done _ ⟨pc,hm,fr,hd⟩
+  | @before p dst n m stop out x row arg small lt can _ ih =>
+    refine eventually_trans _ _ _ _ (pick (length_ne n short) row arg small safe h) ?_
+    intro u hu
+    simp only [choose,ite_true,lt] at hu
+    refine eventually_trans _ _ _ _ (emit can hu) ?_
+    exact fun _ h => ih short h
+  | @copy p dst n pending m stop out x row arg small no can _ ih =>
+    refine eventually_trans _ _ _ _ (pick (length_ne n short) row arg small safe h) ?_
+    intro u hu
+    have hg : choose op x pending = .gt → pending = true := by
+      cases pending <;> simp [choose]
+    refine eventually_trans _ _ _ _ (copy n rfl _ no hg can hu) ?_
+    exact fun _ h => ih (by omega) h
+
+theorem linked_insert (p ptr dst : W) (op : Row) (xs spare : List Row)
+    (safe : fits op) (bound : ∀ x ∈ xs, fits x)
+    (cap : xs.length + 1 ≤ spare.length) (short : xs.length < 2 ^ 64)
+    (R : Mem 64 → Prop) (ra : Int64) :
+    let ys := Insertion.insert op xs
+    GenericLace.Native.@ISA@.encoding code = some bytes ∧
+    CallSpec code "paxos_insert" ra
+      (fun a => @ABI@.Call 0 (region p ptr dst op xs spare ⋆ R) ra a ∧
+        ArgU64 a p ∧ a.regs.@R1@.toBitVec = .ofNat 64 xs.length ∧
+        a.regs.@R2@.toBitVec = ptr ∧ a.regs.@R3@.toBitVec = dst)
+      (fun a u => @ABI@.Ret 0 (region p ptr dst op xs (ys ++ spare.drop ys.length) ⋆ R)
+        ra a u ∧ RetU64 u (endAt dst ys)) (by decide) := by
+  refine ⟨encoded, ?_⟩
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro a ⟨⟨-, hcall, hmem⟩, hp, hn, ht, hd⟩
+  simp only [Owned.zero, emp_sep] at hmem
+  @{rw [sep_comm_l] at hmem|}@
+  obtain ⟨out, trace, post⟩ := steps (pending:=true) bound cap hmem
+  have fr : GenericLace.Native.@ISA@.frame a a := by simp [GenericLace.Native.@ISA@.frame, SavedRegs]
+  sym only => kstep 1; tactic =>
+  refine eventually_trans _ _ _ _ (run (s := a) short safe trace ⟨rfl,rfl,fr,hp,hn,ht,hd,rfl⟩) ?_
+  rintro ⟨u,pc⟩ ⟨hpc, hm, ⟨hsp, hdir, hregs⟩, value⟩
+  dsimp only at hpc hm hsp hdir value
+  subst pc out
+  @{rw [sep_comm_l, ← hsp] at post|}@
+  sym only => kstep 2; tactic =>
+  refine .done _ ⟨?_, ⟨?_, @{hdir.trans hcall, |}@hregs, ?_⟩, ?_⟩
+  · @{rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]|simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, hdir, hcall]
+    exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])}@
+  · @{simp (config := {zetaDelta := true}) [hsp]|exact congrArg UInt64.toBitVec hsp}@
+  · simp only [Owned.zero, emp_sep@{, ← hsp|}@]
+    exact @{Owned.intro post (Int.toBytes_length _ _)|post}@
+  · simpa (config := {zetaDelta := true}) [RetU64,merged] using value
+
+end PaxosNative.@ISA@.InsertRun

@@ -1,0 +1,137 @@
+module
+
+public import ControlCache
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Controller
+open GenericLace.Native GenericLace.Native.@ISA@ GenericLace.Native.Snapshots.@ISA@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+variable (tail : Program) [Kraken.WellFormedLayout (prog (provider tail))]
+variable {orig : MachineData} {r : Runtime} {m : Mem 64} {t : MachineState}
+
+def mapArg (r : Runtime) (parent ptr n : W) (x : Args) :=
+  x.a = parent + 32 ∧ x.b = n ∧ x.c = ptr ∧ x.d = r.candidate + 32
+
+def insertArg (r : Runtime) (source ptr count stride : W) (x : Args) :=
+  x.a = source ∧ x.b = count ∧ x.c = ptr ∧ x.d = r.candidate + 32 + stride
+
+def rememberOp (r : Runtime) (ptr : W) (m : Mem 64) := write m (r.context+112) ptr
+
+theorem prepareMaps {parent ptr n size : W}
+    (slot : ∃ old, Cell (r.context+112) old m)
+    (len : Cell parent size (rememberOp r ptr m))
+    (available : Cell (r.ptr+88) r.remaining (rememberOp r ptr m))
+    (dest : Cell (r.ptr+80) r.candidate (rememberOp r ptr m))
+    (acc : Cell (r.context+24) n (rememberOp r ptr m))
+    (cap : r.remaining.toNat < 2 ^ 63) (space : size.toNat + 64 ≤ r.remaining.toNat)
+    (start : Picked tail orig r parent ptr m t) :
+    Run tail t (Prepared tail orig r (rememberOp r ptr m)
+      @call:maps@ (mapArg r parent ptr n)) := by
+  rcases t with ⟨s,pc⟩
+  rcases start with ⟨⟨⟨here,hm,active⟩,ctx,source⟩,op⟩
+  dsimp only at here hm active ctx source op
+  subst pc m
+  have hp := tableRegister active
+  obtain ⟨_,_,a⟩ := slot
+  obtain ⟨_,b⟩ := len
+  obtain ⟨_,c⟩ := available
+  obtain ⟨_,d⟩ := dest
+  obtain ⟨_,e⟩ := acc
+  unfold Run
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx]; exact a
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx,op,source]; exact b
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx,op,hp]; exact c
+  case h_len => exact Int.toBytes_length _ _
+  kstep @{2|3}@
+  tactic =>
+  rename_i x@{ _|}@
+  have fits : (size+64).toNat = size.toNat+64 := by
+    simp [BitVec.toNat_add]; omega
+  have safe : (size+64).toNat < 2 ^ 63 := by omega
+  have room : ¬ r.remaining < size+64 := by rw [BitVec.lt_def,fits]; omega
+  have less : @{x.msb|(x != 0)}@ = true ↔ r.remaining < size+64 := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,-BitVec.toNat_add,
+      BitVec.add_comm]
+    exact @{compareWords|shiftedCompare}@ _ _ cap safe
+  simp only [less,room,ite_false]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx,op,hp]; exact d
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx,op]; exact e
+  case h_len => exact Int.toBytes_length _ _
+  kstep @{3|2}@
+  tactic =>
+  refine .done _ ⟨⟨rfl,?_,active⟩,?_,?_,op,?_⟩
+  all_goals simp (config := {zetaDelta := true}) [args,ctx,op,source,
+    BitVec.ofInt_ofBytes_toBytes 64 8 rfl,BitVec.add_comm,rememberOp,write]
+
+theorem prepareInsert {source ptr count stride out : W}
+    (context : Cell (r.ptr+96) r.context m) (dest : Cell (r.ptr+80) r.candidate m)
+    (width : Cell (r.context+96) stride m) (op : Cell (r.context+112) ptr m)
+    (len : Cell (r.context+16) count m) (messages : Cell r.context source m)
+    (start : Result tail orig r m @call:maps@ out t) :
+    Run tail t (Prepared tail orig r m @call:insert@ (insertArg r source ptr count stride)) := by
+  rcases t with ⟨s,pc⟩
+  rcases start with ⟨⟨here,hm,active⟩,_⟩
+  dsimp only at here hm active
+  subst pc m
+  have hp := tableRegister active
+  obtain ⟨_,a⟩ := context
+  obtain ⟨_,b⟩ := dest
+  obtain ⟨_,c⟩ := width
+  obtain ⟨_,d⟩ := op
+  obtain ⟨_,e⟩ := len
+  obtain ⟨_,f⟩ := messages
+  unfold Run
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact a
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact b
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact c
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact d
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact e
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact f
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨⟨rfl,rfl,active⟩,?_,?_,?_,?_⟩
+  all_goals simp (config := {zetaDelta := true}) [args,
+    BitVec.ofInt_ofBytes_toBytes 64 8 rfl,BitVec.add_comm]
+
+@{  apply BitVec.eq_of_toNat_eq; simp|}@
+
+end PaxosNative.@ISA@.Controller

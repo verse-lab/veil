@@ -1,0 +1,151 @@
+module
+
+public import PruneLaunch
+public import DequeueRecord
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+import Lean
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Driver
+open GenericLace.Native DriveImage GenericLasso.Interned.Loop GenericLasso.Interned.Boundary
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 1500000
+set_option maxRecDepth 16384
+attribute [local instance] DriveImage.layout
+
+variable {t u : MachineData} {ra : Int64} {p f : W} {R : Region}
+
+theorem leave_request {s : MachineState} {link : Int64}
+    (inv : nested t ra p u link)
+    (ret : Returned u link p 1 f (R ⋆ saves t ra) s) :
+    Eventually (step1 code.toExecutable) (returned t ra 1 (header p 1 f ⋆ R)) s := by
+  refine eventually_trans _ _ _ _ (lift_result inv ret) ?_
+  rintro ⟨v,pc⟩ ⟨atPC,inside,value,_⟩
+  dsimp only at atPC inside value
+  subst pc
+  exact linked_leave _ _ _ _ _ _ inside value
+
+/-- On FOUND the initial pass stores its count at byte 256. A restricted
+pass leaves the first count alone. All witness data is framed through
+both branches and the ABI return. -/
+theorem leave_found (g total first tailPtr : W)
+    (h : running t ra p (counters p g total first tailPtr ⋆ R) u)
+    (value : RetU64 u 3) :
+    Eventually (step1 code.toExecutable)
+      (returned t ra 3 (counters p g total (recorded g total first) tailPtr ⋆ R))
+      ⟨u,code.toExecutable.addrOf (destination 3)⟩ := by
+  obtain ⟨⟨k,inside⟩,mem⟩ := h
+  have ctx := inside.ctx
+  have src := mem
+  rw [sep_comm_l _ (counters _ _ _ _ _),sep_comm_l _ (counters _ _ _ _ _)] at src
+  simp only [counters,sep_assoc] at src
+  have count := src
+  rw [sep_comm_l] at count
+  have slot := count
+  rw [sep_comm_l _ (wordAt _ first),sep_comm_l _ (wordAt _ first)] at slot
+  have post : (localFrame t ra ⋆ (Reserve 32 (sp t - 32) ⋆
+      (counters p g total total tailPtr ⋆ R))) (write u.dmem (p+256) total) := by
+    simpa only [counters,sep_assoc,sep_comm,sep_comm_l] using replace slot total
+  let next := fun z : MachineState =>
+    z.pc = code.toExecutable.addrOf @pc:drive_return@ ∧
+    running t ra p (counters p g total (recorded g total first) tailPtr ⋆ R) z.data ∧
+    RetU64 z.data 3
+  suffices run : Eventually (step1 code.toExecutable) next
+      ⟨u,code.toExecutable.addrOf @pc:drive_resume+9@⟩ by
+    refine eventually_trans _ _ _ _ run ?_
+    rintro ⟨w,pc⟩ ⟨atPC,now,val⟩
+    dsimp only at atPC now val
+    subst pc
+    exact linked_leave _ _ _ _ _ _ now val
+  unfold next
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx]; exact src
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i v @FLAGS@
+  have ne : @NEZERO@ = true ↔ g ≠ 0 := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl@BV@]
+  simp only [ne]
+  split
+  · rename_i nz
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl,⟨⟨k,inside.frame (by simp [GenericLace.Native.@ARCH@.frame,SavedRegs])⟩,?_⟩,value⟩
+    rw [recorded,ite_eq_right nz]
+    exact mem
+  · rename_i eq
+    have hz : g = 0 := by exact Classical.byContradiction eq
+    sym only => kstep 0; tactic =>
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx]; exact count
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx]; exact slot
+    case h_len => exact Int.toBytes_length _ _
+    kstep 0
+    tactic =>
+    refine .done _ ⟨rfl,⟨⟨k,inside.frame (by simp [GenericLace.Native.@ARCH@.frame,SavedRegs])⟩,?_⟩,value⟩
+    rw [recorded,ite_eq_left hz]
+    simpa (config := {zetaDelta := true}) [write,ctx,BitVec.ofInt_ofBytes_toBytes 64 8 rfl] using post
+
+open Lasso Lasso.InternNat
+
+def witnessed {σ : Type u} [BEq σ] [Hashable σ] (p : W) (ptr : σ → W)
+    (t : MachineData) (ra : Int64) (g total first tailPtr : W) (committed : Nat)
+    (a : StreettAuxF σ) (anchor : σ) (stem : List σ) (R : Region) (s : MachineState) :=
+  ∃ (x : Component σ) (path : List σ) (tail : Region),
+    x.pass = p ∧ x.l.ptr = ptr ∧ anchor = x.step.state ∧ stem = (anchor::path).reverse ∧
+    returned t ra 3 (counters p g total (recorded g total first) tailPtr ⋆
+      (header p 3 x.frame ⋆ (R ⋆ tail))) s ∧
+    Witness.Readback x a s.data.dmem ∧ Witness.walk s.data.dmem ptr x.frame (anchor::path) ∧
+    Cell (p+136) (.ofNat 64 committed) s.data.dmem ∧ WitnessBounds x a path s.data.dmem
+
+theorem linked_witness {σ : Type u} [BEq σ] [Hashable σ]
+    {s : MachineState} {link : Int64} (ptr : σ → W)
+    (g total first tailPtr : W) (committed : Nat) (a : StreettAuxF σ) (x : Component σ)
+    (path : List σ) (tail : Region) (same : x.pass = p) (layout : x.l.ptr = ptr)
+    (inv : nested t ra p u link)
+    (ret : Returned u link p 3 x.frame
+      (wordAt (p+152) total ⋆ ((wordAt (p+184) g ⋆ (wordAt (p+256) first ⋆
+        (wordAt (p+176) tailPtr ⋆ (R ⋆ saves t ra)))) ⋆ tail)) s)
+    (stable : ∀ F mem, (wordAt (p+152) total ⋆ (F ⋆ tail)) mem →
+      Witness.Readback x a mem ∧ Witness.walk mem ptr x.frame (x.step.state::path) ∧
+      Cell (p+136) (.ofNat 64 committed) mem ∧ WitnessBounds x a path mem) :
+    Eventually (step1 code.toExecutable)
+      (witnessed p ptr t ra g total first tailPtr committed a x.step.state (x.step.state::path).reverse R) s := by
+  have split : (wordAt (p+152) total ⋆ ((wordAt (p+184) g ⋆ (wordAt (p+256) first ⋆
+        (wordAt (p+176) tailPtr ⋆ (R ⋆ saves t ra)))) ⋆ tail)) =
+      (counters p g total first tailPtr ⋆ (R ⋆ tail)) ⋆ saves t ra := by
+    unfold counters
+    ac_rfl
+  rw [split] at ret
+  refine eventually_trans _ _ _ _ (lift_result inv ret) ?_
+  rintro ⟨v,pc⟩ ⟨atPC,inside,value,_⟩
+  dsimp only at atPC inside value
+  subst pc
+  rw [sep_comm_l] at inside
+  refine eventually_weaken _ _ _ _ ?_ (leave_found _ _ _ _ inside value)
+  intro z hz
+  refine ⟨x,path,tail,same,layout,rfl,rfl,hz,?_⟩
+  obtain ⟨_,⟨_,@DF@ _,mem⟩,_⟩ := hz
+  simp only [counters,sep_assoc] at mem
+  repeat rw [sep_comm_l _ (wordAt (p+152) total)] at mem
+  repeat rw [←sep_assoc _ _ tail] at mem
+  rw [sep_assoc] at mem
+  exact stable _ _ mem
+
+open Lean in
+run_meta do
+  for decl in [``leave_request,``linked_witness] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Driver

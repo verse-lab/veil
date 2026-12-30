@@ -1,0 +1,84 @@
+module
+
+public import NativeBranches
+public import OuterFair
+import all Lasso.InternNat.Table
+import all Lasso.InternNat.Correct
+import all Lasso.InternNat.Check
+import Lean
+
+/-! The entry cursor is 3 with both counters zero. Branches are
+obtained from the user's formula by Lasso's fairness hoister. -/
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Native
+open GenericLace.Native Lasso Lasso.InternNat GenericLasso.Interned.Outer
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 16384
+attribute [local instance] BranchImage.layout PathImage.layout
+
+variable {σ : Type} [BEq σ] [Hashable σ] (out : Output σ) (image : Executable)
+    (step : LSys.StepFn Nat σ) (φ : Formula Nat)
+
+def Called (roots : List Nat) (table : IdTable σ) (s : MachineState) :=
+  let split := hoistFairness (φ.toNNF false).splitConj
+  let grouped := rehoist split.2
+  let bs := branches grouped.2
+  bs.length + 3 < 2^64 ∧
+  Feed out image step (split.1 ++ grouped.1) roots bs 0 0 0 ⟨table,0⟩ s
+
+variable {out image step φ} [LawfulBEq σ] [LawfulHashable σ]
+    {roots : List Nat} {table : IdTable σ} {s : MachineState}
+
+theorem run_check (path : Embedded PathImage.code.toExecutable image)
+    (branch : Embedded BranchImage.code.toExecutable image)
+    (call : Called out image step φ roots table s) :
+    Eventually (step1 image) (fun z => ∃ o last,
+      checkNat (internSys step) φ roots table = (o,last.table,last.calls) ∧
+      (trace (internSys step)).Check φ roots table () o last () ∧
+      Returned out o last z ∧ (∀ n, o = .empty n → last.calls = n)) s := by
+  unfold Called at call
+  dsimp only at call
+  obtain ⟨size,start⟩ := call
+  refine eventually_weaken _ _ _ _ ?_ (run_branches path branch (by simpa using size) (by decide) start)
+  rintro z ⟨o,last,eq,events,ret⟩
+  have result : checkNat (internSys step) φ roots table = (o,last.table,last.calls) := by
+    unfold checkNat Lasso.InternNat.check
+    dsimp only
+    rw [eq]
+  refine ⟨o,last,result,events,ret,?_⟩
+  rintro n rfl
+  exact Counts.check_calls (internSys step) φ roots table last.table n last.calls result
+
+variable [Inhabited σ] {initial : List σ} {edge : Nat → Bool}
+
+omit [LawfulHashable σ] in
+/-- The exact route used by the public checker, including its response
+to a failed decode. This equality does not postulate success. -/
+theorem public_result {o : Outcome} {last : St (IdTable σ)}
+    (route : pruneApplicableNat edge φ = true)
+    (checked : checkNat (internSys step) φ (seed initial).1.toList (seed initial).2 =
+      (o,last.table,last.calls)) :
+    checkFair φ initial step edge =
+      (decode last.table o).getD (shippedRouted φ initial step edge) := by
+  unfold checkFair
+  rw [ite_eq_left route]
+  dsimp only
+  erw [checked]
+  cases o with
+  | empty | fallback => rfl
+  | found stem loop =>
+    dsimp only [decode]
+    cases stem.mapM last.table.decode? <;> cases loop.mapM last.table.decode? <;> rfl
+
+open Lean in
+run_meta do
+  for decl in [``run_check, ``public_result] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Native

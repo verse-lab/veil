@@ -1,0 +1,147 @@
+module
+
+public import Closure
+public import Retained
+public import FlushCaller
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@
+open GenericLace.Native Lasso Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack
+open Std.ExtHashMap PassImage GenericLasso.Interned.Stack GenericLasso.Interned.Flush
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+abbrev Protected (t : MachineData) (R : Mem 64 → Prop) :=
+  Owned 8 (t.regs.rsp.toBitVec - 8) ⋆ R
+
+def ExitAt (t : MachineData) (s : MachineState) (phase : W) (R : Mem 64 → Prop) :=
+  s.pc = code.toExecutable.addrOf @pc:pass_return@ ∧ SavedRegs t s.data ∧
+  s.data.regs.rsp.toBitVec = t.regs.rsp.toBitVec ∧ s.data.df = false ∧
+  s.data.regs.rax.toBitVec = phase ∧ Protected t R s.data.dmem
+
+/-- All three outcomes of a full-mask SCC closure, from the first read
+of the retained edge slice to the next dispatch or return. A pending
+candidate still owns its rows until the next call resumes the flush. -/
+theorem linked_after_close {σ : Type u} {L : Type w} [BEq σ] [Hashable σ] [Inhabited σ]
+    [LawfulBEq σ] [LawfulHashable σ]
+    (cs : CompiledSpec σ L) (hw : cs.WF) (committed : Nat)
+    (a : StreettAuxF σ) (step : DFSStep σ Nat)
+    (top : a.dstack.back? = some (step.pos, fullAccMask cs.numMarks))
+    (fit : cs.numOptions + cs.numOptMarks ≤ 64)
+    (ng : cs.conjunctStart.size - 1 < 2^64)
+    (short : (Close.edges a step).length < 2^60)
+    (bits : ∀ e ∈ Close.edges a step, e.bits < 2 ^ (cs.numOptions + cs.numOptMarks))
+    (l : Layout σ) (keys : List σ) (nd : keys.Nodup) (all : a.live.toList ⊆ keys)
+    (pos : step.pos < a.live.size) (small : a.live.size * 24 < 2^64)
+    (hs : a.liveSuccs.size = a.live.size) (ho : a.liveOpts.size = a.live.size)
+    (ctx frame base spec old : W) (current saved : Cursors) (extra : Mem 64 → Prop)
+    (indices : ∀ (q : σ) (i : Nat), a.liveIndex[q]? = some i → i < a.live.size) :
+    let retained := { a with
+      liveSuccs := a.liveSuccs.setIfInBounds step.pos step.succ
+      liveOpts := a.liveOpts.setIfInBounds step.pos step.succOpts }
+    let next := endAt l.live a.live.size 24
+    let stop := endAt l.live step.pos 24
+    let count := BitVec.ofNat 64 a.live.size
+    let height := BitVec.ofNat 64 step.pos
+    let cur := cursorsAt ctx frame base count height current saved
+    let property := Select.inputAt ctx spec (Select.options cs 0) (Select.groups cs 0) (.ofNat 64 committed)
+    let rows := Scan.buffer retained.liveSuccs retained.liveOpts step.pos
+    let R := Scan.inputsAt ctx cs.numOptions l.ptr saved.edges rows ⋆ extra
+    let before := liveBefore l keys retained ⋆ (limits ctx frame next stop ⋆ (cur ⋆ R))
+    let retired := liveAfter l keys retained step.pos
+    encoding code = some bytes ∧
+    ((∀ e ∈ rows, e.1 ∈ keys) →
+    current.edges = saved.edges + .ofNat 64 (rows.length * 16) →
+    ∀ t : MachineData, t.regs.rsp.toBitVec.toNat % 16 = 0 → t.df = false →
+      t.regs.r12.toBitVec = frame → t.regs.rbx.toBitVec = ctx →
+      Protected t (property old ⋆ before) t.dmem →
+      Eventually (step1 code.toExecutable) (fun s => ∃ mask status,
+          Close.resume committed a step mask status = streettPopF cs committed a step ∧
+          if status = 0 then
+            ExitAt t s 3 (retired ⋆ (limits ctx frame next stop ⋆ (cur ⋆ (property mask ⋆ R))))
+          else if mask = 0 then
+            s.pc = afterFlush frame base ∧ Rewound frame base t s.data ∧
+              Protected t (retired ⋆ (limits ctx frame stop stop ⋆
+                (cursorsAt ctx frame base height height saved saved ⋆ (property mask ⋆ R)))) s.data.dmem
+          else ExitAt t s 2 (liveBefore l keys retained ⋆ (limits ctx frame next stop ⋆
+                  (cur ⋆ (property mask ⋆ R)))))
+        ⟨t, code.toExecutable.addrOf @pc:pass_scan@⟩) := by
+  intro retained next stop count height cur property rows R before retired
+  refine ⟨encoded, ?_⟩
+  intro cover endPtr t aligned forward frameEq ctxEq initial
+  have bounded : ∀ (q : σ) (i : Nat), a.liveIndex[q]? = some i → i+1 < 2^63 := by
+    intro q i h
+    have := indices q i h
+    omega
+  have width : ∀ e ∈ Close.edges a step, e.bits < 2^64 :=
+    fun e h => Nat.lt_of_lt_of_le (bits e h) (Nat.pow_le_pow_right (by decide) fit)
+  have pre : ScanEntry ctx frame saved.edges step.pos cs.numOptions (Close.edges a step)
+      (property old ⋆ before) t := by
+    refine ⟨aligned, forward, frameEq, ctxEq, initial, ?_⟩
+    intro F m mem
+    have move (A B C D E : Mem 64 → Prop) :
+        F ⋆ (A ⋆ (B ⋆ (C ⋆ (D ⋆ (E ⋆ extra))))) =
+          A ⋆ (B ⋆ (C ⋆ (D ⋆ (E ⋆ (F ⋆ extra))))) := by
+      rw [sep_comm_l F, sep_comm_l F, sep_comm_l F, sep_comm_l F, sep_comm_l F]
+    unfold before R at mem
+    rw [move] at mem
+    exact Scan.retained_region nd l retained step.pos cs.numOptions ctx frame base next stop
+      current saved bounded cover width endPtr mem
+  have rs : retained.liveSuccs.size = retained.live.size := by simp [retained, hs]
+  have ro : retained.liveOpts.size = retained.live.size := by simp [retained, ho]
+  have close := (linked_close cs hw committed a step top fit ng (by omega) short bits
+    ctx frame saved.edges spec old before).2
+  refine eventually_trans _ _ _ _ (close t pre) ?_
+  rintro ⟨u, pc⟩ ⟨mask, status, hpc, out, answer⟩
+  dsimp only at hpc out
+  subst pc
+  rcases out with ⟨savedRegs, sp, df, mem, pending⟩
+  have align : u.regs.rsp.toBitVec.toNat % 16 = 0 := by rw [sp]; exact pre.1
+  have hp : u.regs.rbx.toBitVec = ctx := by rw [savedRegs.1]; exact pre.2.2.2.1
+  have hf : u.regs.r12.toBitVec = frame := by rw [savedRegs.2.2.1]; exact pre.2.2.1
+  have preserved : Protected u (liveBefore l keys retained ⋆
+      (limits ctx frame next stop ⋆ (cur ⋆ (property mask ⋆ R)))) u.dmem := by
+    unfold Protected
+    rw [sp]
+    change (Protected t (property mask ⋆ (liveBefore l keys retained ⋆
+      (limits ctx frame next stop ⋆ (cur ⋆ R))))) u.dmem at mem
+    unfold Protected at mem
+    rw [sep_comm_l (property mask), sep_comm_l (property mask), sep_comm_l (property mask)] at mem
+    exact mem
+  by_cases found : status = 0
+  · have call := (linked_found l keys retained step.pos nd all (Nat.le_of_lt pos) small rs ro
+      ctx frame (cur ⋆ (property mask ⋆ R))).2
+    rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at call
+    rw [afterSelect, ite_eq_left found]
+    refine eventually_weaken _ _ _ _ ?_ (call u ⟨align, df, hp, hf, preserved⟩)
+    rintro v ⟨pc, regs, sp', dir, event, post⟩
+    refine ⟨mask, status, answer, ?_⟩
+    rw [ite_eq_left found]
+    refine ⟨pc, ?_, sp'.trans sp, dir, event, ?_⟩
+    · unfold SavedRegs at savedRegs regs ⊢
+      grind
+    · rw [sp] at post; exact post
+  by_cases empty : mask = 0
+  · have call := (linked_flush_call l keys retained step.pos nd all (Nat.le_of_lt pos) small rs ro
+      ctx frame base current saved (property mask ⋆ R)).2
+    rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at call
+    rw [afterSelect, ite_eq_right found, ite_eq_left empty]
+    refine eventually_weaken _ _ _ _ ?_ (call u ⟨align, df, hp, hf, preserved⟩)
+    rintro v ⟨pc, ⟨sp', dir, frame', regs⟩, post⟩
+    refine ⟨mask, status, answer, ?_⟩
+    rw [ite_eq_right found, ite_eq_left empty]
+    try rw [sp] at post
+    refine ⟨pc, ⟨sp'.trans sp, dir, frame', ?_⟩, post⟩
+    unfold SavedRegs at savedRegs regs ⊢
+    dsimp only at regs ⊢
+    grind
+  rw [afterSelect, ite_eq_right found, ite_eq_right empty]
+  refine .done _ ⟨mask, status, answer, ?_⟩
+  rw [ite_eq_right found, ite_eq_right empty]
+  refine ⟨rfl, savedRegs, sp, df, pending found empty, ?_⟩
+  unfold Protected at preserved; rw [sp] at preserved; exact preserved
+
+end GenericLasso.Interned.@ARCH@

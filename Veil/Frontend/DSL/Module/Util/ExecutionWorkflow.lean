@@ -375,7 +375,7 @@ private def compileModel (sourceFile : String) (callExpr : Term)
     (timing? : Option (IO.Ref BuildTiming) := none) : CommandElabM (Option System.FilePath) := do
   if ← cancelToken.isSet then return none
   let emitStartMs ← IO.monoMsNow
-  let cCode ← generateCCode command callExpr
+  let cCode := (← generateCCode command callExpr) ++ command.nativeSupport
   let emitCMs := (← IO.monoMsNow) - emitStartMs
   if ← cancelToken.isSet then return none
   let imports ← liftCoreM <| ModelChecker.Compilation.executionImports (← getEnv)
@@ -689,7 +689,10 @@ def run (command : ModelChecker.Compilation.CompiledCommandSpec)
     return ← runIROnly command stx callExpr
   if veil.modelChecker.buildOnly.get (← getOptions) then
     return ← runBuildOnly command stx callExpr extractMs
-  let mode := if (← liftIO isVeilOnlineEnv) then .interpreted else mode
+  let online ← liftIO isVeilOnlineEnv
+  if online && !command.nativeSupport.isEmpty then
+    throwError "Assembly checking needs native compilation. Use a local workspace or set `veil.assembly.proofOnly` to true."
+  let mode := if online then .interpreted else mode
   let ctx ← allocExecutionContext mod stx parallelCfg kind initialProgress
   match mode with
   | .interpreted => runInterpreted ctx callExpr

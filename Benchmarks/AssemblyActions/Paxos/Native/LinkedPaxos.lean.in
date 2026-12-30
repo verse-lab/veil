@@ -1,0 +1,112 @@
+module
+
+public import Safety
+public import ControlInitial
+public import Instance
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Controller
+open GenericLace.Native.Snapshots.@ISA@
+open Veil Paxos GenericLace.Native GenericLace.Native.Snapshots GenericLace.Native.@ISA@
+open GenericLace.Native.Snapshots.@ISA@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Input Snapshot
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+attribute [local instance] LaceImage.layout
+
+variable (a v n : Nat) [NeZero a] [NeZero v]
+  (ha : a ≤ 2 ^ 63) (hv : v < 2 ^ 63) (bound : n + 2 ≤ 2 ^ 63)
+
+local notation "S" => PaxosNative.Runtime.State a v n
+local notation "Q" => MinQuorum (Fin a)
+local notation "C" => OrdList (Fin a)
+local notation "k" => finCodec a v ha hv
+local notation "sys" => PaxosNative.Runtime.model a v n
+local notation "cap" => PaxosNative.Runtime.rowBound a v n
+local notation "msg" => PaxosNative.Runtime.messageBound a v n
+
+/-- Physical state at entry to the FIFO. The only snapshot is the
+initialized root. Neither a catalog nor a decoder is passed at runtime. -/
+def startHeap (u : Catalog) (d : Domain) (addr : Addresses) (orig : MachineData)
+    (base : W) (mem : Mem 64) : Prop :=
+  ∃ (alloc : Allocation) (r : Retained) (scratch : Scratch) (old : W),
+    alloc.Fits u (pack (keysOnly k) []) ∧ r.cache.parent = 0 ∧
+    r.cache.stable.length = a ∧ r.cache.spare.length = cap ∧
+    addr.heap orig base scratch old (alloc.store (pack (keysOnly k) []))
+      (retainedHeap d addr orig (keysOnly k) r.cache ⋆ wordAt (addr.context+112) r.operation) mem
+
+include bound in
+/-- The runtime Fin instantiation needs no certificate for quorum
+intersection, data representation, row evaluation or key assignment.
+The caller supplies the ABI data and sufficient memory. -/
+theorem paxos_lace
+    (small : ∀ xs : List S, xs.Nodup → (∀ x ∈ xs, (sys).reachable x) → xs.length < 2 ^ 37)
+    (budget : cap < 2 ^ 24) :
+    Protocol.Images ∧ ∃ u : Catalog,
+      u.Valid ∧ u.roots = [8] ∧ u.width = a * 4 + msg * 5 + 9 ∧
+      u.payload 8 = snapshot k (initial : S) ∧
+      (∀ p, (∃ i ∈ u.keys, u.payload i = p) ↔
+        ∃ s : S, (sys).reachable s ∧ snapshot k s = p) ∧
+      ∀ (d : Domain) (addr : Addresses) (orig : MachineData),
+        StaticLayout k d addr Q n C → CallReady orig → d.first.toNat + cap * 40 < 2 ^ 63 →
+        ∀ base, ChecksSafety u orig base (startHeap a v n ha hv u d addr orig base)
+          (∀ s : S, (sys).reachable s → holds s) := by
+  rw [PaxosNative.Runtime.model_eq] at small ⊢
+  have row (s : S) (_ : (PaxosNative.Runtime.genericModel a v n).reachable s) :
+      (transitions s).successes.length < 2 ^ 24 := by
+    have le := PaxosNative.Runtime.transitions_le a v ha hv n s bound
+    rw [PaxosNative.Runtime.model_eq] at le
+    exact Nat.lt_of_le_of_lt le budget
+  have room (s : S) (_ : (PaxosNative.Runtime.genericModel a v n).reachable s) :
+      (snapshot k s).length + 8 ≤ a * 4 + msg * 5 + 9 := by
+    simp only [snapshot,pack,List.length_cons,List.length_append,fields_length,packets_length,
+      PaxosNative.Runtime.slot_count]
+    have := PaxosNative.Runtime.messages_le a v ha hv n s
+    omega
+  obtain ⟨encoded,u,decodeKey,valid,roots,width,root,exactly,safe⟩ :=
+    linked_safety k (finCodec_ordered a v ha hv) rfl bound
+      (PaxosNative.Runtime.intersection a v n) small row _ room
+  refine ⟨encoded,u,valid,roots,width,root,exactly,?_⟩
+  intro d addr orig layout ready region
+  have fit : ParametersFit k decodeKey u d addr orig cap := by
+    apply layout.fit bound ready region
+    · rw [PaxosNative.Runtime.parameters_eq]
+      change a < 2 ^ 64
+      omega
+    · intro i _
+      have count := PaxosNative.Runtime.messages_le a v ha hv n (decodeKey i)
+      have pos : 0 < 2 * a := by have := NeZero.ne a; omega
+      have le := Nat.le_mul_of_pos_left msg pos
+      unfold PaxosNative.Runtime.rowBound at budget
+      omega
+    · intro i _
+      unfold labels
+      rw [PaxosNative.Runtime.parameters_eq, PaxosNative.Runtime.labels_eq]
+      exact PaxosNative.Runtime.capacity_le a v ha hv n (decodeKey i)
+  intro base head ptr frame mem t entry input
+  apply safe d addr orig cap fit base head ptr frame mem t entry
+  rw [InputsMem.frame] at input ⊢
+  apply sep_mono _ (fun _ h => h) input
+  intro m h
+  have split := InputsMem.extract h
+  rw [← emp_sep ((model k decodeKey d addr orig cap).storage u addr orig base (some [8])),
+    InputsMem.frame]
+  refine sep_mono (fun _ x => x) ?_ split
+  rintro m' ⟨alloc,r,scratch,old,fits,empty,stable,space,heap⟩
+  have len : r.cache.stable.length = (keysOnly k).length := by
+    rw [PaxosNative.Runtime.keysOnly_eq,List.length_map,List.length_range,stable]
+  exact Allocation.start k rfl valid roots root fits d addr orig base empty len space heap
+
+end PaxosNative.@ISA@.Controller
+
+open Lean PaxosNative.@ISA@.Controller in
+run_meta do
+  for decl in [``paxos_lace, ``linked_safety] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"@ISA@ {decl} uses {used}"

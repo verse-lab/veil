@@ -1,0 +1,97 @@
+module
+
+public import Finish
+public import Cut
+public import Stem
+import all Lasso.InternNat.Check
+import all Lasso.SCC.StreettPruneFastP
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@
+open GenericLace.Native Lasso Lasso.InternNat PassImage Boundary Flush
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {σ : Type u} {L : Type w} {μ : Type x}
+  [BEq σ] [Hashable σ] [Inhabited σ] [LawfulBEq σ] [LawfulHashable σ]
+  (cs : CompiledSpec σ L) (cr : Nat) (c : Component σ)
+  (succs : σ → Array σ) (edgeMarks : σ → σ → Std.HashSet Nat)
+  (expand : μ → σ → Expansion σ × μ) (m : μ) (rest : List (Frame σ Nat))
+
+/-- The scan uses the suffix of the global edge and mark buffers.
+The saved frame and current cursors determine its address and length.
+All three outcomes preserve both entire buffers, including any rows
+that the allocator can now reuse. On FOUND, the live slots, edge
+targets and the path obtained by walking the frame links encode the
+same component and stem as the reference DFS. -/
+theorem linked_packed_finish (v : c.Valid cs.numMarks) (full : c.mask = fullAccMask cs.numMarks)
+    (logical : StreettAuxF σ) (resident : c.a = Recorded.materialize logical rest)
+    {graph : σ → Array σ} {rows : σ → Array σ × Array (Std.HashSet Nat) × Array Nat}
+    (invF : InvF graph rows (c.step :: rest.map (·.val)) logical)
+    (closed : ∀ q ∈ c.keys, ∀ v ∈ graph q, v ∈ c.keys)
+    (packed : ∀ q, ∀ b ∈ (rows q).2.2, b < 2 ^ (cs.numOptions + cs.numOptMarks))
+    (hw : cs.WF) (fit : cs.numOptions + cs.numOptMarks ≤ 64)
+    (ng : cs.conjunctStart.size - 1 < 2^64)
+    (cut : Cut c) (short : cut.bits.length < 2^60)
+    (t s : MachineData) (ra : Int64) (phase top spec old : W) (other : Mem 64 → Prop)
+    (pre : Active t ra c.pass phase top c.frame
+      (c.before cs.numMarks (cut.data cs cr spec old
+        (Witness.links c.l (c.frame-80) rest ⋆ other))) s) :
+    let R := Witness.links c.l (c.frame-80) rest ⋆ other
+    let data := fun mask => c.fields cs.numMarks (cut.data cs cr spec mask R)
+    GenericLasso.Interned.@ARCH@.encoding code = some bytes ∧
+    dfsGoM (streettOpsP cs cr) succs edgeMarks expand m logical (⟨c.step,c.sizes⟩ :: rest) =
+      (let (next, found) := streettPopF cs cr logical c.step
+       if found then some (some (c.step.state, (c.step.state :: rest.map (·.1.state)).reverse), next, m)
+       else dfsGoM (streettOpsP cs cr) succs edgeMarks expand m next rest) ∧
+    Eventually (step1 code.toExecutable) (fun z => ∃ mask status,
+      Close.resume cr c.a c.step mask status =
+        (let result := streettPopF cs cr logical c.step
+         (Recorded.materialize result.1 rest, result.2)) ∧
+      if status = 0 then
+        z.pc = ra ∧ @ABI@.Ret 32 (header c.pass 3 c.frame ⋆ c.found (data mask)) ra t z.data ∧
+          RetU64 z.data 3 ∧ Witness.Readback c (streettPopF cs cr logical c.step).1 z.data.dmem ∧
+          Witness.walk z.data.dmem c.l.ptr c.frame (c.step.state :: rest.map (·.val.state))
+      else if mask = 0 then
+        z.pc = afterFlush c.frame c.l.dfs ∧
+          Active t ra c.pass phase top c.pending.top (c.pending.after (data mask)) z.data
+      else
+        z.pc = ra ∧ @ABI@.Ret 32 (header c.pass 2 c.frame ⋆ c.pending.before (data mask)) ra t z.data ∧
+          RetU64 z.data 2)
+      ⟨s, code.toExecutable.addrOf @pc:pass_dispatch@⟩ := by
+  intro R data
+  have fits : (Close.edges c.a c.step).length < 2^60 := by
+    rw [Close.edges, ← Scan.load_buffer, List.length_map]
+    change c.slice.length < 2^60
+    rw [← (cut.split v).2.2, List.length_drop]
+    omega
+  rw [cut.scan cs cr spec old R v] at pre
+  obtain ⟨encoded, equation, execution⟩ :=
+    linked_finish cs cr c succs edgeMarks expand m rest v full logical resident
+      invF closed packed hw fit ng fits (cut.ends v).1 t s ra phase top spec old (cut.remainder R) pre
+  refine ⟨encoded, equation, ?_⟩
+  refine eventually_weaken _ _ _ _ ?_ execution
+  rintro z ⟨mask, status, eq, out⟩
+  simp only [cut.join cs cr spec mask R v] at out
+  refine ⟨mask, status, eq, ?_⟩
+  by_cases found : status = 0
+  · subst status
+    rw [ite_eq_left rfl] at out ⊢
+    obtain ⟨pc, ret, value⟩ := out
+    refine ⟨pc, ret, value, ?_⟩
+    obtain ⟨_, @DF@ _, mem⟩ := ret
+    rw [sep_comm (header c.pass 3 c.frame) (c.found _)] at mem
+    repeat rw [sep_comm_l _ (c.found _)] at mem
+    have actual := (Recorded.component c invF resident v.valid.covers closed).1
+    exact ⟨Witness.readback cs cr cut v short spec mask _ rest (congrArg Prod.fst eq) mem,
+      Witness.stem cs cr cut v spec mask rest actual mem⟩
+  rw [ite_eq_right found] at out ⊢
+  exact out
+
+#print axioms linked_packed_finish
+end GenericLasso.Interned.@ARCH@

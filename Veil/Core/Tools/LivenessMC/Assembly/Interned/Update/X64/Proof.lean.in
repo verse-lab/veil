@@ -1,0 +1,61 @@
+module
+
+public import PassImage
+public import Merge
+import Kraken.X64.Sep
+import Kraken.Tactics
+
+@[expose] public section
+
+open GenericLasso.Interned.Merge PassImage
+open Kraken.X64 Kraken.X64.SysV Kraken.X64.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+/-- SysV two-word struct return, preserving the caller's memory frame. -/
+def returns (low mask target edge child cycleBit low' mask' : Word) : Prop :=
+  letI := layout
+  ∀ (R : Mem 64 → Prop) (ra : Int64),
+    CallSpec code "lasso_merge" ra
+      (fun t => SysV.Call 0 R ra t ∧
+        t.regs.rdi.toBitVec = low ∧ t.regs.rsi.toBitVec = mask ∧
+        t.regs.rdx.toBitVec = target ∧ t.regs.rcx.toBitVec = edge ∧
+        t.regs.r8.toBitVec = child ∧ t.regs.r9.toBitVec = cycleBit)
+      (fun t s => SysV.Ret 0 R ra t s ∧ s.dmem = t.dmem ∧
+        s.regs.rax.toBitVec = low' ∧ s.regs.rdx.toBitVec = mask') (by decide)
+
+theorem computes : Computes returns := by
+  intro low mask target edge child cycleBit hl ht
+  letI := layout
+  unfold returns
+  intro R ra
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro t ⟨⟨-, hdf, hmem⟩, hlow, hmask, htarget, hedge, hchild, hcycle⟩
+  sym only => kstep 3; tactic =>
+  rename_i u _
+  have condition : u.msb = true ↔ low < target := by
+    simp (config := { zetaDelta := true }) [hlow, htarget]
+    exact compareWords low target hl ht
+  simp only [condition]
+  split
+  all_goals
+    sym only => kstep; tactic =>
+    refine Eventually.done _ ⟨?_, ⟨?_, hdf, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_⟩, rfl, ?_⟩
+    · rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]
+    · simp (config := { zetaDelta := true })
+    · exact Owned.intro hmem (Int.toBytes_length _ _)
+    · simp (config := { zetaDelta := true }) [hlow, htarget, hmask, hedge, hchild, hcycle]
+
+theorem linked_update :
+    letI := layout
+    GenericLasso.Interned.X64.encoding code = some bytes ∧ UpdateCorrect returns :=
+  ⟨encoded, update_correct computes⟩
+
+theorem linked_pop :
+    letI := layout
+    GenericLasso.Interned.X64.encoding code = some bytes ∧ PopCorrect returns :=
+  ⟨encoded, pop_correct computes⟩
+
+#print axioms linked_update
+#print axioms linked_pop

@@ -1,0 +1,99 @@
+module
+
+public import DispatchEmit
+public import Embedding
+public import InternTableLink
+import all Kraken.Separation
+import Lean
+
+@[expose] public section
+
+namespace GenericLace.Native.Snapshots.@ISA@.Dispatch
+open GenericLace.Native.@ISA@
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] InternImage.layout
+
+variable (model : Program) [Kraken.WellFormedLayout (prog (bridge ++ model))]
+local notation "image" => prog (bridge ++ model)
+
+structure Linked : Prop where
+  intern : Embedded InternImage.code (image) "lace_intern"
+  entry : "lace_intern" ∈ Kraken.Program.labels (image)
+  alias : (image).toExecutable.labels.label? "intern_entry" =
+      (image).toExecutable.labels.label? "lace_intern"
+
+structure Room (r : Runtime) (d : Table) (bs : List W) (xs : List Node)
+    (spare : List W) (ys : Payload) : Prop where
+  table : r.table = d.addr
+  nd : bs.Nodup
+  used : bucket d ys ∈ bs
+  finish : d.stop = d.next + bytes spare
+  capacity : spare.length * 8 < 2 ^ 64
+  short : ys.length * 8 < 2 ^ 64
+  width : ∀ x ∈ xs, x.ptr ≠ 0 ∧ x.data.length * 8 < 2 ^ 64
+  room : d.next ≠ d.stop
+  nz : d.next ≠ 0
+  fresh : ∀ x ∈ xs, x.ptr ≠ r.candidate ∧ x.key ≠ 0
+
+/-- On the edge path, invoke the actual interner, adopt or reuse the
+candidate storage, then give Lace the assigned key. All duplicate keys
+are decided by the full payload, including the case of hash collisions. -/
+theorem emit (linked : Linked model) {orig t : MachineData} {r : Runtime} {v : V}
+    {k i parent link key : W} {d : Table} {bs spare : List W} {xs : List Node}
+    {ys : Payload} {F : Heap} (ready : CallReady orig) (active : Active orig t r.ptr)
+    (room : Room r d bs xs spare ys)
+    (mem : emission orig v k i r parent (staged d bs xs spare r.candidate link key ys) F t.dmem) :
+    Eventually (step1 (image).toExecutable)
+      (fun u => ∃ m, (driver (bridge ++ model) orig).accept v k i (answer d xs ys) m u ∧
+        emission orig v k i (recorded r xs ys) parent
+          (after d bs xs spare r.candidate link key ys) F m)
+      ⟨t,(image).toExecutable.addrOf @pc:model_emit@⟩ := by
+  have abi : InternCall model r.table r.candidate (answer d xs ys)
+      (staged d bs xs spare r.candidate link key ys)
+      (after d bs xs spare r.candidate link key ys) := by
+    refine ⟨linked.entry,linked.alias,?_⟩
+    intro G ra
+    rw [room.table]
+    exact linked.intern (linked_table d bs xs spare r.candidate link key ys room.nd
+      room.used room.finish room.capacity room.short room.width G ra).2
+  have runtime := mem
+  unfold emission at runtime
+  repeat rw [sep_comm_l _ (r.heap parent)] at runtime
+  obtain ⟨ht,hq⟩ := Runtime.pointers runtime
+  refine eventually_trans _ _ _ _ (invoke model active ready ht hq mem abi) ?_
+  exact fun _ h => accept model h room.table room.used room.room room.nz room.fresh
+
+/-- The wrapper prefix and interner call target belong to this particular
+complete program. This is checked once at link time. -/
+def Connected (provider : Program) [layout : Kraken.WellFormedLayout (prog provider)] : Prop :=
+  ∃ tail : Program, ∃ eq : provider = bridge ++ tail, @Linked tail (eq ▸ layout)
+
+theorem connect (provider tail : Program) [layout : Kraken.WellFormedLayout (prog provider)]
+    (prefixEq : provider = bridge ++ tail)
+    (intern : Embedded InternImage.code (prog provider) "lace_intern")
+    (entry : "lace_intern" ∈ Kraken.Program.labels (prog provider)) (k : Nat)
+    (ha : (prog provider).findIdx? (·.isLabel "intern_entry") = some k)
+    (hb : (prog provider).findIdx? (·.isLabel "lace_intern") = some (k+1))
+    (marker : (prog provider)[k]? = some (.label "intern_entry")) : Connected provider := by
+  subst provider
+  refine ⟨tail,rfl,intern,entry,?_⟩
+  have lab : (prog (bridge ++ tail)).toExecutable.program[k]? =
+      some ⟨.label "intern_entry",0⟩ := by
+    rw [Kraken.Layout.apply_getElem?,marker]
+    simp [Kraken.Layout.size,marker]
+  rw [Kraken.label?_eq_some_addrOf ha,Kraken.label?_eq_some_addrOf hb,
+    Kraken.Executable.addrOf_succ _ lab]
+  simp
+
+end GenericLace.Native.Snapshots.@ISA@.Dispatch
+
+open Lean GenericLace.Native.Snapshots.@ISA@.Dispatch in
+run_meta do
+  for decl in [``enter,``done,``bad,``emit] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"@ISA@ {decl} uses {used}"

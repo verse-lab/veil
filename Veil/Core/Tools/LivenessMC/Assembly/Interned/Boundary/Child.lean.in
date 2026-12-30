@@ -1,0 +1,75 @@
+module
+
+public import BoundaryStart
+public import ChildMemory
+public import DispatchRun
+import all Lasso.SCC.StreettPruneFastP
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@
+open GenericLasso.Interned.Boundary GenericLace.Native Lasso Lasso.InternNat PassImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {σ : Type u} {L : Type w} {μ : Type x}
+  [BEq σ] [Hashable σ] [Inhabited σ] [LawfulBEq σ] [LawfulHashable σ]
+
+/-- A fresh successor advances its parent's cursor and reaches the ABI
+return. With room it pushes using the actual edge marks and reports
+EXPAND. Otherwise it reports FULL without allocating a new slot. -/
+theorem linked_child (b : Child σ L) (v : b.Valid)
+    (succs : σ → Array σ) (edgeMarks : σ → σ → Std.HashSet Nat)
+    (expand : μ → σ → Expansion σ × μ) (m : μ) (rest : List (Frame σ Nat))
+    (t : MachineData) (ra : Int64) (phase top : W) (R : Mem 64 → Prop) :
+    encoding code = some bytes ∧
+    dfsGoM (streettOpsP b.cs b.committed) succs edgeMarks expand m b.arena.aux (b.parent :: rest) =
+      Dispatch.resume b.cs b.committed b.arena.aux b.parent b.low b.mask succs edgeMarks expand m rest
+        (.push b.target b.marks) ∧
+    CallSpec code "pass_dispatch" ra
+      (Active t ra b.arena.pass phase top b.addr (b.before R))
+      (fun _ z => @ABI@.Ret 32
+          (header b.arena.pass b.result b.arena.frame ⋆ b.after R) ra t z ∧ RetU64 z b.result)
+      (by decide) := by
+  obtain ⟨route, _, equation⟩ := linked_routes.2 b.cs b.committed succs edgeMarks expand m
+    b.arena.aux b.parent rest b.low b.mask (b.addr+16) b.edges (b.arena.l.ptr b.target)
+    v.top (Nat.le_of_lt b.index) v.size v.low v.pos v.mask v.numMarks
+    (by intro j h; rw [b.fresh v] at h; contradiction)
+  rw [b.action v] at route equation
+  change routed b.input 0 0 at route
+  refine ⟨encoded, equation, ?_⟩
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  intro s active
+  obtain ⟨hs, mem⟩ := inside_iff.mp active
+  obtain ⟨F, separate⟩ := b.split v R
+  let save := saveArea t ra b.arena.pass phase top
+  have move := route t ra b.addr b.arena.pass b.labels b.bits (save ⋆ F) rfl
+  refine eventually_trans _ _ _ _ (move s hs ?_) ?_
+  · rw [Child.before, separate] at mem
+    simpa only [save, sep_assoc, sep_comm, sep_comm_l] using mem
+  rintro ⟨u, pc⟩ ⟨hpc, hu, updated, ptr, _⟩
+  dsimp only at hpc hu updated ptr
+  rw [branch, ite_eq_left rfl] at hpc
+  subst pc
+  rw [ite_eq_left rfl, b.adjacent v] at hu
+  have ready : Active t ra b.arena.pass phase top b.arena.frame
+      (b.arena.request (b.parentAt b.input.next ⋆ R)) u := by
+    refine inside_iff.mpr ⟨hu, ?_⟩
+    rw [separate]
+    simpa only [save, sep_assoc, sep_comm, sep_comm_l] using updated
+  have push := linked_push_body b.arena v.valid b.target b.marks v.inside v.fresh ra phase top
+    (b.parentAt b.input.next ⋆ R) t u ready (ptr rfl).1 (ptr rfl).2
+  refine eventually_trans _ _ _ _ push ?_
+  rintro ⟨z, pc⟩ ⟨hpc, done, value⟩
+  dsimp only at hpc done value
+  subst pc
+  have ret := (linked_return t ra b.arena.pass phase top b.arena.frame b.result (b.after R)).2
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at ret
+  exact ret z ⟨done, value⟩
+
+#print axioms linked_child
+end GenericLasso.Interned.@ARCH@

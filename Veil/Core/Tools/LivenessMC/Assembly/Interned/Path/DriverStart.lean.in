@@ -1,0 +1,192 @@
+module
+
+public import PathDriverSend
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Validate
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+namespace Driver
+
+theorem neutral (k : Caller) (phase : W) (x : Walker) (R : Region)
+    (ok : Bool) (t : MachineData) (ready : k.Live phase (x.atMem (k.base+104) ⋆ R) t)
+    (present : t.regs.@LEN@.toBitVec = .ofNat 64 ok.toNat) :
+    Eventually (step1 code.toExecutable)
+      (Send k phase x {Answer.init with present := ok} R)
+      ⟨t,code.toExecutable.addrOf @pc:report_neutral@⟩ := by
+  obtain ⟨inside,mem⟩ := ready
+  sym only => kstep 6; tactic =>
+  refine .done _ ⟨⟨rfl,inside.frame ?_,mem⟩,present,?_,?_,?_,?_⟩
+  all_goals simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs,Answer.init]
+
+theorem resume (k : Caller) (phase : W) (x : Walker) (a : Answer) (R : Region)
+    (which : phase = 1 ∨ phase = 2)
+    (t : MachineData) (ready : k.Live phase (x.atMem (k.base+104) ⋆ (Job.reply k.base a ⋆ R)) t) :
+    Eventually (step1 code.toExecutable)
+      (Send k phase x (if phase = 1 then {Answer.init with present := a.present} else a)
+        (Job.reply k.base a ⋆ R)) ⟨t,resumePC phase⟩ := by
+  have access := ready.2
+  rw [sep_comm_l _ (Job.reply _ _),sep_comm_l _ (Job.reply _ _)] at access
+  obtain ⟨⟨_,present⟩,⟨_,region⟩,⟨_,prop⟩,⟨_,alive⟩,⟨_,seen⟩⟩ := Job.read_reply access
+  obtain ⟨inside,mem⟩ := ready
+  have hp := inside.ctx
+  rcases which with rfl | rfl
+  · rw [ite_eq_left rfl]
+    change Eventually (step1 code.toExecutable) _ ⟨t,code.toExecutable.addrOf @pc:report_stem@⟩
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact present
+    case h_len => exact Int.toBytes_length _ _
+    kstep 0
+    tactic =>
+    apply neutral
+    · refine ⟨inside.frame ?_,mem⟩
+      simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+    · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  rw [ite_eq_right (by decide : (2:W) ≠ 1)]
+  change Eventually (step1 code.toExecutable) _ ⟨t,code.toExecutable.addrOf @pc:report_loop@⟩
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact present
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact region
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact prop
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact alive
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact seen
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨⟨rfl,inside.frame ?_,mem⟩,?_,?_,?_,?_,?_⟩
+  · simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+  all_goals simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+variable {σ : Type u} {L : Type w}
+
+def Init (k : Caller) (j : Job σ L) (phase : W) (x : Walker) (cursor : Cursor)
+    (R : Region) (s : MachineState) :=
+  k.At @pc:report_start@ phase (x.atMem (k.base+104) ⋆ (j.inputs k.base ⋆ R)) s ∧
+  s.data.regs.@ARG@.toBitVec = cursor.head ∧ s.data.regs.@LEN@.toBitVec = cursor.stop ∧
+  s.data.regs.@LOW@.toBitVec = cursor.tail ∧ cursor.probe = 0
+
+def Zero (k : Caller) (j : Job σ L) (phase : W) (x : Walker) (R : Region) (s : MachineState) :=
+  k.At @pc:report_start+6@ phase (x.atMem (k.base+104) ⋆ (j.inputs k.base ⋆ R)) s ∧
+  s.data.regs.@{r10|X10}@.toBitVec = 0
+
+theorem initCursor (k : Caller) (j : Job σ L) (phase : W) (x : Walker) (cursor : Cursor)
+    (R : Region) :
+    ∀ s, Init k j phase x cursor R s →
+      Eventually (step1 code.toExecutable) (Zero k j phase ⟨cursor,x.tally⟩ R) s := by
+  rintro ⟨t,pc⟩ ⟨⟨hpc,inside,mem⟩,ha,hb,hc,zero⟩
+  dsimp only at hpc inside mem ha hb hc
+  subst pc
+  have hp := inside.ctx
+  rw [sep_comm_l,Walker.atMem,sep_assoc] at mem
+  have h := Cursor.setHead cursor.head mem
+  have i := Cursor.setStop cursor.stop h
+  have g := Cursor.setTail cursor.tail i
+  have dst := Cursor.setProbe cursor.probe g
+  obtain ⟨_,head⟩ := (Cursor.read mem).1
+  obtain ⟨_,stop⟩ := (Cursor.read h).2.1
+  obtain ⟨_,close⟩ := (Cursor.read i).2.2.1
+  obtain ⟨_,probe⟩ := (Cursor.read g).2.2.2
+  simp [BitVec.add_assoc] at stop close probe
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact head
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp,ha];exact stop
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp,ha,hb];exact close
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp,ha,hb,hc];exact probe
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨⟨rfl,inside.frame ?_,?_⟩,?_⟩
+  · simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+  · rw [sep_comm_l,Walker.atMem,sep_assoc]
+    simp (config := {zetaDelta := true}) [hp,ha,hb,hc,spill,BitVec.add_assoc]
+    simp [BitVec.add_assoc,spill] at dst
+    rw [zero] at dst
+    rw [show (⟨cursor.head,cursor.stop,cursor.tail,0⟩ : Cursor) = cursor by rw [←zero]] at dst
+    simp at dst
+    exact dst
+  · simp (config := {zetaDelta := true})
+
+theorem initMarks (k : Caller) (j : Job σ L) (phase : W) (x : Walker) (R : Region) :
+    ∀ s, Zero k j phase x R s →
+      Eventually (step1 code.toExecutable)
+        (Send k phase ⟨x.cur,Summary.start j.s⟩ .init (j.inputs k.base ⋆ R)) s := by
+  rintro ⟨t,pc⟩ ⟨⟨hpc,inside,mem⟩,zero⟩
+  dsimp only at hpc inside mem zero
+  subst pc
+  have hp := inside.ctx
+  rw [sep_comm_l,Walker.atMem,sep_assoc,sep_comm_l] at mem
+  have h := Summary.setProperty 0 mem
+  have i := Summary.setAlive (mask j.s.cs.numOptions) h
+  have dst := Summary.setSeen 0 i
+  have access := h
+  simp only [Job.inputs,sep_assoc] at access
+  repeat rw [sep_comm_l _ (j.masks _)] at access
+  obtain ⟨_,opts⟩ := (Job.read_masks access).2.2.2.2
+  obtain ⟨_,prop⟩ := (Summary.read mem).1
+  obtain ⟨_,alive⟩ := (Summary.read h).2.1
+  obtain ⟨_,seen⟩ := (Summary.read i).2.2
+  simp [BitVec.add_assoc] at prop opts alive seen
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact prop
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp,zero];exact opts
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp,zero];exact alive
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp,zero,BitVec.ofInt_ofBytes_toBytes 64 8 rfl];exact seen
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  apply neutral k phase ⟨x.cur,Summary.start j.s⟩ _ true
+  · refine ⟨inside.frame ?_,?_⟩
+    · simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+    rw [sep_comm_l,Walker.atMem,sep_assoc,sep_comm_l]
+    simp (config := {zetaDelta := true}) [hp,zero,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,spill,BitVec.add_assoc,Summary.start]
+    simp [BitVec.add_assoc,spill] at dst
+    exact dst
+  · simp (config := {zetaDelta := true})
+
+end Driver
+open Driver
+
+theorem linked_report_start {σ : Type u} {L : Type w} (k : Caller) (j : Job σ L)
+    (phase : W) (x : Walker) (cursor : Cursor) (R : Region) :
+    ∀ s, Init k j phase x cursor R s →
+      Eventually (step1 code.toExecutable)
+        (Send k phase ⟨cursor,Summary.start j.s⟩ .init (j.inputs k.base ⋆ R)) s := by
+  intro u h
+  exact eventually_trans _ _ _ _ (initCursor k j phase x cursor R u h)
+    (initMarks k j phase ⟨cursor,x.tally⟩ R)
+
+end GenericLasso.Interned.@ARCH@.Path

@@ -1,0 +1,101 @@
+module
+
+public import ControlInterface
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Controller
+open GenericLace.Native.Snapshots.@ISA@
+open Veil Paxos GenericLace.Native GenericLace.Native.Snapshots GenericLace.Native.@ISA@
+open GenericLace.Native.Snapshots.@ISA@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Input Snapshot
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+variable {A V Q : Type} {n : Nat} {C : Type} [Ord A] [Ord V]
+  [DecidableEq A] [Inhabited A] [DecidableEq V] [Inhabited V]
+  [DecidableEq Q] [Inhabited Q] [Membership A Q]
+  [DecidableEq C] [Inhabited C] [TSet A C] [Enumeration A]
+  [Std.TransOrd A] [Std.LawfulEqOrd A] [Std.TransOrd V] [Std.LawfulEqOrd V]
+  [Enumeration V] [Enumeration Q] [Enumeration C]
+  [∀ (a : A) (q : Q), Decidable (a ∈ q)]
+  [Repr A] [Repr V] [Display V] [Display Q] [Display C]
+
+local notation "M" => PaxosMsg A V n
+local notation "L" => OrdList M
+local notation "S" => Paxos.State (FieldConcreteType A V Q n L C)
+local notation "R" => Theory A V Q n L C
+local notation "K" => Paxos.Label A V Q n L C
+
+def snapshot (k : Codec A V) (s : S) := pack (slots k s) (messages k s)
+
+def transitions (s : S) :=
+  letI : LogSwitch := ⟨false⟩
+  (Paxos.enumerableTransitionSystem A V Q n L C {}).tr {} s
+
+/-- The expected machine response is defined entirely by the two original
+Paxos invariants and the ordered Veil transition list at this index. -/
+noncomputable def reply (k : Codec A V) (s : S) (i : Nat) : Dispatch.Response := by
+  classical
+  exact if holds s then
+    match (transitions s).successes[i]? with
+    | none => .done
+    | some (_,dest) => .edge (snapshot k dest)
+  else .rejected
+
+
+/-- Model scratch after a reply. Newly adopted words belong to the
+interner and are no longer in the writable candidate buffer. -/
+noncomputable def output (q : Dispatch.Query) (w : Workspace) (k : Codec A V) (s : S)
+    (before rest : List Row) : Input.Heap := by
+  classical
+  exact if holds s then
+    match rest with
+    | [] => w.complete q (slots k s) (messages k s) (before ++ [])
+    | x :: xs => w.ready q (slots k s) (messages k s) before (before ++ x :: xs)
+        (slots k (successor k s x)) (messages k (successor k s x))
+  else w.failed q (slots k s) (messages k s)
+
+variable (tail : Program) [wf : Kraken.WellFormedLayout (prog (provider tail))]
+
+theorem executes (q : Dispatch.Query) (w : Workspace) (k : Codec A V) (s : S)
+    (answers : Answers tail k s) (before rest : List Row)
+    (parent : q.x.data = snapshot k s) (split : changes (Q:=Q) (C:=C) k s = before ++ rest)
+    (idx : q.i.toNat = before.length)
+    (valid : Valid (w.entry q emp) (slots k s) (messages k s) q.i (labels k s)
+      (parameters Q C k) (PaxosNative.members Q k))
+    (fresh : Fresh (w.entry q emp) k s) :
+    @Dispatch.Query.Executes q (body ++ tail) wf (w.input q (slots k s)) (reply k s q.i.toNat)
+      (output q w k s before rest) := by
+  intro G m t mem req
+  rw [w.before_eq q parent G] at mem
+  have space := w.vary q G valid
+  have index : q.i = BitVec.ofNat 64 before.length := by rw [← idx]; simp
+  rw [index] at space
+  obtain ⟨here,hm,active,ctx,ptr,_⟩ := req
+  have entry : Current tail q.orig q.r q.x.ptr m @pc:model_next@ t :=
+    ⟨⟨here,hm,active⟩,ctx,ptr⟩
+  have run := answers.2 (w.entry q G) before rest m t split space fresh mem entry
+  refine eventually_weaken _ _ _ _ ?_ run
+  have tr : transitions s = ⟨decoded k s (before ++ rest),[]⟩ := by
+    rw [← split]
+    exact answers.1
+  rintro u (⟨ok,accept⟩|⟨no,v,⟨pc,mem,regs⟩,excluded⟩)
+  · simp only [reply,ite_eq_left ok,output,tr,idx,decoded,List.getElem?_map,
+      List.getElem?_append_right (Nat.le_refl before.length),Nat.sub_self]
+    cases rest with
+    | nil =>
+      obtain ⟨v,⟨pc,mem,regs⟩,ended⟩ := accept
+      rw [w.ended_eq q parent G] at ended
+      exact ⟨pc,regs,mem.symm ▸ ended⟩
+    | cons x xs =>
+      obtain ⟨v,⟨pc,mem,regs⟩,emitted⟩ := accept
+      rw [w.emitted_eq q parent G] at emitted
+      exact ⟨pc,regs,mem.symm ▸ emitted⟩
+  · simp only [reply,output,ite_eq_right no]
+    rw [w.excluded_eq q parent G] at excluded
+    exact ⟨pc,regs,mem.symm ▸ excluded⟩
+
+end PaxosNative.@ISA@.Controller

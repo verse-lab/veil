@@ -1,0 +1,144 @@
+module
+
+public import ControlLayout
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Controller
+open GenericLace.Native.Snapshots.@ISA@
+open Veil Paxos GenericLace.Native GenericLace.Native.Snapshots GenericLace.Native.@ISA@
+open GenericLace.Native.Snapshots.@ISA@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Input Snapshot
+
+set_option maxHeartbeats 3000000
+
+/-- The state arena and key table after the caller has interned the
+initial state. Free key slots and unused arena words need no initialization. -/
+structure Allocation where
+  table : Table
+  buckets : Nat
+  root : W
+  free : Payload
+  unused : Payload
+
+namespace Allocation
+
+def addresses (a : Allocation) :=
+  (List.range a.buckets).map fun i => a.table.heads + BitVec.ofNat 64 (i * 8)
+
+def store (a : Allocation) (data : Payload) : Store :=
+  ⟨a.table,a.addresses,[⟨a.root,8,data⟩],a.free,a.root + (Snapshots.bytes data + 24),a.unused⟩
+
+/-- One spare key slot and one scratch record are required even after
+the last insertion. The arena pays each actual snapshot size only once. -/
+structure Fits (a : Allocation) (u : Catalog) (data : Payload) : Prop where
+  nonzero : a.root ≠ 0
+  region : a.root.toNat + (data.length + 3 + a.unused.length) * 8 < 2 ^ 64
+  signed : a.unused.length * 8 < 2 ^ 63
+  buckets : 0 < a.buckets
+  bound : a.buckets < 2 ^ 61
+  mask : a.table.mask = BitVec.ofNat 64 ((a.buckets-1) * 8)
+  next : a.table.next = 16
+  stop : a.table.stop = a.table.next + Snapshots.bytes a.free
+  slots : u.keys.length < 1 + a.free.length
+  small : 1 + a.free.length < 2 ^ 60
+  space : u.width + u.recordWords u.keys ≤ data.length + 3 + a.unused.length
+
+variable {a : Allocation} {u : Catalog} {data : Payload}
+
+private theorem Fits.distinct (h : a.Fits u data) : a.addresses.Nodup := by
+  rw [addresses,List.Nodup,List.pairwise_map,List.pairwise_iff_getElem]
+  intro i j hi hj lt eq
+  rw [List.getElem_range,List.getElem_range,BitVec.add_right_inj] at eq
+  have bound := h.bound
+  simp only [List.length_range] at hj
+  have := congrArg BitVec.toNat eq
+  simp only [BitVec.toNat_ofNat] at this
+  omega
+
+private theorem Fits.contains (h : a.Fits u data) (ys : Payload) :
+    Snapshots.bucket a.table ys ∈ a.addresses := by
+  let offset := digest ys &&& a.table.mask
+  have positive := h.buckets
+  have bound := h.bound
+  have maskNat : a.table.mask.toNat = (a.buckets - 1) * 8 := by
+    rw [h.mask,BitVec.toNat_ofNat,Nat.mod_eq_of_lt (by omega)]
+  have lt : offset.toNat ≤ (a.buckets - 1) * 8 := by
+    rw [← maskNat]
+    exact Nat.and_le_right
+  have aligned : offset.toNat % 8 = 0 := by
+    change (digest ys &&& a.table.mask).toNat % (2 ^ 3) = 0
+    rw [BitVec.toNat_and,Nat.and_mod_two_pow,maskNat]
+    simp
+  refine List.mem_map.mpr ⟨offset.toNat / 8,List.mem_range.mpr (by omega),?_⟩
+  have eq : offset.toNat / 8 * 8 = offset.toNat := by omega
+  rw [eq,BitVec.ofNat_toNat]
+  rfl
+
+theorem Fits.valid (h : a.Fits u data) (hu : Catalog.Valid u) (roots : u.roots = [8])
+    (payload : u.payload 8 = data) : Store.Valid u [8] (a.store data) := by
+  have region := h.region
+  have next : (a.store data).p.toNat = a.root.toNat + (data.length + 3) * 8 := by
+    simp [store,BitVec.toNat_add,Snapshots.bytes,BitVec.toNat_ofNat]
+    omega
+  refine ⟨rfl,roots ▸ hu.initial,by simp,?_,by simp [store],fun i _ => h.contains (u.payload i),
+    h.distinct,h.next,h.stop,h.slots,h.small,?_,?_,h.signed,?_⟩
+  · intro x hx
+    rcases List.mem_singleton.mp hx with rfl
+    refine ⟨h.nonzero,?_,payload.symm⟩
+    rw [next]
+    change a.root.toNat < _
+    omega
+  · intro zero
+    rw [zero] at next
+    simp at next
+  · rw [next]
+    change _ + a.unused.length * 8 < _
+    omega
+  · have := h.space
+    simp only [Catalog.recordWords,List.map_cons,List.map_nil,List.sum_cons,List.sum_nil,
+      payload,store] at this ⊢
+    omega
+
+
+variable {A V Q : Type} {n : Nat} {C : Type} [Ord A] [Ord V]
+  [DecidableEq A] [Inhabited A] [DecidableEq V] [Inhabited V]
+  [DecidableEq Q] [Inhabited Q] [Membership A Q]
+  [DecidableEq C] [Inhabited C] [TSet A C] [Enumeration A]
+  [Std.TransOrd A] [Std.LawfulEqOrd A] [Std.TransOrd V] [Std.LawfulEqOrd V]
+  [Enumeration V] [Enumeration Q] [Enumeration C]
+  [∀ (a : A) (q : Q), Decidable (a ∈ q)]
+
+local notation "M" => PaxosMsg A V n
+local notation "L" => OrdList M
+local notation "S" => Paxos.State (FieldConcreteType A V Q n L C)
+
+/-- The caller starts with one interner entry, empty message history,
+zeroed acceptor fields, and a null cached parent. No stale cache value
+can be read, even if the remaining cache contents are arbitrary. -/
+theorem start (k : Codec A V) (zero : k.val none = 0) {decodeKey : W → S}
+    (hu : Catalog.Valid u) (roots : u.roots = [8])
+    (payload : u.payload 8 = snapshot k (initial : S))
+    (fit : a.Fits u (pack (keysOnly k) [])) (d : Domain) (addr : Addresses) (orig : MachineData)
+    (base : W) {r : Retained} (empty : r.cache.parent = 0)
+    (stable : r.cache.stable.length = (keysOnly k).length) {capacity : Nat}
+    (spare : r.cache.spare.length = capacity) {scratch : Scratch} {old : W} {m : Mem 64}
+    (mem : addr.heap orig base scratch old (a.store (pack (keysOnly k) []))
+      ((model k decodeKey d addr orig capacity).heap r) m) :
+    (model k decodeKey d addr orig capacity).storage u addr orig base (some [8]) m := by
+  have data : u.payload 8 = pack (keysOnly k) [] := by
+    rw [payload,snapshot,initial_messages,← initial_slots]
+    simp [keysOnly,Maps.applyRow,reset,zero,Function.comp_def]
+  have hs := fit.valid hu roots data
+  exact ⟨_,_,_,_,hs,Retained.initial hs empty stable spare,mem⟩
+
+end Allocation
+end PaxosNative.@ISA@.Controller
+
+open Lean PaxosNative.@ISA@.Controller in
+run_meta do
+  let used ← collectAxioms ``Allocation.start
+  unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+    throwError "Unexpected axioms in Allocation.start: {used}"
+  IO.println s!"@ISA@ Allocation.start uses {used}"

@@ -1,0 +1,217 @@
+module
+
+public import ReplyProof
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+public section
+
+namespace PaxosNative.@ISA@.Proposal
+
+open GenericLace.Native Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack
+open Std.ExtHashMap AllowedImage
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+private def Returning (orig : MachineData) (answer : W) (t : MachineState) : Prop :=
+  t.data.dmem = orig.dmem ∧ GenericLace.Native.@ISA@.frame orig t.data ∧
+  ((answer = 0 ∧ t.pc = (Kraken.Layout.apply code layout.toLayout).addrOf @pc:deny@) ∨
+   (answer = 1 ∧ t.pc = (Kraken.Layout.apply code layout.toLayout).addrOf @pc:allow@))
+
+private theorem decideVote (orig : MachineData) (q mp b : W)
+    (r : Maxima) (ballot : Cell (q+32) b orig.dmem) (fit : b.toNat < 2^63) (small : r.Fits)
+    (t : MachineState) (h : Base orig @pc:member_loop@ q mp 0 r t) :
+    Eventually (step1 (Kraken.Layout.apply code layout.toLayout))
+      (Returning orig (permits b r)) t := by
+  rcases t with ⟨a,pc⟩
+  rcases h with ⟨hpc, hm, fr, hq, _, hn, hh, hv⟩
+  dsimp only at hpc hm hq hn hh hv
+  subst pc
+  rw [← hm] at ballot
+  obtain ⟨_, cb⟩ := ballot
+  sym only => kstep @{2|1}@; tactic =>
+  rename_i c@{ _|}@
+  simp only [show (c == @{BitVec.zero 64|0}@) = true by
+    simp (config := {zetaDelta := true}) [hn@{, BitVec.zero|}@], ite_true]
+  sym only => kstep @{2|1}@; tactic =>
+  rename_i high@{ _|}@
+  have zero : (high == @{BitVec.zero 64|0}@) = true ↔ r.high = 0 := by
+    simp (config := {zetaDelta := true}) [hh@{, BitVec.zero|}@]
+  simp only [zero]
+  split
+  · rename_i none
+    rw [permits, ite_eq_left (Or.inl none)]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨hm, fr, .inr ⟨rfl, rfl⟩⟩
+  rename_i pos
+  sym only => kstep 2; tactic =>
+  rename_i diff@{ _|}@
+  have mismatch : @{(!(diff == BitVec.zero 64))|(diff != 0)}@ = true ↔ r.high ≠ r.matched := by
+    simp (config := {zetaDelta := true}) [hh, hv, @{BitVec.zero, BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@]
+  simp only [mismatch]
+  split
+  · rename_i bad
+    rw [permits, ite_eq_right (not_or.mpr ⟨pos, fun h => bad h.1⟩)]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨hm, fr, .inl ⟨rfl, rfl⟩⟩
+  rename_i same
+  have same := Classical.byContradiction same
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hq]; exact cb
+  case h_len => exact Int.toBytes_length _ _
+  kstep @{2|3}@
+  tactic =>
+  rename_i diff@{ _|}@
+  have cmp : @{diff.msb|(diff != 0)}@ = true ↔ r.high < b := by
+    simp (config := {zetaDelta := true}) [hh, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact @{compareWords|shiftedCompare}@ _ _ small.1 fit
+  simp only [cmp]
+  split
+  · rename_i valid
+    rw [permits, ite_eq_left (Or.inr ⟨same, valid⟩)]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨hm, fr, .inr ⟨rfl, rfl⟩⟩
+  rename_i bad
+  rw [permits, ite_eq_right (not_or.mpr ⟨pos, fun h => bad h.2⟩)]
+  sym only => kstep 0; tactic =>
+  exact .done _ ⟨hm, fr, .inl ⟨rfl, rfl⟩⟩
+
+private theorem one (orig : MachineData) (q mp p : W) (n : Nat)
+    (r : Maxima) (u : Query) (a : Member) (query : ∃ start, ReadQuery orig.dmem q p start u)
+    (acc : Cell mp a.key orig.dmem) (sel : Cell (mp+8) (bit a.selected) orig.dmem)
+    (req : Cell (mp+16) (bit a.required) orig.dmem)
+    (fit : u.Fits) (small : r.Fits) (short : n+1 < 2 ^ 64)
+    (t : MachineState) (h : Base orig @pc:member_loop@ q mp (n+1) r t) :
+    Eventually (step1 (Kraken.Layout.apply code layout.toLayout))
+      (Stage orig @pc:member_done@ q mp (n+1) (collect u a r)) t := by
+  rcases t with ⟨d,pc⟩
+  rcases h with ⟨hpc, hm, fr, hq, ha, hn, hh, hv⟩
+  dsimp only at hpc hm hq ha hn
+  subst pc
+  rcases query with ⟨_, first, stop, _, _, ballot, val, rows, _⟩
+  rw [← hm] at first sel req
+  obtain ⟨_, c₀⟩ := first
+  obtain ⟨_, cs⟩ := sel
+  obtain ⟨_, cr⟩ := req
+  have nz : d.regs.@R8@.toBitVec ≠ 0 := hn.symm ▸ length_ne _ short
+  sym only => kstep @{2|1}@; tactic =>
+  rename_i count@{ _|}@
+  simp only [show (count == @{BitVec.zero 64|0}@) = false by
+    simp (config := {zetaDelta := true}) @{[BitVec.zero]|}@; exact nz, Bool.false_eq_true, ite_false]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ha]; exact cr
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ha]; exact cs
+  case h_len => exact Int.toBytes_length _ _
+  kstep @{2|1}@
+  tactic =>
+  rename_i c@{ _|}@
+  have inactive : (c == @{BitVec.zero 64|0}@) = true ↔ ¬a.selected = true := by
+    simp (config := {zetaDelta := true}) [bit, BitVec.ofInt_ofBytes_toBytes 64 8 rfl@{, BitVec.zero|}@]
+  simp only [inactive]
+  split
+  · rename_i skip
+    rw [collect, ite_eq_right skip]
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨⟨rfl, hm, fr, hq, ha, hn, hh, hv⟩, ?_⟩
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  rename_i selected
+  rw [collect, ite_eq_left (Classical.byContradiction selected)]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hq]; exact c₀
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  apply gather_rows orig q mp _ p _ _ _ _ _ rows stop acc ballot val fit.2.1 fit.2.2.2 small
+  refine ⟨⟨⟨rfl, hm, fr, hq, ha, hn, hh, hv⟩, ?_⟩, ?_⟩
+  all_goals simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+private theorem members (orig : MachineData) (q mp p : W) (r : Maxima) (u : Query)
+    (ms : List Member) (query : ∃ start, ReadQuery orig.dmem q p start u)
+    (read : ReadMembers orig.dmem mp ms) (fit : u.Fits) (small : r.Fits)
+    (short : ms.length < 2^64) (t : MachineState) (h : Base orig @pc:member_loop@ q mp ms.length r t) :
+    Eventually (step1 (Kraken.Layout.apply code layout.toLayout)) (Returning orig (tally u ms r)) t := by
+  induction ms generalizing mp r t with
+  | nil =>
+    rcases query with ⟨_, _, _, _, _, ballot, _⟩
+    exact decideVote orig q mp u.ballot r ballot fit.2.2.1 small t h
+  | cons a ms ih =>
+    rcases read with ⟨acc, sel, req, rest⟩
+    refine eventually_trans _ _ _ _ (one orig q mp p ms.length r u a query acc sel req
+      fit small short t h) ?_
+    rintro ⟨d,pc⟩ ⟨⟨hpc, hm, fr, hq, ha, hn, hh, hv⟩, hc⟩
+    dsimp only at hpc ha hn hc
+    subst pc
+    sym only => kstep @{2|1}@; tactic =>
+    rename_i c@{ _|}@
+    have missing : @{(!(c == BitVec.zero 64))|(c != 0)}@ = true ↔ (collect u a r).missing = true := by
+      simp (config := {zetaDelta := true}) [bit, hc@{, BitVec.zero|}@]
+    simp only [missing]
+    split
+    · rename_i lack
+      rw [tally, ite_eq_left lack]
+      sym only => kstep 0; tactic =>
+      exact .done _ ⟨hm, fr, .inl ⟨rfl, rfl⟩⟩
+    rename_i ok
+    rw [tally, ite_eq_right ok]
+    sym only => kstep 3; tactic =>
+    apply ih (mp+24) _ rest (collect_fit a fit small) (by simp at short; omega)
+    refine ⟨rfl, hm, fr, hq, ?_, ?_, hh, hv⟩
+    all_goals simp (config := {zetaDelta := true}) [ha@{, BitVec.add_comm|}@]
+    rw [hn]
+    exact PaxosNative.pred _
+
+/-- For each query the binary computes quorum coverage, detects a missing
+required acceptor, and tests for a witness at the highest prior ballot.
+There are no precomputed reply lists or vote summaries in the precondition. -/
+theorem linked_allowed (q p mp : W) (u : Query) (fit : u.Fits)
+    (R : Mem 64 → Prop) (ra : Int64) :
+    GenericLace.Native.@ISA@.encoding code = some bytes ∧
+    CallSpec code "paxos_allowed" ra
+      (fun a => @ABI@.Call 0 R ra a ∧ ArgU64 a q ∧ ReadQuery a.dmem q p mp u)
+      (fun a t => @ABI@.Ret 0 R ra a t ∧ t.dmem = a.dmem ∧ RetU64 t (allowed u)) (by decide) := by
+  refine ⟨encoded, ?_⟩
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro orig ⟨⟨-, hcall, hmem⟩, hq, query⟩
+  have fr : GenericLace.Native.@ISA@.frame orig orig := by simp [GenericLace.Native.@ISA@.frame, SavedRegs]
+  have read := query.2.2.2.2.2.2.2
+  obtain ⟨_, ptr⟩ := query.2.2.1
+  obtain ⟨_, count⟩ := query.2.2.2.1
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hq]; exact ptr
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hq]; exact count
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  refine eventually_trans _ _ _ _ (members orig q mp p ⟨0, 0⟩ u u.members ⟨mp, query⟩ read
+    fit ⟨by decide, by decide⟩ fit.1 _ ⟨rfl, rfl, fr, hq, ?_, ?_, rfl, rfl⟩) ?_
+  · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  rintro ⟨t, pc⟩ ⟨hm, ⟨hsp, hd, regs⟩, result⟩
+  dsimp only at hm hsp hd
+  rw [← hm@{, ← hsp|}@] at hmem
+  rcases result with ⟨ans, hpc⟩ | ⟨ans, hpc⟩
+  all_goals
+    dsimp only at hpc
+    subst pc
+    sym only => kstep 2; tactic =>
+    refine .done _ ⟨?_, ⟨?_, @{hd.trans hcall, |}@regs, ?_⟩, hm, ?_⟩
+    · @{rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]|simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, hd, hcall]}@
+      @{|exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])}@
+    · @{simp (config := {zetaDelta := true}) [hsp]|exact congrArg UInt64.toBitVec hsp}@
+    · @{rw [← hsp]; exact Owned.intro hmem (Int.toBytes_length _ _)|exact hmem}@
+    · unfold allowed
+      rw [ans]
+      rfl
+
+end PaxosNative.@ISA@.Proposal

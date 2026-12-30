@@ -1,0 +1,58 @@
+module
+
+public import ControllerLoads
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace RaftController.@ARCH@
+open GenericLace.Native GenericLace.Native.Snapshots.@ARCH@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 10000000
+set_option maxRecDepth 8192
+
+inductive Op
+  | plus (n : Nat)
+  | minus (n : Nat)
+  | add (j : Nat)
+  | sub (j : Nat)
+
+def Op.eval (s : MachineData) (i : Nat) : Op → W
+  | .plus n => get s i + word n
+  | .minus n => get s i - word n
+  | .add j => get s i + get s j
+  | .sub j => get s i - get s j
+
+def arith (i : Nat) (op : Op) : Directive :=
+  let d := @{RegOrMem.reg (.low (reg i) .W64)|RegOrZr.low (.reg (reg i)) .W64}@
+  @{let r := fun j => Operand.regOrMem (.reg (.low (reg j) .W64))|let r := fun j => ShiftRegExpr.mk (.low (.reg (reg j)) .W64) 0 .LSL}@
+  @{let lit := fun n => @Operand.imm .W64 (.int64 (Int64.ofNat n))|let lit := fun n => ExtOrImmReg.imm ⟨.int64 (Int64.ofNat n),.S0⟩}@
+  @{|let u := RegOrSp.low (.reg (reg i)) .W64}@
+  .instr <| @{Instr.regular .W64 .W64|Instr.mk .W64}@ <| match op with
+    | .plus n => @{.add d (lit n)|.ADD_e u u (lit n)}@
+    | .minus n => @{.sub d (lit n)|.SUB_e u u (lit n)}@
+    | .add j => @{.add d (r j)|.ADD_s d d (r j)}@
+    | .sub j => @{.sub d (r j)|.SUB_s d d (r j)}@
+
+theorem arithmetic {p : Program} [Kraken.WellFormedLayout p] {s orig : MachineData}
+    {i k : Nat} {op : Op} (act : Active orig s (runtime s)) (bound : i < 7)
+    (image : Window p k [arith i op]) :
+    Steps p s k (Result p orig s (k+1) i (op.eval s i)) := by
+  unfold Steps
+  apply step_at image.one
+  cases op <;> unfold arith
+  all_goals
+    sym only => kstep 0; tactic =>
+    have hi : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 := by omega
+    rcases hi with h|h|h|h|h|h|h <;> subst i
+    all_goals
+      refine .done _ ⟨rfl,⟨act,rfl,rfl,?_⟩,?_⟩
+      · simp only [Before,get,reg,and_true]
+      · simp (config := {zetaDelta := true}) only [Op.eval,←read_reg@{|,ofNat64}@]
+        simp [readReg,@{Reg64s.get64|Reg64s.getRegOrSp64,Reg64s.getXReg}@,reg,word@{,BitVec.add_comm|}@]
+
+
+end RaftController.@ARCH@

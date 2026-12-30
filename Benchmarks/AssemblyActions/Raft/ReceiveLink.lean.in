@@ -1,0 +1,67 @@
+module
+
+public import ReceiveProof
+public import ReceiveDecode
+import Lean
+
+@[expose] public section
+
+namespace RaftReceive.@ARCH@
+open Veil Raft RaftTimeout GenericLace.Native Std.ExtHashMap LaceImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@
+open RaftCommit (word)
+
+set_option synthInstance.maxSize 8192
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {n : Nat} [NeZero n]
+
+def Returns (th : Config n) (s : Snapshot n) (expected : Outcomes n) : Prop :=
+    GenericLace.Native.@ARCH@.encoding code = some bytes ∧
+    ∃ ys : List RaftPackets.Entry,
+      (∀ (source : Mem 64) (src dst : W) (spare : List RaftPackets.Entry),
+        spare.length = (packets s).length →
+        Inputs source src ((packets s).map (input s)) →
+        ∀ (R : Mem 64 → Prop) (ra : Int64),
+          CallSpec code "raft_receive" ra
+            (fun a => @ABI@.Call 0 (storage source dst spare ⋆ R) ra a ∧ ArgU64 a src ∧
+              a.regs.@REG1@.toBitVec = word (packets s).length ∧ a.regs.@REG2@.toBitVec = dst)
+            (fun a b => @ABI@.Ret 0 (storage source dst ys ⋆ R) ra a b)
+            (by decide)) ∧
+      ys.length = (packets s).length ∧
+      ((packets s).zip ys).flatMap (fun x => decode th s x.1 x.2) = expected
+
+/-- One call reads all messages, dispatches all four handlers and writes
+the ordered list of deltas. Decoding gives exactly the extracted action. -/
+theorem linked_receive (th : Config n) (s : Snapshot n)
+    (size : (packets s).length < 2 ^ 64) (fits : ∀ m ∈ packets s, Fits (input s m)) :
+    letI : LogSwitch := ⟨false⟩
+    Returns th s
+      (Raft.NextAct.extracted (Config n) (Snapshot n) (Server n)
+        (Members n) serverStates_IndT (Messages n) (Voters n) (Elections n) Logs .Receive th s) := by
+  refine ⟨encoded, ((packets s).map (input s)).map output, ?_, by simp, ?_⟩
+  · intro source src dst spare room inputs
+    have fit : ∀ d ∈ (packets s).map (input s), Fits d := by
+      simpa only [List.forall_mem_map] using fits
+    have h := receive source src dst _ spare (by rwa [List.length_map]) inputs fit
+      (by rwa [List.length_map])
+    rw [List.length_map] at h
+    exact h
+  · rw [← successors th s fits, outcomes]
+    generalize packets s = xs
+    induction xs with
+    | nil => rfl
+    | cons x xs ih =>
+      rw [List.map_cons, List.map_cons, List.zip_cons_cons, List.flatMap_cons, List.flatMap_cons, ih]
+      rfl
+
+open Lean in
+run_meta do
+  let used ← collectAxioms ``linked_receive
+  unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+    throwError "Unexpected axioms in linked_receive: {used}"
+  IO.println s!"RaftReceive.@ARCH@.linked_receive uses {used}"
+
+end RaftReceive.@ARCH@

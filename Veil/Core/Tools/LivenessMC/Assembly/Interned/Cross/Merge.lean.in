@@ -1,0 +1,146 @@
+module
+
+public import CrossApi
+public import CrossUpdate
+public import MergeMemory
+import all Lasso.SCC.DijkstraSCC
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Cross
+open GenericLace.Native Lasso GenericLasso.Interned.Cross
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap DijkstraImage
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] DijkstraImage.layout
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ] [Inhabited σ]
+    {c : Search σ} {a : DijkstraAux σ} {f : Step σ} {fs : List (Step σ)}
+    {q : σ} {ms : Std.HashSet Nat} {n : Nat} {b : DijkstraAux σ} {accept : Bool}
+    {t : MachineData} {ra : Int64} {phase top : W} {R : Loop.Region}
+
+namespace Merge
+
+def Updated (t : MachineData) (ra : Int64) (phase top : W) (c : Search σ)
+    (n : Nat) (a b : DijkstraAux σ) (accept : Bool) (fs : List (Step σ)) (R : Loop.Region)
+    (s : MachineState) :=
+  s.pc = code.toExecutable.addrOf @pc:cross_update+7@ ∧
+  Inside t ra c.pass (c.frame (fs.length-1)) s.data ∧
+  ((spill s.data ⋆ saveArea t ra c.pass phase top) ⋆
+    (c.rootHeap b ⋆ c.during n a fs R)) s.data.dmem ∧
+  s.data.regs.@FST@.toBitVec = c.rootCursor b ∧
+  s.data.regs.@SND@.toBitVec = if accept then 1 else 0
+
+omit [LawfulBEq σ] [LawfulHashable σ] [Inhabited σ] in
+theorem commit (eq : dijkstraUpdate n a ms q = (b,accept)) :
+    ∀ s, Updated t ra phase top c n a b accept (f::fs) R s →
+      Eventually (step1 code.toExecutable)
+        (if accept then AtReturn t ra c.pass phase top (c.frame fs.length) (c.loop n b (f::fs) R) 3
+         else AtDispatch t ra c.pass phase top (c.frame fs.length) (c.loop n b (f::fs) R)) s := by
+  rintro ⟨u,pc⟩ ⟨hpc,inside,mem,cursor,status⟩
+  dsimp only at hpc inside mem cursor status
+  subst pc
+  obtain ⟨⟨_,dst⟩,post⟩ := Search.merge_commit eq mem
+  rw [sep_comm,sep_assoc] at post
+  have hp := inside.ctx
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact dst
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i v @FLAGS@
+  have branch : (v == @ZERO@) = true ↔ accept = false := by
+    cases accept <;> simp (config := {zetaDelta := true}) [status@BV@]
+  simp only [branch]
+  cases accept
+  · simp only [ite_true,Bool.false_eq_true,ite_false]
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl,inside_iff.mpr ⟨inside.frame ?_,?_⟩⟩
+    · simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+    · simp (config := {zetaDelta := true}) [hp,cursor]
+      exact post
+  · simp only [Bool.true_eq_false,ite_false,ite_true]
+    sym only => kstep 2; tactic =>
+    refine .done _ ⟨rfl,inside_iff.mpr ⟨inside.frame ?_,?_⟩,?_⟩
+    · simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+    · simp (config := {zetaDelta := true}) [hp,cursor]
+      exact post
+    · simp (config := {zetaDelta := true})
+
+end Merge
+
+/-- A live back edge updates the open root stack immediately. The
+machine returns 3 exactly when that merge observes all marks. -/
+theorem linked_merge {s : MachineState}
+    (h : Invariant c a (f::fs)) (live : dijkstraGetStatus a q = .live)
+    (fit : marksToBitmask ms < 2 ^ 64) (marks : n < 64)
+    (eq : dijkstraUpdate n a ms q = (b,accept))
+    (input : AtUpdate t ra c.pass phase top (c.frame fs.length) (c.loop n a (f::fs) R)
+      (.ofNat 64 (a.liveIndex.getD q 0 + 1)) (.ofNat 64 (marksToBitmask ms)) s) :
+    Eventually (step1 code.toExecutable)
+      (if accept then AtReturn t ra c.pass phase top (c.frame fs.length) (c.loop n b (f::fs) R) 3
+        else AtDispatch t ra c.pass phase top (c.frame fs.length) (c.loop n b (f::fs) R)) s := by
+  obtain ⟨u,pc⟩ := s
+  obtain ⟨hpc,active,target,bits⟩ := input
+  dsimp only at hpc active target bits
+  subst pc
+  obtain ⟨inside,mem⟩ := inside_iff.mp active
+  have hp := inside.ctx
+  rw [←sep_assoc,sep_comm] at mem
+  obtain ⟨⟨_,base⟩,⟨_,cursor⟩,⟨_,full⟩,pre⟩ := Search.merge_split mem
+  rw [sep_assoc,sep_comm_l _ (c.rootHeap a)] at pre
+  obtain ⟨height,lt,width,size,ne⟩ := Search.merge_bounds h live marks
+  have solved := RootStack.update a ms q n
+  rw [eq] at solved
+  dsimp only at solved
+  let T := saveArea t ra c.pass phase top ⋆ c.during n a (f::fs) R
+  have helper := (linked_update c.spec (a.liveIndex.getD q 0) (marksToBitmask ms)
+    ((1 <<< n)-1) c.count a.roots.toList.reverse height lt fit width size h.fits ne T
+    (code.toExecutable.addrOf @pc:cross_update+7@)).2
+  rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl,solved] at helper
+  simp only [List.length_reverse,Array.length_toList] at helper
+  @{obtain ⟨bs,len,stk⟩ := Owned.elim pre|simp only [spill,emp_sep] at pre}@
+  sym only =>
+  kstep 3
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact base
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact cursor
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact full
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  @{case h_mem => tactic => simp (config := {zetaDelta := true});exact stk|}@
+  @{case h_len => exact len|}@
+  kstep 0
+  tactic =>
+  refine eventually_trans _ _ _ _ (helper _ ?_) ?_
+  · refine ⟨⟨?_,@{inside.df|?_}@,?_⟩,?_,?_,?_,bits,?_⟩
+    · @{simp (config := {zetaDelta := true}) [BitVec.toNat_sub];have := inside.align;simp at this;omega|exact inside.align}@
+    @{|· simp (config := {zetaDelta := true})}@
+    · simp (config := {zetaDelta := true}) [Owned.zero,emp_sep]
+      @{exact Mem.storeInt_sep _ 8 _ _ _ ⟨stk,len⟩ _|exact pre}@
+    · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,Search.rootCursor]
+    · simp (config := {zetaDelta := true}) [target,BitVec.ofNat_add,BitVec.add_sub_cancel,
+        -BitVec.toNat_add,-BitVec.toNat_ofNat]
+    · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,-BitVec.toNat_ofNat]
+  rintro ⟨v,pc⟩ ⟨hpc,⟨hs,@DF@ saved,after⟩,ret,status⟩
+  dsimp only at hpc
+  subst pc
+  simp (config := {zetaDelta := true}) [Owned.zero,emp_sep] at hs after
+  @{rw [BitVec.sub_add_cancel] at hs|}@
+  have inside' : Inside t ra c.pass (c.frame fs.length) v := inside.savedRegs saved hs @FWD@
+  refine Merge.commit eq _ ⟨rfl,inside',?_,ret,status⟩
+  dsimp only
+  rw [inside.spill_eq inside',sep_assoc,sep_comm_l _ (c.rootHeap _)]
+  @{exact after|rw [spill,emp_sep];exact after}@
+
+#print axioms linked_merge
+end GenericLasso.Interned.@ARCH@.Cross

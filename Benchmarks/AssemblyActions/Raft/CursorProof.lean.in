@@ -1,0 +1,181 @@
+module
+
+public import LaceImage
+public import Cursor
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace RaftCursor.@ARCH@
+open GenericLace.Native Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap LaceImage
+open RaftCommit (word)
+
+set_option maxHeartbeats 1500000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+private abbrev frame := GenericLace.Native.@ARCH@.frame
+
+private theorem wordMod (n : Nat) : BitVec.ofNat 64 (n % 18446744073709551616) = word n := by
+  apply BitVec.eq_of_toNat_eq; simp [word]
+
+private theorem succ (n : Nat) : word n + 1 = word (n+1) := by
+  apply BitVec.eq_of_toNat_eq; simp [word, Nat.add_mod]
+
+private theorem eqWord {x y : Nat} (hx : x < 2 ^ 64) (hy : y < 2 ^ 64) :
+    word x = word y ↔ x = y := by
+  rw [← BitVec.toNat_inj, word, word, BitVec.toNat_ofNat, BitVec.toNat_ofNat,
+    Nat.mod_eq_of_lt hx, Nat.mod_eq_of_lt hy]
+
+private def active (orig : MachineData) (n tag i j pc : Nat) (s : MachineState) : Prop :=
+  s.pc = code.toExecutable.addrOf pc ∧ s.data.dmem = orig.dmem ∧ frame orig s.data ∧
+  s.data.regs.@REG0@.toBitVec = word tag ∧ s.data.regs.@REG1@.toBitVec = word i ∧
+  s.data.regs.@REG2@.toBitVec = word j ∧ s.data.regs.@REG3@.toBitVec = word n
+
+private def packed (orig : MachineData) (n : Nat) (c : Position) :=
+  active orig n c.phase c.outer c.inner @pc:cursor_pack@
+
+private def outer (tag i n : Nat) : Position :=
+  if i+1 = n then ⟨tag+1,0,0⟩ else ⟨tag,i+1,0⟩
+
+private theorem stepOuter {orig : MachineData} {n tag i j : Nat}
+    (size : n < 2^61) (pos : i < n) (s : MachineState)
+    (inv : active orig n tag i j @pc:cursor_outer@ s) :
+    Eventually (step1 code.toExecutable) (packed orig n (outer tag i n)) s := by
+  rcases s with ⟨a,pc⟩
+  rcases inv with ⟨hpc, hm, fr, ht, hi, hj, hn⟩
+  dsimp only at hpc hm ht hi hj hn
+  subst pc
+  sym only => kstep 4; tactic =>
+  rename_i v @{_|}@
+  have eq : @{(!(v == BitVec.zero 64))|(v != 0)}@ = true ↔ i+1 ≠ n := by
+    simp (config := {zetaDelta := true}) [hi,hn,BitVec.sub_eq_iff_eq_add@{, BitVec.zero|}@]
+    @{simp only [wordMod]|skip}@
+    @{rw [Nat.add_comm 1 i]|change ¬word i + 1 = word n ↔ _; rw [succ]}@
+    exact not_congr (eqWord (x := i+1) (y := n) (by omega) (by omega))
+  simp only [eq]
+  rw [outer]
+  by_cases same : i+1 = n
+  · simp only [same, ne_eq, not_true_eq_false, ite_false, ite_true]
+    sym only => kstep 2; tactic =>
+    refine .done _ ⟨rfl,hm,fr,?_,rfl,rfl,hn⟩
+    simp (config := {zetaDelta := true}) [ht@{,wordMod|}@]
+    @{rw [BitVec.add_comm]|skip}@
+    exact succ tag
+  · simp only [same, ne_eq, not_false_eq_true, ite_true, ite_false]
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl,hm,fr,ht,?_,rfl,hn⟩
+    simp (config := {zetaDelta := true}) [hi@{,wordMod|}@]
+    @{rw [BitVec.add_comm]|skip}@
+    exact succ i
+
+private theorem stepBoth {orig : MachineData} {n tag i j : Nat}
+    (size : n < 2^61) (pos : i < n) (inside : j < n) (pair : tag = 2 ∨ tag = 3)
+    (s : MachineState) (inv : active orig n tag i j @pc:cursor_both@ s) :
+    Eventually (step1 code.toExecutable) (packed orig n (advance n ⟨tag,i,j⟩)) s := by
+  rcases s with ⟨a,pc⟩
+  rcases inv with ⟨hpc, hm, fr, ht, hi, hj, hn⟩
+  dsimp only at hpc hm ht hi hj hn
+  subst pc
+  sym only => kstep 3; tactic =>
+  rename_i v @{_|}@
+  have eq : @{(!(v == BitVec.zero 64))|(v != 0)}@ = true ↔ j+1 ≠ n := by
+    simp (config := {zetaDelta := true}) [hj,hn,BitVec.sub_eq_iff_eq_add@{, BitVec.zero|}@]
+    @{simp only [wordMod]|skip}@
+    @{rw [Nat.add_comm 1 j]|change ¬word j + 1 = word n ↔ _; rw [succ]}@
+    exact not_congr (eqWord (x := j+1) (y := n) (by omega) (by omega))
+  simp only [eq, advance, pair, true_and]
+  by_cases same : j+1 = n
+  · simp only [same, ne_eq, not_true_eq_false, ite_false]
+    sym only => kstep 0; tactic =>
+    refine stepOuter (orig := orig) (n := n) (tag := tag) (i := i) (j := j+1)
+      size pos _ ⟨rfl,hm,fr,ht,hi,?_,hn⟩
+    simp (config := {zetaDelta := true}) [hj@{,wordMod|}@]
+    @{rw [BitVec.add_comm]|skip}@
+    exact succ j
+  · simp only [same, ne_eq, not_false_eq_true, ite_true]
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl,hm,fr,ht,hi,?_,hn⟩
+    simp (config := {zetaDelta := true}) [hj@{,wordMod|}@]
+    @{rw [BitVec.add_comm]|skip}@
+    exact succ j
+
+private theorem stepPhase {orig : MachineData} {n tag i j : Nat}
+    (size : n < 2^61) (ok : valid n ⟨tag,i,j⟩)
+    (s : MachineState) (inv : active orig n tag i j 0 s) :
+    Eventually (step1 code.toExecutable) (packed orig n (advance n ⟨tag,i,j⟩)) s := by
+  obtain ⟨bound,pos,inside⟩ := ok
+  simp only at bound pos inside
+  rcases s with ⟨a,pc⟩
+  rcases inv with ⟨hpc, hm, fr, ht, hi, hj, hn⟩
+  dsimp only at hpc hm ht hi hj hn
+  subst pc
+  sym only => kstep 2; tactic =>
+  rename_i v @{_|}@
+  have eq : (v == @{BitVec.zero 64|0}@) = true ↔ tag = 2 := by
+    simp (config := {zetaDelta := true}) [ht,BitVec.sub_eq_iff_eq_add@{,BitVec.zero|}@]
+    @{simp only [wordMod]|skip}@
+    exact eqWord (x := tag) (y := 2) (by omega) (by decide)
+  simp only [eq]
+  by_cases two : tag = 2
+  · simp only [ite_eq_left two]
+    sym only => kstep 0; tactic =>
+    exact stepBoth size pos inside (.inl two) _ ⟨rfl,hm,fr,ht,hi,hj,hn⟩
+  simp only [ite_eq_right two]
+  sym only => kstep 2; tactic =>
+  rename_i w @{_|}@
+  have ne : @{(!(w == BitVec.zero 64))|(w != 0)}@ = true ↔ tag ≠ 3 := by
+    simp (config := {zetaDelta := true}) [ht,BitVec.sub_eq_iff_eq_add@{,BitVec.zero|}@]
+    @{simp only [wordMod]|skip}@
+    exact not_congr (eqWord (x := tag) (y := 3) (by omega) (by decide))
+  simp only [ne]
+  by_cases three : tag = 3
+  · rw [ite_eq_right (show ¬(tag ≠ 3) from fun h => h three)]
+    sym only => kstep 0; tactic =>
+    apply stepBoth (orig := orig) size pos inside (.inr three)
+    exact ⟨rfl,hm,fr,ht,hi,hj,hn⟩
+  simp only [ite_eq_left three]
+  sym only => kstep 0; tactic =>
+  simp only [advance,two,three,false_or,false_and,ite_false]
+  exact stepOuter (j := j) size pos _ ⟨rfl,hm,fr,ht,hi,hj,hn⟩
+
+theorem cursor (n : Nat) (c : Position) (size : n < 2 ^ 61) (ok : valid n c)
+    (R : Mem 64 → Prop) (ra : Int64) :
+    CallSpec code "raft_cursor" ra
+      (fun t => @ABI@.Call 0 R ra t ∧ ArgU64 t (word c.phase) ∧
+        t.regs.@REG1@.toBitVec = word c.outer ∧ t.regs.@REG2@.toBitVec = word c.inner ∧
+        t.regs.@REG3@.toBitVec = word n)
+      (fun t u => @ABI@.Ret 0 R ra t u ∧ u.dmem = t.dmem ∧
+        RetU64 u (pack (advance n c)).1 ∧ u.regs.@{rdx|X1}@.toBitVec = (pack (advance n c)).2)
+      (by decide) := by
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro t ⟨⟨-, hl, mem⟩, ht, hi, hj, hn⟩
+  have fr : frame t t := by simp [frame, GenericLace.Native.@ARCH@.frame, SavedRegs]
+  refine eventually_trans _ _ _ _
+    (stepPhase (orig := t) (tag := c.phase) (i := c.outer) (j := c.inner)
+      size ok _ ⟨rfl, rfl, fr, ht, hi, hj, hn⟩) ?_
+  rintro ⟨u,pc⟩ ⟨hpc, hm, ⟨sp, ret, regs⟩, tag, outer, inner, _⟩
+  dsimp only at hpc hm sp ret tag outer inner
+  subst pc
+  rw [← hm] at mem
+  @{rw [← sp] at mem|skip}@
+  sym only =>
+  @{kstep 2; tactic =>|}@
+  @{rename_i shift|}@
+  @{simp only [show shift = 3 by rfl, Kraken.Effects.All, ite_false, ite_true,|}@
+  @{  show (3 == 0) = false by decide, show (3 == 1) = false by decide, Bool.false_eq_true,|}@
+  @{  show 3 < 64 by decide]|}@
+  @{intro _ _|}@
+  @{sym only =>|}@
+  kstep @{2|3}@; tactic =>
+  @{refine .done _ ⟨?_, ⟨?_, ret.trans hl, regs, ?_⟩, hm, ?_, inner⟩|refine .done _ ⟨?_, ⟨?_, regs, mem⟩, hm, ?_, ?_⟩}@
+  @{· simp only [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]|· simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, ret, hl]}@
+  @{· simp (config := {zetaDelta := true}) [sp]|  exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])}@
+  @{· rw [← sp]; exact Owned.intro mem (Int.toBytes_length _ _)|· exact congrArg UInt64.toBitVec sp}@
+  · simp (config := {zetaDelta := true}) [pack,tag,outer,BitVec.add_comm]
+    @{apply BitVec.eq_of_toNat_eq; simp [word, Nat.shiftLeft_eq]|}@
+  @{|· simp (config := {zetaDelta := true}) [pack,inner]}@
+
+end RaftCursor.@ARCH@

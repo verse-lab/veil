@@ -1,0 +1,83 @@
+module
+
+public import PendingOffer
+import all Kraken.Separation
+import Lean
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Driver
+open GenericLace.Native DriveImage GenericLasso.Interned.Loop GenericLasso.Interned.Prune
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Lasso Lasso.InternNat
+
+set_option maxHeartbeats 1500000
+set_option maxRecDepth 16384
+attribute [local instance] DriveImage.layout
+
+variable {σ : Type u} {L : Type w} [BEq σ] [LawfulBEq σ] [Hashable σ] [Inhabited σ]
+
+/-- From the real pending branch, check capacity, choose the hash table
+width, capture the live SCC in Lean iteration order, enqueue all eligible
+options before the older siblings, then resume DFS with the same frame.
+The context owns only the current queue prefix and its private buffers. -/
+theorem linked_pending (c : Arena σ L) (x : Component σ)
+    (same : x.pass = c.pass) (layout : x.l = c.l)
+    (valid : x.Valid c.cs.numMarks)
+    (nd : (x.a.live.extract x.step.pos x.a.live.size).toList.Nodup)
+    (live : (sccSetOf x.a.live x.step.pos).isEmpty = false)
+    (mask status : W) (failed : status ≠ 0) (short : c.committed < 2 ^ 64)
+    (saved : Region) (b : PendingSpace) (room : b.Room (x.a.live.size-x.step.pos))
+    (keys : List σ) (sub : x.keys ⊆ keys)
+    (nz : ∀ q ∈ (sccSetOf x.a.live x.step.pos).toList, c.ptr q ≠ 0)
+    (xs ys : List Batch) (states : W → Std.HashSet σ)
+    (old : schedule states xs = x.a.pending.toList)
+    (savedSet : states b.batch = sccSetOf x.a.live x.step.pos)
+    (R : Region) (u : MachineData) (ctx : u.regs.@CTX@.toBitVec = c.pass)
+    @{(align : u.regs.rsp.toBitVec.toNat % 16 = 0) (df : u.df = false)|(align : EntryAligned u)}@
+    (mem : (scratch u ⋆ (Boundary.header c.pass 2 x.frame ⋆
+      (x.pending.before (c.selection x mask saved) ⋆
+      (b.before c.pass c.ptr keys xs ys ⋆ R)))) u.dmem) :
+    let committed := BitVec.ofNat 64 c.committed
+    let n := x.a.live.size - x.step.pos
+    let roots := (sccSetOf x.a.live x.step.pos).toList
+    schedule states (b.front xs committed mask) =
+      (Close.resume c.committed x.a x.step mask status).1.pending.toList ∧
+    Eventually (step1 code.toExecutable) (fun s =>
+      s.pc = code.toExecutable.addrOf @pc:drive_resume@ ∧
+      s.data.regs.@{rsp|SP}@.toBitVec = u.regs.@{rsp|SP}@.toBitVec ∧
+      @{s.data.df = false ∧|}@
+      SavedRegs u {s.data with regs := {s.data.regs with @{r12 := u.regs.r12|X20 := u.regs.X20}@}} ∧
+      (scratch s.data ⋆ (Boundary.header c.pass 2 x.frame ⋆
+      (x.pending.before (c.selection x mask saved) ⋆
+      (b.after c.pass c.ptr keys xs ys committed mask n roots ⋆ R)))) s.data.dmem)
+      ⟨u,code.toExecutable.addrOf @pc:drive_pending@⟩ := by
+  intro committed n roots
+  let j := PendingJob.ofComponent c x b xs ys mask
+  obtain ⟨G,initial,final⟩ := PendingJob.expose c x same layout valid nd b room keys sub
+    xs ys mask saved R
+  rw [initial] at mem
+  have good : j.Valid := ⟨valid.pos,room,PendingJob.rows_eq c x valid,nd,nz⟩
+  have occurs : (states j.fresh).isEmpty = false := savedSet.symm ▸ live
+  obtain ⟨order,offer⟩ := pending_offer j G states x.a x.step status failed old savedSet occurs
+    u ctx align
+  have exactC : j.committed.toNat = c.committed := by
+    change committed.toNat = c.committed
+    exact Nat.mod_eq_of_lt short
+  rw [exactC] at order
+  refine ⟨order,?_⟩
+  have run := eventually_trans _ _ _ _ (pending_capture j G good u ctx align @FWD@mem) offer
+  refine eventually_weaken _ _ _ _ ?_ run
+  rintro t ⟨pc,⟨sp,@DF@ kept⟩,post⟩
+  change (scratch t.data ⋆ (PendingJob.ofComponent c x b xs ys mask).finish G) t.data.dmem at post
+  rw [final] at post
+  exact ⟨pc,sp,@DF@ kept,post⟩
+
+open Lean in
+run_meta do
+  for decl in [``pending_size,``pending_capture,``pending_offer,``linked_pending] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext,``Classical.choice,``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Driver

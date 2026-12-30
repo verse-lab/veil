@@ -1,0 +1,95 @@
+module
+
+public import DispatchEntry
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLace.Native.Snapshots.@ISA@.Dispatch
+open GenericLace.Native.@ISA@
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+variable (model : Program) [Kraken.WellFormedLayout (prog (bridge ++ model))]
+local notation "image" => prog (bridge ++ model)
+
+def CallReady (orig : MachineData) := EntryAligned orig@{ ∧ orig.df = false|}@
+
+def returnSlot (@{orig|_orig}@ : MachineData) : Heap :=
+  @{Owned 8 (orig.regs.rsp.toBitVec - 8 - 8)|emp}@
+
+def InternCall (d q answer : W) (pre post : Heap) : Prop :=
+  ∃ h : "lace_intern" ∈ Kraken.Program.labels (image),
+    (image).toExecutable.labels.label? "intern_entry" =
+      (image).toExecutable.labels.label? "lace_intern" ∧
+    ∀ (F : Heap) (ra : Int64),
+      CallSpec (image) "lace_intern" ra
+        (fun a => @ABI@.Call 0 (pre ⋆ F) ra a ∧ ArgU64 a d ∧ a.regs.@R1@.toBitVec = q)
+        (fun a u => @ABI@.Ret 0 (post ⋆ F) ra a u ∧ RetU64 u answer) h
+
+def Interned (orig : MachineData) (p answer : W) (post : Heap) (s : MachineState) : Prop :=
+  s.pc = (image).toExecutable.addrOf (@pc:model_emit@ + 4) ∧ Active orig s.data p ∧
+  RetU64 s.data answer ∧ (returnSlot orig ⋆ post) s.data.dmem
+
+theorem invoke {orig t : MachineData} {r : Runtime} {answer : W} {pre post F : Heap}
+    (active : Active orig t r.ptr) (ready : CallReady orig)
+    (ht : Cell (r.ptr+72) r.table t.dmem) (hq : Cell (r.ptr+80) r.candidate t.dmem)
+    (mem : (returnSlot orig ⋆ (pre ⋆ F)) t.dmem)
+    (call : InternCall model r.table r.candidate answer pre post) :
+    Eventually (step1 (image).toExecutable) (Interned model orig r.ptr answer (post ⋆ F))
+      ⟨t,(image).toExecutable.addrOf @pc:model_emit@⟩ := by
+  obtain ⟨entry,alias,contract⟩ := call
+  have link := Kraken.Labels.label!_of_label? (alias.trans
+    (Option.some_get (Kraken.label?_isSome_of_mem entry)).symm)
+  obtain ⟨_,table⟩ := ht
+  obtain ⟨_,candidate⟩ := hq
+  obtain ⟨@{sp,df,b,bp,c,d,e,hp|sp,a,b,c,d,e,f,g,h,j,l,hp}@⟩ := active
+  have run := contract F ((image).toExecutable.addrOf (@pc:model_emit@ + 4))
+  unfold CallSpec Kraken.CallSpec at run
+  @{obtain ⟨al,hdf⟩ := ready
+  obtain ⟨bs,len,stack⟩ := Owned.elim mem|simp only [returnSlot,emp_sep] at mem}@
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact table
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact candidate
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+@{  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [sp]
+    exact stack
+  case h_len => exact len
+  kstep 0
+|}@  tactic =>
+  rw [link]
+  refine eventually_trans _ _ _ _ (run _ ⟨⟨?_,?_,?_⟩,?_,?_⟩) ?_
+@{  · dsimp only [EntryAligned] at al ⊢
+    simp (config := {zetaDelta := true}) only
+    rw [sp]
+    bv_omega
+  · exact df.trans hdf
+  · simp only [Owned.zero,emp_sep]
+    have pushed := Mem.storeInt_sep _ 8 bs _ _ ⟨stack,len⟩
+      ((image).toExecutable.addrOf (@pc:model_emit@ + 4)).toBitVec.toInt
+    simp (config := {zetaDelta := true}) [sp]
+    exact pushed|  · exact sp ▸ ready
+  · simp (config := {zetaDelta := true}) only [Int64.toInt,BitVec.ofInt_toInt]
+  · simp only [Owned.zero,emp_sep]
+    exact mem}@
+  · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  rintro ⟨u,pc⟩ ⟨here,⟨stack',@{df',|}@saved,hm⟩,ret⟩
+  dsimp only at here stack' saved hm ret@{ df'|}@
+  obtain ⟨@{b',bp',c',d',e',hp'|a',b',c',d',e',f',g',h',j',hp',l'}@⟩ := saved
+  refine .done _ ⟨here,?_,ret,?_⟩
+  · simp (config := {zetaDelta := true}) [Active, *]
+    @{exact BitVec.sub_add_cancel _ _|exact (UInt64.toBitVec_inj.mp stack').trans sp}@
+  · simp only [returnSlot,Owned.zero,emp_sep] at hm ⊢
+    @{rw [← sp]; exact hm|exact hm}@
+
+end GenericLace.Native.Snapshots.@ISA@.Dispatch

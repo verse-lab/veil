@@ -1,0 +1,53 @@
+module
+
+public import Flush
+public import DijkstraImage
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Cross
+open GenericLace.Native Lasso GenericLasso.Interned.Stack GenericLasso.Interned.Flush
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap DijkstraImage
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] DijkstraImage.layout
+
+@SWEEP@
+
+/-- The clearing loop is shared by Streett and Dijkstra. Its memory
+contract differs because Dijkstra releases an outgoing row on every pop. -/
+theorem linked_flush (start stop : W) (P Q R : Mem 64 → Prop) (ra : Int64)
+    (access : ∀ {m} {T : Mem 64 → Prop}, (P ⋆ T) m →
+      ∃ out, Sweep stop start m out ∧ (Q ⋆ T) out) :
+    encoding code = some bytes ∧
+    CallSpec code "lasso_cross_flush" ra
+      (fun a => @ABI@.Call 0 (P ⋆ R) ra a ∧ ArgU64 a start ∧ a.regs.@LEN@.toBitVec = stop)
+      (fun a b => @ABI@.Ret 0 (Q ⋆ R) ra a b)
+      (by decide) := by
+  refine ⟨encoded, ?_⟩
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro a ⟨⟨-, @{hdf|hlr}@, hmem⟩, hp, hb⟩
+  simp only [Owned.zero, emp_sep] at hmem
+  @{rw [sep_comm_l] at hmem|}@
+  obtain ⟨m, sw, post⟩ := access hmem
+  sym only => kstep 2; tactic =>
+  have fr : GenericLace.Native.@ARCH@.frame a a := by simp [GenericLace.Native.@ARCH@.frame, SavedRegs]
+  refine eventually_trans _ _ _ _ (run a sw _ ⟨rfl, rfl, fr, hp, hb, ?_⟩) ?_
+  · rfl
+  rintro ⟨b,pc⟩ ⟨hpc, hm, hsp, hdir, hregs⟩
+  dsimp only at hpc hm hsp hdir hregs
+  subst pc m
+  @{rw [sep_comm_l, ← hsp] at post|}@
+  sym only => kstep 1; tactic =>
+  refine .done _ ⟨?_, ?_, @{hdir.trans hdf, |}@hregs, ?_⟩
+  · @{rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]|simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, hdir, hlr]; exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])}@
+  · @{simp (config := {zetaDelta := true}) [hsp]|exact congrArg UInt64.toBitVec hsp}@
+  · simp only [Owned.zero, emp_sep@{, ←hsp|}@]
+    @{exact Owned.intro post (Int.toBytes_length _ _)|exact post}@
+
+#print axioms linked_flush
+end GenericLasso.Interned.@ARCH@.Cross

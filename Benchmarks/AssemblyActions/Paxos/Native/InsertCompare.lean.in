@@ -1,0 +1,58 @@
+module
+
+public import Insert
+public import InsertImage
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.InsertRun
+open GenericLace.Native Insertion InsertImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+structure Cursor where
+  src : W
+  ptr : W
+  dst : W
+  count : Nat
+  pending : Bool
+
+abbrev At (s : MachineData) (b : Cursor) (m : Mem 64) (i : Nat) (t : MachineState) :=
+  t.pc = code.toExecutable.addrOf i ∧ t.data.dmem = m ∧
+  GenericLace.Native.@ISA@.frame s t.data ∧ t.data.regs.@R0@.toBitVec = b.src ∧
+  t.data.regs.@R1@.toBitVec = .ofNat 64 b.count ∧ t.data.regs.@R2@.toBitVec = b.ptr ∧
+  t.data.regs.@R3@.toBitVec = b.dst ∧ t.data.regs.@R4@.toBitVec = if b.pending then 1 else 0
+
+abbrev Run (t : MachineState) (P : MachineState → Prop) := Eventually (step1 code.toExecutable) P t
+
+variable {s : MachineData} {b : Cursor} {m : Mem 64} {t : MachineState}
+
+def branch : Ordering → Nat
+  | .lt => @pc:insert_new@
+  | .eq => @pc:insert_equal@
+  | .gt => @pc:insert_copy@
+
+-- @FIELDS@
+
+theorem compare_rows (x op : Row) (row : ReadRow b.src x m) (arg : ReadRow b.ptr op m)
+    (small : fits x) (safe : fits op) (h : At s b m @pc:insert_tag@ t) :
+    Run t (At s b m (branch (order op x))) := by
+  refine test_tag op x _ arg.1 row.1 safe.1 small.1 h ?_
+  intro u hu
+  refine test_acc op x _ arg.2.2.1 row.2.2.1 safe.2.1 small.2.1 hu ?_
+  intro u hu
+  refine test_bal op x _ arg.2.1 row.2.1 safe.2.2.1 small.2.2.1 hu ?_
+  intro u hu
+  refine test_prior op x _ arg.2.2.2.1 row.2.2.2.1 safe.2.2.2.1 small.2.2.2.1 hu ?_
+  intro u hu
+  refine test_value op x _ arg.2.2.2.2 row.2.2.2.2 safe.2.2.2.2 small.2.2.2.2 hu ?_
+  intro u hu
+  exact .done _ hu
+
+end PaxosNative.@ISA@.InsertRun

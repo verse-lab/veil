@@ -1,0 +1,73 @@
+module
+
+public import OuterAdapter
+public import Single
+import all Veil.Core.Tools.LivenessMC.LivenessMC
+import Lean
+
+/-! The two searches, the path routines, the interner, and the branch
+controller occupy a single range of instructions. A separately supplied
+model may extend the image and transfer control through the existing ABI. -/
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Complete
+open GenericLace.Native Lasso Lasso.InternNat Veil Veil.LivenessMC
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@
+
+set_option maxHeartbeats 32000000
+set_option maxRecDepth 32768
+attribute [local instance] SingleImage.layout HandoffImage.layout DijkstraImage.layout
+
+variable {image : Executable}
+
+theorem handoff (embed : Native.Embedded SingleImage.code.toExecutable image) :
+    Native.Embedded HandoffImage.code.toExecutable image :=
+  fun post z run => embed post z (Linked.embed_handoff post z run)
+
+theorem crossing (embed : Native.Embedded SingleImage.code.toExecutable image) :
+    Native.Embedded DijkstraImage.code.toExecutable image :=
+  fun post z run => embed post z (Linked.embed_cross post z run)
+
+theorem installed {model : Program} [Kraken.WellFormedLayout (SingleImage.code ++ model)]
+    (placed : Placement SingleImage.code model) :
+    Native.Embedded SingleImage.code.toExecutable (SingleImage.code ++ model).toExecutable :=
+  placed.embed (by decide +kernel)
+
+/-- Build the pruning provider's host without exposing a proof of
+executable inclusion to the model implementation. -/
+def host {model : Program} [Kraken.WellFormedLayout (SingleImage.code ++ model)]
+    (placed : Placement SingleImage.code model)
+    {μ : Type u} (caller : MachineData → Int64 → Prop) (store : μ → Loop.Region) :
+    Driver.Host μ where
+  image := (SingleImage.code ++ model).toExecutable
+  includesSearch := Native.search_in (handoff (installed placed))
+  caller := caller
+  store := store
+
+variable {ρ σ l : Type} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
+    [Inhabited σ] [BEq l] [Hashable l] {th : ρ}
+    (sys : EnumerableTransitionSystem ρ (List ρ) σ (List σ) Int l (Transitions l Int σ) th)
+    (p : LivenessProperty ρ σ l)
+
+/-- Starting at a model-dependent ABI call in the same program as the
+checker. The formula determines the route. Neither the roots' assigned
+IDs nor the answer occur in the entry conditions. -/
+def Start (out : Report p) (image : Executable) : MachineState → Prop :=
+  Enter image (engine image) (engine image) (sysStepOf sys p th) p.φ sys.initStates out
+
+/-- All observations are from return registers and the data memory of
+the terminating machine state. -/
+def Finished (out : Report p) (z : MachineState) : Prop :=
+  z.pc = exit out ∧ ∃ answer, readResult out z = some answer ∧
+    answer = checkFairInterned sys p ∧ Native.Correct sys p answer
+
+open Lean in
+run_meta do
+  for decl in [``handoff,``crossing,``installed] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Complete

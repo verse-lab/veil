@@ -1,0 +1,107 @@
+module
+
+public import Intern
+public import InternImage
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLace.Native.Snapshots.@ISA@
+open InternImage Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+abbrev Run (t : MachineState) (P : MachineState → Prop) := Eventually (step1 code.toExecutable) P t
+
+def Base (s : MachineData) (d p size h : W) (i : Nat) (t : MachineState) :=
+  t.pc = code.toExecutable.addrOf i ∧ t.data.dmem = s.dmem ∧
+  GenericLace.Native.@ISA@.frame s t.data ∧ t.data.regs.@R0@.toBitVec = d ∧
+  t.data.regs.@R1@.toBitVec = p ∧ t.data.regs.@R2@.toBitVec = size ∧
+  t.data.regs.@R3@.toBitVec = h
+
+def Hashing (s : MachineData) (d p size h i : W) (t : MachineState) :=
+  Base s d p size h @pc:intern_hash@ t ∧ t.data.regs.@R5@.toBitVec = i
+
+def Cursor (s : MachineData) (d p size slot cur : W) (pc : Nat) (t : MachineState) :=
+  Base s d p size slot pc t ∧ t.data.regs.@R4@.toBitVec = cur
+
+theorem swap_add (a b c : W) : a+(b+c) = b+(a+c) := by ac_rfl
+
+variable {s : MachineData} {d p size h i : W} {t : MachineState}
+
+private theorem mix_word (x : W) (r : Cell (p+24+i) x s.dmem) (ne : i ≠ size)
+    (entry : Hashing s d p size h i t) :
+    Run t (Hashing s d p size (mix h x) (i+8)) := by
+  rcases t with ⟨a,pc⟩
+  rcases entry with ⟨⟨here,hm,fr,hd,hp,hn,hh⟩,hi⟩
+  dsimp only at here hm hp hn hh hi
+  subst pc
+  rw [← hm] at r
+  obtain ⟨_,mem⟩ := r
+  unfold Run
+  sym only => kstep 2; tactic =>
+  rename_i cmp@{ _|}@
+  have more : (cmp == @{BitVec.zero 64|0}@) = false := by
+    simp (config := {zetaDelta := true}) [hi,hn,ne,
+      @{BitVec.zero,BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@]
+  simp only [more,Bool.false_eq_true,ite_false]
+  sym only =>
+  kstep @{1|2}@
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hp,hi,BitVec.add_assoc,BitVec.add_comm,swap_add]
+    simpa [BitVec.add_assoc,BitVec.add_comm,swap_add] using mem
+  case h_len => exact Int.toBytes_length _ _
+  @{kstep 2
+  tactic =>
+  rename_i count
+  have shift : count = 5 := rfl
+  simp only [shift, show 5 < 64 by decide, show (5 == (0 : Nat)) = false by decide,
+    show (5 == (1 : Nat)) = false by decide, Bool.false_eq_true, ite_true, ite_false]
+  intro af oflag
+  sym only => kstep 4; tactic =>
+  rename_i count'
+  have shift' : count' = 7 := rfl
+  simp only [shift', show 7 < 64 by decide, show (7 == (0 : Nat)) = false by decide,
+    show (7 == (1 : Nat)) = false by decide, Bool.false_eq_true, ite_true, ite_false]
+  intro af' oflag'
+  sym only =>
+  kstep 3|kstep 5}@
+  tactic =>
+  refine .done _ ⟨⟨rfl,hm,fr,hd,hp,hn,?_⟩,?_⟩
+  all_goals simp (config := {zetaDelta := true}) [hi,hh,mix,
+    BitVec.ofInt_ofBytes_toBytes 64 8 rfl@{, BitVec.add_comm|}@]
+  @{apply BitVec.eq_of_toNat_eq
+  have fits := ((h + (h <<< 5) ^^^ x) >>> 7).isLt
+  simp at fits ⊢
+  rw [Nat.mod_eq_of_lt fits]|}@
+
+theorem hash (xs : Payload) (r : readWords s.dmem (p+24+i) xs)
+    (len : size = i + bytes xs) (short : xs.length * 8 < 2 ^ 64)
+    (entry : Hashing s d p size h i t) :
+    Run t (Base s d p size (xs.foldl mix h) @pc:intern_bucket@) := by
+  induction xs generalizing h i t with
+  | nil =>
+    rcases t with ⟨a,pc⟩
+    rcases entry with ⟨⟨here,hm,fr,hd,hp,hn,hh⟩,hi⟩
+    dsimp only at here hn hi
+    subst pc
+    unfold Run
+    sym only => kstep 2; tactic =>
+    rename_i cmp@{ _|}@
+    simp only [show (cmp == @{BitVec.zero 64|0}@) = true by
+      simp (config := {zetaDelta := true}) [hn,hi,len,bytes@{, BitVec.zero|}@],ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,hm,fr,hd,hp,hn,hh⟩
+  | cons x xs ih =>
+    refine eventually_trans _ _ _ _ (mix_word x r.1 (by rw [len]; exact bytes_ne x xs i short)
+      entry) ?_
+    intro u hu
+    refine ih (i:=i+8) (h:=mix h x) ?_ ?_ (by simp at short; omega) hu
+    · rw [← BitVec.add_assoc]; exact r.2
+    · rw [len,bytes_cons,BitVec.add_assoc]
+
+end GenericLace.Native.Snapshots.@ISA@

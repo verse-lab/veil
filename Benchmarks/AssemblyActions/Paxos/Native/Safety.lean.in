@@ -1,0 +1,148 @@
+module
+
+public import ControlSequence
+public import SnapshotEquality
+public import Discovery
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Controller
+open GenericLace.Native.Snapshots.@ISA@
+open Veil Paxos GenericLace.Native GenericLace.Native.Snapshots GenericLace.Native.@ISA@
+open GenericLace.Native.Snapshots.@ISA@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Input Snapshot
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+variable {A V Q : Type} {n : Nat} {C : Type} [Ord A] [Ord V]
+  [DecidableEq A] [Inhabited A] [DecidableEq V] [Inhabited V]
+  [DecidableEq Q] [Inhabited Q] [Membership A Q]
+  [DecidableEq C] [Inhabited C] [TSet A C] [Enumeration A]
+  [Std.TransOrd A] [Std.LawfulEqOrd A] [Std.TransOrd V] [Std.LawfulEqOrd V]
+  [Enumeration V] [Enumeration Q] [Enumeration C]
+  [∀ (a : A) (q : Q), Decidable (a ∈ q)]
+
+local notation "M" => PaxosMsg A V n
+local notation "L" => OrdList M
+local notation "S" => Paxos.State (FieldConcreteType A V Q n L C)
+local notation "R" => Theory A V Q n L C
+local notation "K" => Paxos.Label A V Q n L C
+
+attribute [local instance] LaceImage.layout
+variable [Repr A] [Repr V] [Display V] [Display Q] [Display C]
+local instance : LogSwitch := ⟨false⟩
+local notation "sys" => Paxos.enumerableTransitionSystem A V Q n L C {}
+
+def children (s : S) := (transitions s).successes.map Prod.snd
+
+private theorem reachable_step (s : S) (hs : (sys).reachable s) (t : S) (m : t ∈ children s) :
+    (sys).reachable t := by
+  obtain ⟨⟨label,dst⟩,edge,rfl⟩ := List.mem_map.mp m
+  exact .step s dst hs ⟨label,Transitions.mem_success_iff.mpr edge⟩
+
+private theorem reachable_ind (p : S → Prop) (init : p initial)
+    (step : ∀ s, (sys).reachable s → p s → ∀ t ∈ children s, p t) :
+    ∀ x, (sys).reachable x → p x := by
+  intro x h
+  induction h with
+  | init s m =>
+    rw [initial_eq, List.mem_singleton] at m
+    exact m.symm ▸ init
+  | step s t r edge ih =>
+    obtain ⟨l,m⟩ := edge
+    exact step s r ih t (List.mem_map.mpr ⟨(l,t),Transitions.mem_success_iff.mp m,rfl⟩)
+
+open GenericLace.Native.Snapshots.Discovery
+
+private theorem row_eq (k : Codec A V) {all : List S}
+    (o : Discovery.Order initial children (sys).reachable all) (width : Nat) :
+    letI : DecidablePred (holds (A:=A) (V:=V) (Q:=Q) (n:=n) (C:=C)) := fun _ => Classical.propDecidable _
+    let u := catalog initial children holds (snapshot k) width all
+    ∀ i ∈ u.keys, ∀ j, Response.atIndex u i j = reply k (Discovery.decode initial all i) j := by
+  classical
+  intro u i hi j
+  obtain ⟨s,m,rfl⟩ := List.mem_map.mp hi
+  simp only [u,Response.atIndex,catalog,inverse o.size initial m,reply,children]
+  by_cases ok : holds s
+  · simp only [ok, ↓reduceIte,List.getElem?_map]
+    cases e : (transitions s).successes[j]? with
+    | none => rfl
+    | some edge =>
+      have mem : edge.2 ∈ children s := List.mem_map_of_mem (List.mem_of_getElem? e)
+      simp [inverse o.size initial (o.closed _ m mem)]
+  · simp [ok]
+
+/-- At the ABI of the linked function, UINT64_MAX is the fuel used by
+Run.c. Zero is exhaustion and one is an invariant violation. -/
+def ChecksSafety (u : Catalog) (orig : MachineData) (base : W)
+    (storage : Mem 64 → Prop) (safe : Prop) : Prop :=
+  let cpu := driver LaceImage.code orig
+  ∀ (head ptr : W) (frame : Mem 64 → Prop) (m : Mem 64) s,
+    cpu.entry (-1) head base ptr 1 m s →
+    InputsMem base head ptr u.keys [8] (storage ⋆ frame) m →
+    Eventually cpu.step (fun t => ∃ (code : W) (bad : W) (mem : Mem 64),
+      cpu.exit code bad mem t ∧ code ≠ 0 ∧ (code ≠ 1 ↔ safe) ∧
+        (safe → code.toNat = u.keys.length + 2 ∧ bad = 0)) s
+
+/-- Only resource bounds and the physical layout of the caller's data
+are premises. The snapshot names, rows and invariant results are derived
+from the original Paxos transition system. -/
+theorem linked_safety (k : Codec A V) (ord : Ordered k) (zero : k.val none = 0)
+    (bound : n + 2 ≤ 2 ^ 63) (inter : quorum_intersection ({} : R))
+    (small : ∀ xs : List S, xs.Nodup → (∀ x ∈ xs, (sys).reachable x) → xs.length < 2 ^ 37)
+    (row : ∀ s : S, (sys).reachable s → (transitions s).successes.length < 2 ^ 24)
+    (width : Nat) (room : ∀ s : S, (sys).reachable s → (snapshot k s).length + 8 ≤ width) :
+    Protocol.Images ∧ ∃ (u : Catalog) (decodeKey : W → S),
+      u.Valid ∧ u.roots = [8] ∧ u.width = width ∧ u.payload 8 = snapshot k (initial : S) ∧
+      (∀ p, (∃ i ∈ u.keys, u.payload i = p) ↔
+        ∃ s : S, (sys).reachable s ∧ snapshot k s = p) ∧
+      ∀ d a orig capacity, ParametersFit k decodeKey u d a orig capacity →
+        ∀ base, ChecksSafety u orig base ((model k decodeKey d a orig capacity).storage u a orig base (some [8]))
+          (∀ s : S, (sys).reachable s → holds s) := by
+  classical
+  have init : (sys).reachable initial := .init _ (by rw [initial_eq]; simp)
+  have b : Bound children (sys).reachable := ⟨reachable_step, small, by simpa [children]⟩
+  obtain ⟨all,o⟩ := order init b
+  let u := catalog (initial : S) children holds (snapshot k) width all
+  let decodeKey := Discovery.decode (initial : S) all
+  have root : decodeKey 8 = initial := by
+    rw [← o.first]
+    exact inverse o.size initial o.initial
+  have r : ∀ i ∈ u.keys, (sys).reachable (decodeKey i) := by
+    intro i hi
+    obtain ⟨s,m,rfl⟩ := List.mem_map.mp hi
+    unfold decodeKey
+    rw [inverse o.size initial m]
+    exact o.reach _ m
+  have hu : u.Valid := o.valid (fun x hx => Nat.le_trans (Nat.add_le_add_left (by decide : 3 ≤ 8) _)
+    (room x hx)) (fun _ _ h g => (reachable_equal k bound h g).mp)
+  refine ⟨(linked_query k ord zero bound inter).1, u, decodeKey, hu, rfl, rfl,
+    congrArg (snapshot k) root, ?_, ?_⟩
+  · intro p
+    constructor
+    · rintro ⟨i,m,e⟩
+      exact ⟨_,r i m,e⟩
+    · rintro ⟨s,h,rfl⟩
+      have m := reachable_ind (fun x : S => x ∈ all) o.initial
+        (fun x _ hx _ mem => o.closed x hx mem) s h
+      exact ⟨key all s,List.mem_map_of_mem m,congrArg (snapshot k) (inverse o.size initial m)⟩
+  intro d a orig capacity fit base head ptr frame mem s entry input
+  have run := (linked_search k ord zero bound inter hu (fun _ _ => rfl) (row_eq k o width)
+    (fun i hi => room _ (r i hi)) fit).2 base hu.initial hu.few (-1) head ptr frame mem s entry input
+  apply eventually_weaken _ _ _ _ _ run
+  rintro t ⟨_,m,_,_,_,exit,_⟩
+  refine ⟨_,_,_,exit,?_⟩
+  have room' : all.length < (-1 : W).toNat :=
+    Nat.lt_trans o.size (by decide)
+  have safe := o.safety reachable_ind hu _ room'
+  have low := search_bound hu.valid hu.initial (-1 : W).toNat
+  have clean := o.clean (pack := snapshot k) (ok := holds) (width := width) (-1 : W).toNat
+  simp only [logged_code] at clean ⊢
+  simp only [ne_eq, ← BitVec.toNat_inj, BitVec.toNat_ofNat, Nat.mod_eq_of_lt low]
+  refine ⟨safe.1, safe.2, fun hs => ?_⟩
+  have result := clean safe.1 (safe.2.mpr hs)
+  exact ⟨result.1,congrArg BitVec.toNat result.2⟩
+
+end PaxosNative.@ISA@.Controller

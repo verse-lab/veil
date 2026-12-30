@@ -1,0 +1,93 @@
+module
+
+public import WitnessSummary
+public import PathSelect
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Validate
+
+set_option maxHeartbeats 4000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {σ : Type u} {L : Type w} [BEq σ]
+
+def acceptArgs (s : Stitch.Snapshot σ L) (p c : W) (t : MachineData) :=
+  ArgU64 t p ∧ t.regs.@LEN@.toBitVec = .ofNat 64 s.cs.numOptions ∧
+  t.regs.@LOW@.toBitVec = .ofNat 64 (s.cs.conjunctStart.size-1) ∧
+  t.regs.@ALIVE@.toBitVec = c ∧ t.regs.@{r8|X4}@.toBitVec = mask s.cs.numMarks ∧
+  Select.Readable t.dmem p (Select.options s.cs 0) (Select.groups s.cs 0)
+
+/-- At the end of the validation walk, check all required property
+marks and tail-call the same selector as SCC closure. Zero in the
+second return register means that both checks passed. -/
+theorem linked_accept (s : Stitch.Snapshot σ L) (fit : FitsSpec s) (x : Summary) (p c : W)
+    (R : Region) (ra : Int64) :
+    let body := x.atMem c ⋆ R
+    encoding code = some bytes ∧
+    CallSpec code "lasso_accept" ra
+      (fun t => @ABI@.Call 0 body ra t ∧ acceptArgs s p c t)
+      (fun t u => @ABI@.Ret 0 body ra t u ∧ u.dmem = t.dmem ∧
+          (u.regs.@SND@.toBitVec = 0 ↔ Summary.test s x))
+      (by decide) := by
+  intro body
+  refine ⟨encoded,?_⟩
+  rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro t ⟨call,hp,hn,hg,hc,hm,read⟩
+  have mem := call.2.2
+  simp only [Owned.zero,emp_sep,body] at mem
+  @{rw [sep_comm_l] at mem|}@
+  obtain ⟨⟨_,prop⟩,⟨_,alive⟩,⟨_,seen⟩⟩ := Summary.read mem
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hc];exact prop
+  case h_len => exact Int.toBytes_length _ _
+  kstep 3
+  tactic =>
+  rename_i v @FLAGS@
+  have missing : @NEZERO@ = true ↔ x.property &&& mask s.cs.numMarks ≠ mask s.cs.numMarks := by
+    simp (config := {zetaDelta := true}) [hm,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      @{BitVec.sub_eq_iff_eq_add,BitVec.zero|BitVec.xor_eq_zero_iff}@]
+  by_cases ok : x.property &&& mask s.cs.numMarks = mask s.cs.numMarks
+  · simp only [missing,ok,ne_eq,not_true_eq_false,ite_false]
+    have spec := select p (Select.options s.cs 0) (Select.groups s.cs 0) 0 x.alive x.seen
+      (by have := fit.options;rw [Select.options_length];omega)
+      (by simpa only [Select.groups_length,Nat.sub_zero] using fit.groups) body ra
+    rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl] at spec
+    simp only [Select.options_length, Select.groups_length,Nat.sub_zero] at spec
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hc];exact alive
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hc];exact seen
+    case h_len => exact Int.toBytes_length _ _
+    kstep 2
+    tactic =>
+    refine eventually_trans _ _ _ _ (spec _ ?_) ?_
+    · refine ⟨call,hp,hn,hg,?_,?_,?_,read⟩
+      all_goals simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    rintro z ⟨pc,ret,eq,_,result⟩
+    refine .done _ ⟨pc,ret,eq,?_⟩
+    rw [result,Summary.test,and_iff_right ok]
+    rfl
+  simp only [missing,ok,ne_eq,not_false_eq_true,ite_true]
+  have frame := call.2.2
+  simp only [Owned.zero,emp_sep] at frame
+  sym only => kstep 3; tactic =>
+  refine .done _ ⟨?_,⟨?_,@{call.2.1,|}@?_,?_⟩,rfl,?_⟩
+  · @{rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]|simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, call.2.1]; exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])}@
+  · @{simp (config := {zetaDelta := true})|rfl}@
+  · simp (config := {zetaDelta := true})
+  · simp only [Owned.zero,emp_sep]
+    @{exact Owned.intro frame (Int.toBytes_length _ _)|exact frame}@
+  · simp (config := {zetaDelta := true}) [Summary.test,ok]
+
+end GenericLasso.Interned.@ARCH@.Path

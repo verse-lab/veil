@@ -1,0 +1,46 @@
+module
+
+public import RootList
+public import BoundaryStart
+import all Lasso.InternNat.Check
+import all Lasso.SCC.StreettPruneFastP
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@
+open GenericLace.Native Lasso Lasso.InternNat PassImage Boundary
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+attribute [local instance] layout
+
+/-- A call starting at the root cursor consumes precisely the initial
+segment of genericDFSGoM up to and including the first fresh root.
+The unread array returned at the new cursor is the exact suffix on
+which the reference continues after that root's DFS tree. -/
+theorem linked_begin {σ : Type u} {L : Type w} {μ : Type x}
+    [BEq σ] [Hashable σ] [Inhabited σ] [LawfulBEq σ] [LawfulHashable σ]
+    (cs : CompiledSpec σ L) (cr : Nat)
+    (succs : σ → Array σ) (edgeMarks : σ → σ → Std.HashSet Nat)
+    (expand : μ → σ → Expansion σ × μ) (m : μ)
+    (b : Start σ) (v : b.Valid) (ra : Int64) (R : Mem 64 → Prop) :
+    let ops := streettOpsP cs cr
+    let go := genericDFSGoM ops succs edgeMarks expand
+    encoding code = some bytes ∧
+    go b.roots m b.aux =
+      (match b.selected with
+      | none => some (none,b.aux,m)
+      | some q =>
+        match dfsFromRootM ops succs edgeMarks expand m b.aux q with
+        | some (none,a',m') => go b.rest m' a'
+        | result => result) ∧
+    CallSpec code "lasso_pass" ra
+      (fun t => @ABI@.Call 32 (header b.pass 0 b.frame ⋆ b.before R) ra t ∧ ArgU64 t b.pass)
+      (fun t s => @ABI@.Ret 32 (header b.pass b.result b.frame ⋆ b.resumed R) ra t s ∧ RetU64 s b.result)
+      (by decide) := by
+  intro ops go
+  refine ⟨encoded, b.continuation cs cr succs edgeMarks expand m, ?_⟩
+  rw [← b.after_eq_resumed v]
+  exact (linked_start b v ra R).2
+
+end GenericLasso.Interned.@ARCH@

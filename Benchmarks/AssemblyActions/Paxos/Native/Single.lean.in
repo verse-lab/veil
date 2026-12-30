@@ -1,0 +1,102 @@
+module
+
+public import Carry
+import all FusedAllowed
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Fused
+open GenericLace.Native Input ExpandImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {d : View} {ls : List Action} {t s : MachineData} {dst l v q c : W}
+  {spare : List Row} {F : Heap}
+
+private theorem read_pair {a b : W} {qs : List Bool} {cs : List (W × Bool)}
+    (mem : d.live dst spare F s.dmem) (hb : Required d.fields b qs) (ha : Selected d.fields a cs)
+    (delta : W) (offset : delta+a = b) :
+    Proposal.ReadPair s.dmem delta a (Parameters.pair cs qs) := by
+  induction cs generalizing qs a b with
+  | nil => simp [Proposal.ReadPair, Parameters.pair]
+  | cons x xs ih =>
+    cases qs with
+    | nil => simp [Proposal.ReadPair, Parameters.pair]
+    | cons y ys =>
+      obtain ⟨key,sel,tail⟩ := ha
+      obtain ⟨req,more⟩ := hb
+      refine ⟨View.cell mem key, View.cell mem sel, ?_, ih more tail ?_⟩
+      · rw [offset]
+        exact View.cell mem req
+      · rw [← BitVec.add_assoc, offset]
+
+theorem candidate (valid : d.Valid ls) (b value : W) (qs : List Bool) (cs : List (W × Bool))
+    (small : b.toNat < 2 ^ 63) (nq : qs.length = d.params.count)
+    (nc : cs.length = d.params.count) (nz : c ≠ 0)
+    (ballot : Word d.fields (l+8) b) (chosen : Value d.fields v value)
+    (quorum : Quorum d.fields q qs) (selection : Selection d.fields c cs)
+    (space : 1 ≤ spare.length)
+    (ready : Ready d t (.selections l v q c) dst spare F s) :
+    Runs s @pc:selections@ (Done d t (.selections l v q c) dst spare F @pc:selection_next@
+      (Parameters.candidate d.messages b value qs cs)) := by
+  obtain ⟨keep, header, output, cursor, mem⟩ := ready
+  obtain ⟨hl, hv, hq, hc⟩ := cursor
+  obtain ⟨start, sel, entries⟩ := selection
+  obtain ⟨required, req, flags⟩ := quorum
+  let u : Query := ⟨d.messages, Parameters.pair cs qs, b, value⟩
+  have n : u.members.length = d.params.count := by simp [u, Parameters.pair, nc, nq]
+  have fit : u.Fits := ⟨n.symm ▸ valid.wf.1, valid.wf.2.1, small,
+    fun x hx => (valid.wf.2.2.1 x hx).2⟩
+  have read := read_pair mem flags entries (required-start) (BitVec.sub_add_cancel _ _)
+  have scan : Proposal.Scan s d.header d.rows start required u := by
+    unfold Proposal.Scan
+    rw [hl,hv,hq,hc,n]
+    exact ⟨View.cell mem valid.source, View.cell mem valid.stop, View.cell mem sel,
+      View.cell mem req, View.cell mem valid.acceptors, View.cell mem ballot, View.cell mem chosen,
+      View.read mem⟩
+  unfold Runs
+  sym only => kstep @{2|1}@; tactic =>
+  rename_i x@{ _|}@
+  simp only [show (x == @{BitVec.zero 64|0}@) = false by
+    simp (config := {zetaDelta := true}) [hc@{, BitVec.zero|}@]; exact nz, Bool.false_eq_true, ite_false]
+  sym only => kstep 2; tactic =>
+  refine eventually_trans _ _ _ _ (Proposal.permission _ d.header d.rows start required u
+    ?_ scan read fit) ?_
+  · simp (config := {zetaDelta := true}) [ArgU64, header]
+  rintro ⟨a,pc⟩ ⟨hm, fr, pc'⟩
+  dsimp only at hm pc'
+  subst pc
+  have fr' : GenericLace.Native.@ISA@.frame s a := fr
+  have ready' : Ready d t (.selections l v q c) dst spare F a := by
+    refine ⟨keep_frame keep fr', ?_, ?_, (frame_cursor fr' _).mpr ⟨hl,hv,hq,hc⟩, ?_⟩
+    · rw [frame_header fr', header]
+    · rw [frame_output fr', output]
+    · rw [hm]; exact mem
+  rw [Parameters.candidate]
+  change Eventually _ (Done d t (.selections l v q c) dst spare F @pc:selection_next@
+    (if allowed u = 1 then request 2 b value d.messages else [])) _
+  by_cases ok : allowed u = 1
+  · simp only [ok, ↓reduceIte]
+    obtain ⟨_, val⟩ := View.cell ready'.2.2.2.2 chosen
+    have ptr := ready'.2.2.2.1.2.1
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [ptr]; exact val
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    tactic =>
+    apply attempt valid b 2 value (.selections l v q c) ballot space
+    · exact ready'
+    · exact ready'.2.2.2.1.1
+    · rfl
+    · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  · simp only [ok, ↓reduceIte]
+    exact .done _ ⟨rfl, by simpa [endAt, rowsAt, emp_sep] using ready'⟩
+
+end PaxosNative.@ISA@.Fused

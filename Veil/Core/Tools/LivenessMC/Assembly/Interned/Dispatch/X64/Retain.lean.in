@@ -1,0 +1,137 @@
+module
+
+public import Caller
+public import RetainFrame
+import Kraken.X64.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+open GenericLasso.Interned.Retain GenericLace.Native PassImage
+open Kraken.X64 Kraken.X64.SysV Kraken.X64.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+
+attribute [-simp] BitVec.toNat_sub BitVec.toInt_sub BitVec.toNat_add BitVec.toInt_add
+  BitVec.toNat_shiftLeft BitVec.toInt_shiftLeft in
+/-- The caller commits the newly expanded row exactly when there is
+space. The five updated words are the remaining capacity, the live slot's
+size and pointer, and the next free mark and edge addresses. -/
+theorem linked_retain (r : Row) (R : Mem 64 → Prop)
+    (cap : r.capacity.toNat < 2^63) (size : r.size.toNat < 2^63) :
+    letI := layout
+    GenericLasso.Interned.X64.encoding code = some bytes ∧
+    CallSpec code "pass_retain"
+      (if r.capacity < r.size then code.toExecutable.addrOf (code.findIdx (·.isLabel "pass_full"))
+       else code.toExecutable.addrOf (code.findIdx (·.isLabel "pass_dispatch")))
+      (fun t => t.regs.r12.toBitVec = r.frame ∧ t.regs.rbx.toBitVec = r.pass ∧
+        (r.before ⋆ R) t.dmem)
+      (fun t s => SavedRegs t s ∧ s.regs.rsp = t.regs.rsp ∧ s.df = t.df ∧ (r.result ⋆ R) s.dmem)
+      (by decide) := by
+  letI := layout
+  refine ⟨encoded, ?_⟩
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro t ⟨hf, hp, mem⟩
+  obtain ⟨⟨_, srcSize⟩, ⟨_, srcCap⟩, ⟨_, srcSlot⟩, ⟨_, dstSize⟩,
+    ⟨_, srcEdges⟩, ⟨_, dstEdges⟩, ⟨_, srcMarks⟩, ⟨_, dstMarks⟩, ⟨_, dstNext⟩,
+    post⟩ := Row.access mem
+  sym only =>
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hf]
+    exact srcSize
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hp]
+    exact srcCap
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i v _
+  have full : v.msb = true ↔ r.capacity < r.size := by
+    simp (config := { zetaDelta := true }) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact Row.sign cap size
+  simp only [full]
+  split
+  · rename_i limit
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, rfl, ?_⟩
+    rw [Row.result, ite_eq_left limit]
+    exact mem
+  rename_i fits
+  have doubled : (r.size <<< 3) + (r.size <<< 3) = r.size <<< 4 := by
+    rw [← BitVec.mul_two, BitVec.shiftLeft_eq_mul_twoPow, BitVec.shiftLeft_eq_mul_twoPow,
+      BitVec.mul_assoc]
+    rfl
+  sym only =>
+  kstep 2
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hp]
+    exact srcCap
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hf, hp, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact srcSlot
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hp, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact dstSize
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hf, hp, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact srcEdges
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hp, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact dstEdges
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  tactic =>
+  rename_i count
+  have shift : count = 3 := rfl
+  simp only [shift, show 3 < 64 by decide, show (3 == (0 : Nat)) = false by decide,
+    show (3 == (1 : Nat)) = false by decide, Bool.false_eq_true, ite_true, ite_false]
+  intro af oflag
+  sym only =>
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hf, hp, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact srcMarks
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hp, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact dstMarks
+  case h_len => exact Int.toBytes_length _ _
+  kstep 3
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hp, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    rw [BitVec.add_comm (r.size <<< 3) r.marks]
+    exact dstNext
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, rfl, ?_⟩
+  rw [Row.result, ite_eq_right fits]
+  simp (config := { zetaDelta := true }) [hp, BitVec.ofInt_ofBytes_toBytes 64 8 rfl, doubled]
+  rw [BitVec.add_comm (r.size <<< 3) r.marks, BitVec.add_comm (r.size <<< 4) r.edges]
+  exact post
+
+#print axioms linked_retain

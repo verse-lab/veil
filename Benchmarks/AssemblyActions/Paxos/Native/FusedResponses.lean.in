@@ -1,0 +1,23 @@
+theorem answering (a : MachineData) (phase p ptr dst : W) (s : Slot) (xs spare : List Row)
+    (fit : s.maximum.toNat < 2^63) (small : ∀ x ∈ xs, x.bal.toNat < 2^63)
+    (short : xs.length < 2^64) (capacity : xs.length ≤ spare.length)
+    (hp : ArgU64 a p) (hn : a.regs.@R1@.toBitVec = .ofNat 64 xs.length)
+    (ht : a.regs.@R2@.toBitVec = ptr) (hd : a.regs.@R3@.toBitVec = dst)
+    (hs : a.regs.@R4@.toBitVec = phase)
+    (R : Mem 64 → Prop) (mem : (buffer p ptr dst s xs spare ⋆ R) a.dmem) :
+    let ys := responses phase s xs
+    Eventually (step1 code.toExecutable) (fun u =>
+      u.pc = code.toExecutable.addrOf @pc:response_end@ ∧ GenericLace.Native.@ISA@.frame a u.data ∧
+      u.data.regs.@R3@.toBitVec = endAt dst ys ∧
+      (buffer p ptr dst s xs (ys ++ spare.drop ys.length) ⋆ R) u.data.dmem)
+      ⟨a, code.toExecutable.addrOf @pc:response_loop@⟩ := by
+  obtain ⟨out, trace, post⟩ := sweep (phase := phase) small capacity mem
+  have fr : GenericLace.Native.@ISA@.frame a a := by simp [GenericLace.Native.@ISA@.frame, SavedRegs]
+  refine eventually_trans _ _ _ _ (run a fit short trace _ ⟨rfl, rfl, fr, hp, hn, ht, hd, hs⟩) ?_
+  rintro ⟨b,pc⟩ ⟨hpc, hm, fr', value⟩
+  dsimp only at hpc hm value
+  subst pc out
+  sym only => kstep 1; tactic =>
+  exact .done _ ⟨rfl,fr',value,post⟩
+
+end PaxosNative.@ISA@.Fused

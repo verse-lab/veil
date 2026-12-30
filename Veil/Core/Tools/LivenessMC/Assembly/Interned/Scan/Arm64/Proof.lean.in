@@ -1,0 +1,144 @@
+module
+
+public import PassImage
+public import Scan
+import Kraken.AArch64.Sep
+import Kraken.Tactics
+
+@[expose] public section
+
+namespace GenericLasso.Interned.Arm64
+open GenericLace.Native Kraken.AArch64 Kraken.AArch64.AAPCS64 Kraken.AArch64.Stack Std.ExtHashMap
+open PassImage Scan
+
+set_option maxHeartbeats 4000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+private def Loop (orig : MachineData) (p : W) (n lower alive raw : Nat) (s : MachineState) : Prop :=
+  s.pc = (Kraken.Layout.apply code layout.toLayout).addrOf @pc:scan_loop@ ∧
+  s.data.dmem = orig.dmem ∧ GenericLace.Native.Arm64.frame orig s.data ∧
+  s.data.regs.X0.toBitVec = p ∧ s.data.regs.X1.toBitVec = .ofNat 64 n ∧
+  s.data.regs.X2.toBitVec = .ofNat 64 lower ∧
+  s.data.regs.X3.toBitVec = .ofNat 64 alive ∧ s.data.regs.X4.toBitVec = .ofNat 64 raw
+
+private def Done (orig : MachineData) (r : Nat × Nat) (s : MachineState) : Prop :=
+  s.pc = (Kraken.Layout.apply code layout.toLayout).addrOf @pc:scan_done@ ∧
+  s.data.dmem = orig.dmem ∧ GenericLace.Native.Arm64.frame orig s.data ∧
+  s.data.regs.X3.toBitVec = .ofNat 64 r.1 ∧ s.data.regs.X4.toBitVec = .ofNat 64 r.2
+
+private theorem advance (orig : MachineData) (lower : Nat) (hl : 0 < lower ∧ lower < 2^63)
+    (e : Edge) (n : Nat) (p q v : W) (a b : Nat)
+    (ptr : Cell p q orig.dmem) (bits : Cell (p+8) (.ofNat 64 e.bits) orig.dmem)
+    (pos : Cell q v orig.dmem) (fit : Status e.position v) (short : n + 1 < 2^64)
+    (s : MachineState) (inv : Loop orig p (n+1) lower a b s) :
+    Eventually (step1 (Kraken.Layout.apply code layout.toLayout))
+      (if e.position < lower then Loop orig (p+16) n lower a b
+       else Loop orig (p+16) n lower (a &&& e.bits) (b ||| e.bits)) s := by
+    rcases s with ⟨t, pc⟩
+    rcases inv with ⟨hpc, hm, fr, hp, hn, hlo, ha, hb⟩
+    dsimp only at hpc hm hp hn hlo ha hb
+    subst pc
+    rw [← hm] at ptr bits pos
+    rcases ptr with ⟨_, ptr⟩
+    rcases bits with ⟨_, bits⟩
+    rcases pos with ⟨_, pos⟩
+    have nz : t.regs.X1.toBitVec ≠ 0 := hn.symm ▸ length_ne _ short
+    sym only => kstep 1; tactic =>
+    rename_i c
+    simp only [show (c == 0) = false by
+      simp (config := {zetaDelta := true}) ; exact nz,
+      Bool.false_eq_true, ite_false]
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact ptr
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    case h_mem =>
+      tactic =>
+      simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+      exact pos
+    case h_len => exact Int.toBytes_length _ _
+    kstep 3
+    tactic =>
+    rename_i diff
+    have outside : (diff != 0) = true ↔ e.position < lower := by
+      simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+      rw [hlo]
+      exact shifted fit hl
+    simp only [outside]
+    split
+    · sym only => kstep 3; tactic =>
+      refine .done _ ⟨rfl, hm, fr, ?_, ?_, hlo, ha, hb⟩
+      all_goals simp (config := {zetaDelta := true}) [hp]
+      rw [hn]; exact Scan.pred _
+    sym only =>
+    kstep 1
+    case h_mem =>
+      tactic =>
+      simp (config := {zetaDelta := true}) [hp]
+      exact bits
+    case h_len => exact Int.toBytes_length _ _
+    kstep 5
+    tactic =>
+    refine .done _ ⟨rfl, hm, fr, ?_, ?_, hlo, ?_, ?_⟩
+    all_goals simp (config := {zetaDelta := true}) [hp,
+      BitVec.ofInt_ofBytes_toBytes 64 8 rfl, BitVec.ofNat_and, BitVec.ofNat_or]
+    · rw [hn]; exact Scan.pred _
+    · rw [ha]
+    · rw [hb]
+
+private theorem loop (orig : MachineData) (lower : Nat) (hl : 0 < lower ∧ lower < 2^63)
+    (es : List Edge) (short : es.length < 2^64) (p : W) (a b : Nat)
+    (mem : Readable orig.dmem p es) (s : MachineState) (inv : Loop orig p es.length lower a b s) :
+    Eventually (step1 (Kraken.Layout.apply code layout.toLayout)) (Done orig (fold lower es a b)) s := by
+  induction es generalizing p a b s with
+  | nil =>
+    rcases s with ⟨t, pc⟩
+    rcases inv with ⟨hpc, hm, fr, _, hn, _, ha, hb⟩
+    dsimp only [List.length_nil] at hpc hm hn
+    subst pc
+    sym only => kstep 1; tactic =>
+    rename_i c
+    simp only [show (c == 0) = true by
+        simp (config := {zetaDelta := true}) [hn], ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl, hm, fr, ha, hb⟩
+  | cons e es ih =>
+    rcases mem with ⟨q, v, ptr, bits, pos, fit, _, rest⟩
+    refine eventually_trans _ _ _ _ (advance orig lower hl e es.length p q v a b
+      ptr bits pos fit short s inv) ?_
+    intro t h
+    rw [fold]
+    split <;> first | rw [ite_eq_left (by assumption)] at h | rw [ite_eq_right (by assumption)] at h
+    all_goals exact ih (by simp at short; omega) (p+16) _ _ rest t h
+
+theorem scan (es : List Edge) (p : W) (lower alive : Nat)
+    (hl : 0 < lower ∧ lower < 2^63) (short : es.length < 2^64) (R : Mem 64 → Prop) (ra : Int64) :
+    CallSpec code "lasso_scan" ra
+      (fun t => AAPCS64.Call 0 R ra t ∧ ArgU64 t p ∧ t.regs.X1.toBitVec = .ofNat 64 es.length ∧
+        t.regs.X2.toBitVec = .ofNat 64 lower ∧ t.regs.X3.toBitVec = .ofNat 64 alive ∧
+        Readable t.dmem p es)
+      (fun t s => AAPCS64.Ret 0 R ra t s ∧ s.dmem = t.dmem ∧
+        RetU64 s (.ofNat 64 (fold lower es alive 0).1) ∧
+        s.regs.X1.toBitVec = .ofNat 64 (fold lower es alive 0).2) (by decide) := by
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro orig ⟨⟨-, hlr, hmem⟩, hp, hn, hlo, ha, mem⟩
+  sym only => kstep 1; tactic =>
+  refine eventually_trans _ _ _ _ (loop orig lower hl es short p alive 0 mem _
+    ⟨rfl, rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, hp, hn, hlo, ha, ?_⟩) ?_
+  · simp (config := {zetaDelta := true})
+  rintro ⟨t, pc⟩ ⟨hpc, hm, ⟨hsp, hd, regs⟩, va, vb⟩
+  dsimp only at hpc hm hsp hd
+  subst pc
+  sym only => kstep; tactic =>
+  refine .done _ ⟨?_, ⟨?_, regs, ?_⟩, hm, ?_, ?_⟩
+  · simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self]
+    rw [hd, hlr]
+    exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])
+  · rw [← hsp]
+  · rw [← hm] at hmem; exact hmem
+  · simpa (config := {zetaDelta := true}) [RetU64] using va
+  · simpa (config := {zetaDelta := true}) using vb
+
+end GenericLasso.Interned.Arm64

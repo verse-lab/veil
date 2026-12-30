@@ -1,0 +1,140 @@
+module
+
+public import PassImage
+public import Roots
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@
+open GenericLace.Native Kraken.@CPU@ Kraken.@CPU@.@ABI@ Std.ExtHashMap PassImage Roots
+
+set_option maxHeartbeats 4000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+private def Loop (orig : MachineData) (ctx p stop : W) (R : Mem 64 → Prop) (s : MachineState) : Prop :=
+  s.pc = (Kraken.Layout.apply code layout.toLayout).addrOf @pc:pass_root@ ∧
+  GenericLace.Native.@ARCH@.frame orig s.data ∧ s.data.regs.@CTX@.toBitVec = ctx ∧
+  cursor ctx p stop R s.data.dmem
+
+def Picked (orig : MachineData) (ctx stop : W) (R : Mem 64 → Prop)
+    (out : W × Option W) (s : MachineState) : Prop :=
+  GenericLace.Native.@ARCH@.frame orig s.data ∧ s.data.regs.@CTX@.toBitVec = ctx ∧
+  cursor ctx out.1 stop R s.data.dmem ∧
+  match out.2 with
+  | none => s.pc = (Kraken.Layout.apply code layout.toLayout).addrOf @pc:pass_empty@
+  | some d => s.pc = (Kraken.Layout.apply code layout.toLayout).addrOf @pc:pass_push@ ∧
+    s.data.regs.@LOW@.toBitVec = d ∧ s.data.regs.@ALIVE@.toBitVec = 0
+
+private theorem readRoot (orig : MachineData) (ctx p stop : W) (R : Mem 64 → Prop)
+    (s : MachineState) (inv : Loop orig ctx p stop R s) :
+    Eventually (step1 (Kraken.Layout.apply code layout.toLayout))
+      (fun t => GenericLace.Native.@ARCH@.frame orig t.data ∧ t.data.regs.@CTX@.toBitVec = ctx ∧
+        cursor ctx p stop R t.data.dmem ∧ t.data.regs.@ARG@.toBitVec = p ∧
+        t.pc = (Kraken.Layout.apply code layout.toLayout).addrOf
+          (if p = stop then @pc:pass_empty@ else @pc:pass_root+5@)) s := by
+  rcases s with ⟨t, pc⟩
+  rcases inv with ⟨hpc, fr, hp, mem⟩
+  dsimp only at hpc hp mem
+  subst pc
+  obtain ⟨⟨_, current⟩, ⟨_, last⟩, _⟩ := advance mem
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact current
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact last
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i v @FLAGS@
+  have c : (v == @ZERO@) = true ↔ p = stop := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      BitVec.sub_eq_iff_eq_add@BV@]
+  simp only [c]
+  split
+  all_goals
+    sym only => kstep 0; tactic =>
+    refine .done _ ⟨fr, hp, mem, ?_, rfl⟩
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+private theorem walk (orig : MachineData) (ctx p stop : W) (R : Mem 64 → Prop)
+    (xs : List (W × W)) (rd : Readable ctx stop R p xs)
+    (s : MachineState) (inv : Loop orig ctx p stop R s) :
+    Eventually (step1 (Kraken.Layout.apply code layout.toLayout))
+      (Picked orig ctx stop R (next p xs)) s := by
+  induction xs generalizing p s with
+  | nil =>
+    refine eventually_trans _ _ _ _ (readRoot orig ctx p stop R s inv) ?_
+    rintro t ⟨fr, hp, mem, _, pc⟩
+    rw [ite_eq_left (show p = stop from rd)] at pc
+    exact .done _ ⟨fr, hp, mem, pc⟩
+  | cons pair xs ih =>
+    rcases pair with ⟨q, tag⟩
+    rcases rd with ⟨ne, key, status, tail⟩
+    refine eventually_trans _ _ _ _ (readRoot orig ctx p stop R s inv) ?_
+    rintro ⟨t, pc⟩ ⟨fr, hp, mem, hc, hpc⟩
+    rw [ite_eq_right ne] at hpc
+    dsimp only at hpc hp hc mem
+    subst pc
+    obtain ⟨_, src⟩ := key _ mem
+    obtain ⟨⟨_, current⟩, _, after⟩ := advance mem
+    obtain ⟨_, stat⟩ := status _ after
+    have norm : BitVec.ofNat 64 ((8 + p.toNat) % 18446744073709551616) = p + 8 := by
+      apply BitVec.eq_of_toNat_eq
+      simp [Nat.add_comm]
+    simp (config := {zetaDelta := true}) [wordAt, write] at stat after
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hc]; exact src
+    case h_len => exact Int.toBytes_length _ _
+    kstep 2
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact current
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    case h_mem =>
+      tactic =>
+      simp (config := {zetaDelta := true}) [hp, hc, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+      try rw [norm]; simp
+      exact stat
+    case h_len => exact Int.toBytes_length _ _
+    kstep 2
+    tactic =>
+    rename_i v @FLAGS@
+    have c : @NEZERO@ = true ↔ tag ≠ 0 := by
+      simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl@BV@]
+    simp only [c]
+    by_cases h : tag ≠ 0
+    · rw [ite_eq_left h, next, ite_eq_right h]
+      sym only => kstep 0; tactic =>
+      refine ih _ tail _ ⟨rfl, fr, hp, ?_⟩
+      simp (config := {zetaDelta := true}) [hp, hc]
+      try rw [norm]; simp
+      exact after
+    rw [ite_eq_right h, next, ite_eq_left (Classical.not_not.mp h)]
+    sym only => kstep 1; tactic =>
+    refine .done _ ⟨fr, hp, ?_, rfl, ?_, ?_⟩
+    · simp (config := {zetaDelta := true}) [hp, hc]
+      try rw [norm]; simp
+      exact after
+    all_goals simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+theorem linked_roots {σ : Type u} [BEq σ] [Hashable σ] (a : Lasso.StreettAuxF σ)
+    (ptr : σ → W) (roots : List σ)
+    (bound : ∀ (q : σ) (j : Nat), a.liveIndex[q]? = some j → j + 1 < 2 ^ 63)
+    (ctx p stop : W) (R : Mem 64 → Prop)
+    (rd : Readable ctx stop R p (encode a ptr roots)) :
+    GenericLasso.Interned.@ARCH@.encoding code = some bytes ∧
+    ∀ t : MachineData, t.regs.@CTX@.toBitVec = ctx → cursor ctx p stop R t.dmem →
+      Eventually (step1 (Kraken.Layout.apply code layout.toLayout))
+        (Picked t ctx stop R ((next p (encode a ptr roots)).1, (choose a roots).map ptr))
+        ⟨t, (Kraken.Layout.apply code layout.toLayout).addrOf @pc:pass_root@⟩ := by
+  refine ⟨encoded, ?_⟩
+  intro t hp mem
+  rw [← agrees a ptr roots bound p]
+  exact walk t ctx p stop R _ rd _ ⟨rfl, by repeat' first | constructor | rfl, hp, mem⟩
+
+end GenericLasso.Interned.@ARCH@

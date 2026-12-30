@@ -1,0 +1,89 @@
+module
+
+public import PruneInitial
+import all Lasso.InternNat.Check
+import all Kraken.Separation
+import Lean
+
+/-! Functional correctness of the linked search image, from a call to
+lasso_drive to the matching status, counts and witness in memory. -/
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Driver
+open GenericLace.Native DriveImage GenericLasso.Interned.Loop GenericLasso.Interned.Boundary
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Lasso Lasso.InternNat
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 16384
+attribute [local instance] DriveImage.layout
+
+variable {σ : Type u} {L : Type w} {μ : Type x} [BEq σ] [Hashable σ] [Inhabited σ]
+    (host : Host μ) (c : Arena σ L) (i : Initial σ)
+    (expand : μ → σ → Expansion σ × μ) (kept : Prune.ExpansionFn σ L μ)
+
+structure Provider : Prop extends Rechecks host c kept where
+  allowed : ∀ m q, q ∈ c.d.keys → Legal c.d c.cs (expand m q).1.val
+  rows : Supplies host c (fun m q => ((expand m q).1.val,(expand m q).2))
+
+def observed (result : Outer.Result σ μ) (z : MachineState) :=
+  match result with
+  | .direct anchor stem a m =>
+    ∃ t ra tailPtr trash, host.caller t ra ∧
+      witnessed c.pass c.ptr t ra 0 (.ofNat 64 (a.live.size+a.dead.size)) i.first tailPtr
+        0 a anchor stem (host.store m ⋆ (i.extra ⋆ trash)) z
+  | .empty a _ n m =>
+    emptyOutput host c (c.rootArray i.base i.roots ⋆ i.extra)
+      (.ofNat 64 (a.live.size+a.dead.size)) n m z
+  | .candidate a _ anchor wit edges opts b n m =>
+    candidateOutput host c (c.rootArray i.base i.roots ⋆ i.extra)
+      (.ofNat 64 (a.live.size+a.dead.size)) n m anchor wit edges opts b z
+
+variable [LawfulBEq σ] [LawfulHashable σ]
+  {host c i expand kept}
+
+theorem linked_search (model : Provider host c expand kept) (ready : i.Ready c)
+    {t : MachineData} {ra : Int64} (caller : host.caller t ra)
+    (m : μ) (initial : call t ra c.pass (i.memory host c m)) :
+    ∃ result, Outer.Search c.cs expand kept i.roots m result ∧
+      Eventually (step1 host.image) (observed host c i result) (enter t) := by
+  have closed := fun x q hq => (model.allowed x q hq).closed
+  obtain ⟨answer,run⟩ := Pass.streettRunM_total c.d.keys c.cs 0 expand closed i.roots m ready.allowed
+  have first : Eventually (step1 host.image)
+      ((i.round c).ended host c (c.rootArray i.base i.roots ⋆ emp) answer) (enter t) := by
+    refine eventually_trans _ _ _ _ (host.includesSearch _ _ (Initial.launch initial)) ?_
+    intro z start
+    have result : streettRunM c.cs c.committed expand i.roots m = some answer := by
+      rw [ready.unrestricted]
+      exact run
+    exact Round.complete (j := i.round c) (Rows.initial model.allowed model.rows)
+      model.allowed (List.Subset.refl _) model.ptr (by rw [ready.unrestricted];decide)
+      i.roots m ready.allowed ready.length result ready.valid (by intro b h;cases h)
+      ready.headers ready.slots i.base i.old emp caller start
+  rcases answer with ⟨_|⟨anchor,stem⟩,a,mid⟩
+  · obtain ⟨count,bound⟩ := Prune.Budget.first c.d.keys c.cs expand closed i.roots m _ ready.allowed run
+    obtain ⟨res,checks⟩ := Prune.checks_total c.cs kept c.wf (a.live.size+a.dead.size) a.pending.toList mid
+    have final : Eventually (step1 host.image)
+        (pruned host c (c.rootArray i.base i.roots ⋆ i.extra)
+          (.ofNat 64 (a.live.size+a.dead.size)) res) (enter t) := by
+      refine eventually_trans _ _ _ _ first ?_
+      exact fun _ ended => linked_rechecks model.toRechecks (checks.fits bound)
+        (Initial.wait ready count ended)
+    have prune := Prune.Checks.result _ _ checks
+    rcases res with ⟨_|⟨q,w,edges,opts,b⟩,n,finalState⟩
+    · exact ⟨_,.empty run prune,final⟩
+    · exact ⟨_,.candidate run prune,final⟩
+  · refine ⟨_,.direct run,?_⟩
+    refine eventually_weaken _ _ _ _ ?_ first
+    rintro z ⟨_,u,link,valid,tailPtr,trash,hit⟩
+    simp only [Initial.round,ready.unrestricted,ready.fresh,Nat.zero_add] at hit
+    exact ⟨u,link,tailPtr,trash,valid,hit⟩
+
+open Lean in
+run_meta do
+  for decl in [``linked_rechecks,``linked_search] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Driver

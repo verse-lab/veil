@@ -1,0 +1,100 @@
+module
+
+public import ControlDispatch
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Controller
+open GenericLace.Native.Snapshots.@ISA@
+open Veil Paxos GenericLace.Native GenericLace.Native.Snapshots GenericLace.Native.@ISA@
+open GenericLace.Native.Snapshots.@ISA@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Input Snapshot
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+variable {A V Q : Type} {n : Nat} {C : Type} [Ord A] [Ord V]
+  [DecidableEq A] [Inhabited A] [DecidableEq V] [Inhabited V]
+  [DecidableEq Q] [Inhabited Q] [Membership A Q]
+  [DecidableEq C] [Inhabited C] [TSet A C] [Enumeration A]
+  [Std.TransOrd A] [Std.LawfulEqOrd A] [Std.TransOrd V] [Std.LawfulEqOrd V]
+  [Enumeration V] [Enumeration Q] [Enumeration C]
+  [∀ (a : A) (q : Q), Decidable (a ∈ q)]
+  [Repr A] [Repr V] [Display V] [Display Q] [Display C]
+
+local notation "M" => PaxosMsg A V n
+local notation "L" => OrdList M
+local notation "S" => Paxos.State (FieldConcreteType A V Q n L C)
+local notation "R" => Theory A V Q n L C
+local notation "K" => Paxos.Label A V Q n L C
+
+attribute [local instance] LaceImage.layout
+
+/-- All resources for a single call from Lace. The address, key, and
+payload name an existing parent. No action table is supplied. -/
+structure Ready (q : Dispatch.Query) (w : Workspace) (k : Codec A V) (s : S) : Prop where
+  table : q.r.table = q.d.addr
+  member : q.x ∈ q.xs
+  bucket : Snapshots.bucket q.d q.x.data ∈ q.bs
+  parent : q.x.data = snapshot k s
+  cursor : q.i.toNat ≤ (transitions s).successes.length
+  valid : Valid (w.entry q emp) (slots k s) (messages k s) q.i (labels k s)
+    (parameters Q C k) (PaxosNative.members Q k)
+  fresh : Fresh (w.entry q emp) k s
+  room : q.enough (reply k s q.i.toNat)
+
+noncomputable def workspaceAfter (q : Dispatch.Query) (w : Workspace)
+    (k : Codec A V) (s : S) :=
+  output q w k s ((changes k s).take q.i.toNat) ((changes k s).drop q.i.toNat)
+
+def Handles (src : Program) [Kraken.WellFormedLayout (prog src)] (q : Dispatch.Query)
+    (w : Workspace) (k : Codec A V) (s : S) :=
+  let fifo := driver src q.orig
+  let response := reply k s q.i.toNat
+  ∀ (scratch : Scratch) (old : W) (F : Input.Heap) (m : Mem 64) (t : MachineState),
+    fifo.ask q.v q.x.key q.i m t →
+    q.start scratch old (w.input q (slots k s)) F m →
+    Eventually fifo.step (fun u => ∃ v,
+      fifo.accept q.v q.x.key q.i (q.result response) v u ∧
+      q.finish response (workspaceAfter q w k s) F v) t
+
+private theorem handle {src : Program} [wf : Kraken.WellFormedLayout (prog src)]
+    (connected : Connected src) (q : Dispatch.Query) (w : Workspace)
+    (k : Codec A V) (s : S) (ready : Ready q w k s)
+    (tail : Program) (eq : src = provider tail)
+    (answers : letI : Kraken.WellFormedLayout (prog (provider tail)) := eq ▸ wf
+               Answers tail k s) : Handles src q w k s := by
+  subst src
+  have tr : transitions s = ⟨decoded k s (changes k s),[]⟩ := answers.1
+  have bound := ready.cursor
+  rw [tr] at bound
+  simp only [decoded,List.length_map] at bound
+  have execution := executes tail q w k s answers ((changes k s).take q.i.toNat)
+    ((changes k s).drop q.i.toNat) ready.parent (List.take_append_drop _ _).symm
+    (by rw [List.length_take,Nat.min_eq_left bound]) ready.valid ready.fresh
+  have link := connected.linked (model := body ++ tail) rfl
+  letI : Kraken.WellFormedLayout (prog (bridge ++ (body ++ tail))) := wf
+  intro scratch old F m t ask mem
+  exact q.run (body ++ tail) link ready.valid.ready ready.table ready.member ready.bucket
+    ready.room execution ask mem
+
+/-- The linked x86-64 or ARM64 FIFO hands over control at a request.
+It receives a failed invariant, row end or the interned key for the
+actual Veil successor. The complete disjoint FIFO frame is preserved. -/
+theorem linked_query (k : Codec A V) (ord : Ordered k) (zero : k.val none = 0)
+    (bound : n + 2 ≤ 2 ^ 63) (inter : quorum_intersection ({} : R)) :
+    Protocol.Images ∧ ∀ (s : S) (q : Dispatch.Query) (w : Workspace),
+      Ready q w k s → Handles LaceImage.code q w k s := by
+  obtain ⟨encoded,tail,eq,answers⟩ := linked_response k ord zero bound inter
+  exact ⟨encoded,fun s q w h =>
+    handle LaceImage.connected q w k s h tail eq (answers s)⟩
+
+end PaxosNative.@ISA@.Controller
+
+open Lean PaxosNative.@ISA@.Controller in
+run_meta do
+  let used ← collectAxioms ``linked_query
+  unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+    throwError "Unexpected axioms in linked_query: {used}"
+  IO.println s!"@ISA@ linked_query uses {used}"

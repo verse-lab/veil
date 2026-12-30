@@ -1,0 +1,98 @@
+module
+
+public import LaceImage
+public import Append
+import Kraken.X64.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace RaftAppend.X64
+open GenericLace.Native Kraken.X64 Kraken.X64.SysV Kraken.X64.Stack Std.ExtHashMap LaceImage
+open RaftPackets
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+private theorem index (base : W) (n : Nat) :
+    BitVec.ofNat 64 (((n % 18446744073709551616) <<< 4 + base.toNat) %
+      18446744073709551616) = position base n := by
+  apply BitVec.eq_of_toNat_eq
+  simp [position, Nat.add_comm]
+
+theorem append_log (base : W) (xs : List Entry) (spare : Entry) (role term count limit : W)
+    (current : count.toNat < 2 ^ 63) (maxCount : limit.toNat < 2 ^ 63)
+    (R : Mem 64 → Prop) (ra : Int64) :
+    let out := append xs role term count limit
+    CallSpec code "raft_append" ra
+      (fun a => SysV.Call 0 (slots base (xs ++ [spare]) ⋆ R) ra a ∧ ArgU64 a base ∧
+        a.regs.rsi.toBitVec = .ofNat 64 xs.length ∧ a.regs.rdx.toBitVec = role ∧
+        a.regs.rcx.toBitVec = term ∧ a.regs.r8.toBitVec = count ∧ a.regs.r9.toBitVec = limit)
+      (fun a b => SysV.Ret 0 (after base spare out ⋆ R) ra a b ∧ RetU64 b out.1)
+      (by decide) := by
+  dsimp only [append]
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro a ⟨⟨-, hdf, mem⟩, hp, hn, hr, ht, hc, hl⟩
+  sym only => kstep 2; tactic =>
+  rename_i test _
+  have blocked : (!(test == BitVec.zero 64)) = true ↔ role ≠ 2 := by
+    simp (config := {zetaDelta := true}) [hr, BitVec.zero, BitVec.sub_eq_iff_eq_add]
+  simp only [blocked]
+  by_cases leader : role = 2
+  case neg =>
+    simp only [leader, ne_eq, not_false_eq_true, ite_true, false_and, ite_false, after]
+    sym only => kstep 2; tactic =>
+    refine .done _ ⟨?_, ⟨?_, hdf, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_⟩, rfl⟩
+    · rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]
+    · simp (config := {zetaDelta := true})
+    · exact Owned.intro mem (Int.toBytes_length _ _)
+  simp only [leader, ne_eq, not_true_eq_false, ite_false, true_and]
+  sym only => kstep 2; tactic =>
+  rename_i cmp _
+  have room : cmp.msb = true ↔ count < limit := by
+    simp (config := {zetaDelta := true}) [hc, hl]
+    exact compareWords count limit current maxCount
+  simp only [room]
+  by_cases enabled : count < limit
+  case neg =>
+    simp only [enabled, ite_false, after, ite_true]
+    sym only => kstep 2; tactic =>
+    refine .done _ ⟨?_, ⟨?_, hdf, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_⟩, rfl⟩
+    · rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]
+    · simp (config := {zetaDelta := true})
+    · exact Owned.intro mem (Int.toBytes_length _ _)
+  simp only [enabled, ite_true, after, increment enabled, ite_false, Owned.zero, emp_sep] at *
+  rw [sep_comm_l] at mem
+  sym only => kstep 1; tactic =>
+  rename_i shift
+  simp only [show shift = 4 by rfl, Kraken.Effects.All, ite_false, ite_true,
+    show (4 == 0) = false by decide, show (4 == 1) = false by decide, Bool.false_eq_true,
+    show 4 < 64 by decide]
+  intro _ _
+  obtain ⟨⟨_, first⟩, ⟨_, second⟩, saved⟩ := store (term, count) mem
+  sym only =>
+  kstep 2
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp, hn, index]; exact first
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp, hn, index, ht]; exact second
+  case h_len => exact Int.toBytes_length _ _
+  tactic =>
+  rw [sep_comm_l] at saved
+  sym only =>
+  kstep 3
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp, hn, index, ht, hc]; exact saved
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨?_, ⟨?_, hdf, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_⟩, ?_⟩
+  · rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]
+  · simp (config := {zetaDelta := true})
+  · refine Owned.intro ?_ (Int.toBytes_length 8 ra.toBitVec.toInt)
+    simp (config := {zetaDelta := true}) [hp, hn, index, ht, hc]
+    exact saved
+  · simp (config := {zetaDelta := true}) [hc, BitVec.add_comm]
+
+end RaftAppend.X64

@@ -1,0 +1,72 @@
+module
+
+public import OuterCrossRun
+import all Kraken.Separation
+import Kraken.@CPU@.Sep
+
+/-! The storage visible to the last branch call consists of the
+unchanged DFS frames, the builder state and its output words. Any
+ABI stack used for that call is allowed to change independently. -/
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Outer.Cross
+open Lasso GenericLace.Native GenericLasso.Interned.Boundary
+open GenericLasso.Interned.Path.Stitch GenericLasso.Interned.@ARCH@.Path.Build
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] PathImage.layout
+
+variable {σ : Type} [BEq σ] [Hashable σ] (out : Output σ) (d : Network (Vertex σ))
+
+/-- The caller keeps its DFS stack and vertex slots separate from
+the builder workspace during every expansion callback. -/
+def Preserved (tail : List (Vertex σ)) (a : Activation) :=
+  ∀ F m, (F ⋆ a.extra) m → ∃ base frame,
+    Cell (out.pass+24) base m ∧ Cell (out.pass+32) frame m ∧
+    (frame-base).toNat = tail.length * 80 ∧ Witness.walk m d.ptr frame (d.g.anchor :: tail)
+
+/-- Extract a frame for the final branch call from a completed
+reconstruction. The cycle is already in its final location. -/
+theorem report {tail loop : List (Vertex σ)} {permit : Activation → Prop} {s : MachineState}
+    (pass : out.builder = d.p)
+    (prior : ∀ a, permit a → Preserved out d tail a)
+    (ancestors : ∀ v ∈ tail, out.read (d.ptr v) = some v.1)
+    (onScc : ∀ v ∈ d.g.scc, out.read (d.ptr v) = some v.1)
+    (short : loop.length < 2 ^ 60) (inside : ∀ v ∈ loop, v ∈ d.g.scc)
+    (done : Delivered d loop permit s) :
+    ∃ (R T : Mem 64 → Prop) (a : Activation), permit a ∧ s.pc = a.ra ∧ RetU64 s.data 4 ∧
+      (T ⋆ R) s.data.dmem ∧
+      ∀ F m, (F ⋆ R) m → Fields out m (d.g.anchor :: tail).reverse (d.g.anchor :: loop) := by
+  obtain ⟨a,ok,mode,x,w,extra,pos,pc,⟨_,@DF@ _,mem⟩,ret⟩ := done
+  @{rw [←sep_assoc] at mem|skip}@
+  refine ⟨_,_,a,ok,pc,ret,mem,?_⟩
+  intro F m h
+  have stable := h
+  simp only [Activation.dataAt,input,←sep_assoc] at stable
+  obtain ⟨base,frame,start,top,width,walk⟩ := prior a ok _ _ stable
+  refine ⟨d.ptr,d.g.anchor,tail,loop,base,frame,d.base,rfl,rfl,?_,start,top,width,walk,?_⟩
+  · intro v hv
+    rcases List.mem_append.mp hv with left | right
+    · rcases List.mem_cons.mp (List.mem_reverse.mp left) with rfl | hv
+      · exact onScc _ d.inside
+      · exact ancestors _ hv
+    · rcases List.mem_cons.mp right with rfl | hv
+      · exact onScc _ d.inside
+      · exact onScc _ (inside _ hv)
+  rw [pass]
+  simp only [layoutAt,fields,fixed,Control.atMem,Path.Bfs.storage,
+    GenericLasso.Interned.Path.words_append,List.length_map,sep_assoc,BitVec.add_assoc,pos.1,pos.2,
+    show (88:W)+24 = 112 from rfl,show (88:W)+48 = 136 from rfl] at h
+  repeat rw [sep_comm_l _ (wordAt (d.p+64) _)] at h
+  refine ⟨⟨_,h⟩,?_⟩
+  repeat rw [sep_comm_l _ (wordAt (d.p+136) _)] at h
+  refine ⟨⟨_,h⟩,?_⟩
+  repeat rw [sep_comm_l _ (wordAt (d.p+112) _)] at h
+  refine ⟨⟨_,h⟩,short,?_⟩
+  repeat rw [sep_comm_l _ (wordsAt d.base _)] at h
+  exact ⟨_,h⟩
+
+end GenericLasso.Interned.@ARCH@.Outer.Cross

@@ -1,0 +1,104 @@
+module
+
+public import Control
+public import Payload
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Controller
+open GenericLace.Native GenericLace.Native.Snapshots GenericLace.Native.Snapshots.@ISA@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Input Snapshot
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+theorem leaf (orig : MachineData) (F : Input.Heap) :
+    stackFrame orig 0 F = returnSlot orig ⋆ F := by
+  simp only [stackFrame,@{|returnSlot,}@Owned.zero,emp_sep]
+
+/-- Words read by the two calls that materialize an individual child.
+Their values must agree with the parent snapshot selected by Lace. -/
+structure Fields (r : Runtime) (parent : W) (ss : List Slot) (xs : List Row)
+    (F : Input.Heap) : Prop where
+  context : Word F (r.ptr+96) r.context
+  source : Word F (r.ptr+112) parent
+  candidate : Word F (r.ptr+80) r.candidate
+  remaining : Word F (r.ptr+88) r.remaining
+  start : Word F r.context (Snapshot.source parent ss)
+  count : Word F (r.context+16) (.ofNat 64 xs.length)
+  acceptors : Word F (r.context+24) (.ofNat 64 ss.length)
+  width : Word F (r.context+96) (stride ss)
+
+def destination (p len count : W) (ss : List Slot) (xs : List Row) :=
+  wordAt p len ⋆ (wordAt (p+24) count ⋆ (Maps.slotsAt (p+32) ss ⋆ rowsAt (source p ss) xs))
+
+def working (r : Runtime) (parent ptr : W) (op : Row) (ss : List Slot) (xs : List Row)
+    (slot size count : W) (maps : List Slot) (msgs : List Row) (F : Input.Heap) :=
+  F ⋆ (wordAt (r.context+112) slot ⋆ (dataAt parent (pack ss xs) ⋆
+    (rowAt ptr op ⋆ destination r.candidate size count maps msgs)))
+
+theorem rememberOp_mem {r : Runtime} {parent ptr : W} {op : Row} {ss : List Slot} {xs : List Row}
+    {old sz n : W} {maps : List Slot} {msgs : List Row} {F : Input.Heap} {m : Mem 64}
+    (mem : working r parent ptr op ss xs old sz n maps msgs F m) :
+    Cell (r.context+112) old m ∧
+    working r parent ptr op ss xs ptr sz n maps msgs F (write m (r.context+112) ptr) := by
+  unfold working at mem ⊢
+  rw [sep_comm_l] at mem ⊢
+  exact ⟨⟨_,mem⟩,Mem.storeInt_sep _ 8 _ _ _ ⟨mem,Int.toBytes_length _ _⟩ _⟩
+
+theorem parentReads {r : Runtime} {parent ptr : W} {op : Row} {ss : List Slot} {xs : List Row}
+    {sz n : W} {maps : List Slot} {msgs : List Row} {F : Input.Heap} {m : Mem 64}
+    (mem : working r parent ptr op ss xs ptr sz n maps msgs F m) :
+    Cell parent (size ss xs) m ∧ Cell (parent+24) (.ofNat 64 xs.length) m ∧
+    Cell (r.context+112) ptr m := by
+  simp only [working,Snapshot.data,sep_assoc] at mem
+  rw [sep_comm_l] at mem
+  refine ⟨?_,?_,⟨_,mem⟩⟩
+  · repeat rw [sep_comm_l _ (wordAt parent _)] at mem
+    exact ⟨_,mem⟩
+  · repeat rw [sep_comm_l _ (wordAt (parent+24) _)] at mem
+    exact ⟨_,mem⟩
+
+theorem writableHeader {r : Runtime} {parent ptr : W} {op : Row} {ss : List Slot} {xs : List Row}
+    {sz n : W} {maps : List Slot} {msgs : List Row} {F : Input.Heap} {m : Mem 64}
+    (mem : working r parent ptr op ss xs ptr sz n maps msgs F m) (len count : W) :
+    Cell r.candidate sz m ∧
+    let u := write m r.candidate len
+    working r parent ptr op ss xs ptr len n maps msgs F u ∧
+    Cell (r.candidate+24) n u ∧
+    working r parent ptr op ss xs ptr len count maps msgs F (write u (r.candidate+24) count) := by
+  simp only [working,destination,sep_assoc] at mem
+  repeat rw [sep_comm_l _ (wordAt r.candidate _)] at mem
+  have a := Mem.storeInt_sep _ 8 _ _ _ ⟨mem,Int.toBytes_length _ _⟩ len.toInt
+  repeat rw [sep_comm_l _ (wordAt (r.candidate+24) _)] at a
+  have b := Mem.storeInt_sep _ 8 _ _ _ ⟨a,Int.toBytes_length _ _⟩ count.toInt
+  refine ⟨⟨_,mem⟩,?_,⟨_,a⟩,?_⟩
+  · simpa only [working,destination,write,sep_assoc,sep_comm,sep_comm_l] using a
+  · simpa only [working,destination,write,sep_assoc,sep_comm,sep_comm_l] using b
+
+theorem focusMaps (r : Runtime) (parent ptr : W) (op : Row) (ss : List Slot) (xs : List Row)
+    (sz n : W) (msgs : List Row) (F : Input.Heap) :
+    ∃ G, ∀ maps : List Slot, maps.length = ss.length →
+      working r parent ptr op ss xs ptr sz n maps msgs F =
+      Maps.region (parent+32) ptr (r.candidate+32) op ss maps ⋆ G := by
+  refine ⟨F ⋆ (wordAt (r.context+112) ptr ⋆ (wordAt parent (size ss xs) ⋆
+    (wordAt (parent+24) (.ofNat 64 xs.length) ⋆ (rowsAt (source parent ss) xs ⋆
+    (wordAt r.candidate sz ⋆ (wordAt (r.candidate+24) n ⋆
+      rowsAt (source r.candidate ss) msgs)))))),?_⟩
+  intro maps len
+  simp only [working,destination,Snapshot.data,Maps.region,source,stride,len,sep_assoc,sep_comm,sep_comm_l]
+
+theorem focusInsert (r : Runtime) (parent ptr : W) (op : Row) (ss : List Slot) (xs : List Row)
+    (sz n : W) (maps : List Slot) (F : Input.Heap) :
+    ∃ G, ∀ msgs : List Row,
+      working r parent ptr op ss xs ptr sz n maps msgs F =
+      Insertion.region (source parent ss) ptr (source r.candidate maps) op xs msgs ⋆ G := by
+  refine ⟨F ⋆ (wordAt (r.context+112) ptr ⋆ (wordAt parent (size ss xs) ⋆
+    (wordAt (parent+24) (.ofNat 64 xs.length) ⋆ (Maps.slotsAt (parent+32) ss ⋆
+    (wordAt r.candidate sz ⋆ (wordAt (r.candidate+24) n ⋆
+      Maps.slotsAt (r.candidate+32) maps)))))),?_⟩
+  intro msgs
+  simp only [working,destination,Snapshot.data,Insertion.region,sep_assoc,sep_comm,sep_comm_l]
+
+end PaxosNative.@ISA@.Controller

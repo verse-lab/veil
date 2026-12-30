@@ -1,0 +1,105 @@
+module
+
+public import Execution
+public import RuntimeFilter
+public import SnapshotEquality
+public import Finite
+import all Kraken.Separation
+
+/-!
+Lasso calls the three standalone ABI functions. The images here are
+exactly their separate function bodies, with no Lace entry or controller.
+The caller supplies the finite domains, allocates buffers and iterates
+over the resulting list in order.
+-/
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Protocol
+open Veil Paxos GenericLace.Native Input Snapshot
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] ExpandImage.layout MapsImage.layout InsertImage.layout
+
+variable (a v n : Nat) [NeZero a] [NeZero v]
+  (ha : a ≤ 2 ^ 63) (hv : v < 2 ^ 63) (bound : n + 2 ≤ 2 ^ 63)
+
+local notation "S" => PaxosNative.Runtime.State a v n
+local notation "k" => finCodec a v ha hv
+local notation "sys" => PaxosNative.Runtime.model a v n
+local notation "params" => PaxosNative.Runtime.domains a v
+
+include bound in
+/-- The state atom, the complete ordered row including duplicates, and
+every packed destination used for □ TypeOK. No safety invariant is a
+precondition for computing this row. -/
+theorem paxos_lasso :
+    GenericLace.Native.@ISA@.encoding MapsImage.code = some MapsImage.bytes ∧
+    GenericLace.Native.@ISA@.encoding ExpandImage.code = some ExpandImage.bytes ∧
+    GenericLace.Native.@ISA@.encoding InsertImage.code = some InsertImage.bytes ∧
+    (∃ start : S, (sys).initStates = [start] ∧ messages k start = [] ∧
+      MapSpec MapsImage.code (reset k) ((List.range a).map fun i => Slot.mk (.ofNat 64 i) 0 0 0)
+        (slots k start) 1) ∧
+    (∀ s t : S, (sys).reachable s → (sys).reachable t →
+      (pack (slots k s) (messages k s) = pack (slots k t) (messages k t) ↔ s = t)) ∧
+    ∀ s : S, ∃ ok : W, ∃ changes : List Row,
+      (ok ≠ 0 ↔ TypeOK ({} : PaxosNative.Runtime.Theory a v n) s) ∧
+      MapSpec MapsImage.code copy (slots k s) (slots k s) ok ∧
+      ExpandSpec ExpandImage.code (PaxosNative.Runtime.labels n (slots k s)) params
+        (messages k s) changes ∧
+      (a ≤ 63 → ExpandSpec ExpandImage.code
+        (PaxosNative.Runtime.filtered a n (slots k s) (messages k s)) params (messages k s) changes) ∧
+      (sys).tr {} s = ⟨decoded k s changes, []⟩ ∧
+      TypeOKMonitor.Matches k s ok changes ∧
+      ∀ x ∈ changes, let dest := successor k s x
+        MapSpec MapsImage.code x (slots k s) (slots k dest) (Maps.verdict (slots k dest) 1) ∧
+        InsertSpec InsertImage.code x (messages k s) (messages k dest) := by
+  refine ⟨MapsImage.encoded,ExpandImage.encoded,InsertImage.encoded,?_,?_,?_⟩
+  · rw [PaxosNative.Runtime.model_eq, ← PaxosNative.Runtime.keysOnly_eq a v ha hv]
+    exact ⟨initial,initial_eq,initial_messages _,reset_maps k⟩
+  · rw [PaxosNative.Runtime.model_eq]
+    exact fun _ _ hs ht => reachable_equal k bound hs ht
+  intro s
+  let ls := PaxosNative.Runtime.labels n (slots k s)
+  let changes := (params).expand (messages k s) ls
+  have tr := PaxosNative.Runtime.expand_eq a v ha hv n s bound
+  have sourceOK : Maps.verdict (slots k s) 1 ≠ 0 ↔
+      TypeOK ({} : PaxosNative.Runtime.Theory a v n) s := by
+    rw [verdict_bit _ _ (.inr rfl)]
+    exact verdict_typeOK _ _ bound
+  have order : Fused.SharedKeys params := by
+    rw [← PaxosNative.Runtime.parameters_eq a v ha hv]
+    exact Fused.sharedKeys _ _ _
+  refine ⟨Maps.verdict (slots k s) 1,changes,sourceOK,current k s bound,?_,?_,tr,
+    TypeOKMonitor.paxos_row k s _ changes sourceOK tr,?_⟩
+  · intro d valid dom source dst spare space F ra
+    have run := (Fused.linked_expand valid (dom.symm ▸ order) dst spare space F ra).2
+    rw [dom,source] at run
+    exact run
+  · intro narrow d valid dom source dst spare space F ra
+    have run := (Fused.linked_expand valid (dom.symm ▸ order) dst spare space F ra).2
+    rw [dom,source,PaxosNative.Runtime.filtered_rows_eq a v ha hv n s narrow] at run
+    exact run
+  · intro x hx
+    unfold changes ls at hx
+    rw [← PaxosNative.Runtime.parameters_eq a v ha hv, ← PaxosNative.Runtime.labels_eq a v ha hv n s] at hx
+    obtain ⟨m,rfl⟩ := typed k s _ x hx
+    refine ⟨maps k s m bound,?_⟩
+    intro p ptr dst spare cap short F ra
+    exact (InsertRun.linked_successor_messages k s m (finCodec_ordered a v ha hv) bound
+      p ptr dst spare cap short F ra).2
+
+end PaxosNative.@ISA@.Protocol
+
+open Lean PaxosNative.@ISA@.Protocol in
+run_meta do
+  for decl in [``paxos_lasso, ``PaxosNative.TypeOKMonitor.paxos_violation,
+      ``PaxosNative.TypeOKMonitor.same_language, ``PaxosNative.TypeOKMonitor.row_fields,
+      ``PaxosNative.Runtime.replies_fit, ``PaxosNative.Runtime.filtered_expand_eq,
+      ``PaxosNative.Runtime.typeOK_of_empty, ``PaxosNative.Runtime.violation_of_nonempty] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"@ISA@ {decl} uses {used}"

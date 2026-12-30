@@ -1,0 +1,213 @@
+module
+
+public import Proof
+public import CallerMemory
+import Kraken.AArch64.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.Arm64
+
+open GenericLace.Native Lasso GenericLasso.Interned.Stack GenericLasso.Interned.Push
+open Kraken.AArch64 Kraken.AArch64.AAPCS64 Kraken.AArch64.Stack Std.ExtHashMap PassImage
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 16384
+
+-- Check both the memory permission and the width of one load or store.
+local macro "wordAccess" n:num src:ident "by" t:tactic : grind =>
+  `(grind| (
+    kstep $n:num
+    case h_mem =>
+      tactic =>
+      $t:tactic
+      exact $src
+    case h_len => exact Int.toBytes_length _ _))
+
+local macro "priorStores" pass:ident frame:ident : tactic =>
+  `(tactic| simp (config := { zetaDelta := true }) [($pass:ident), ($frame:ident), BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+    -BitVec.toInt_add, -BitVec.toNat_add])
+
+private theorem afterCall (p f : W) (t : Fields) (R : Mem 64 → Prop) (s : MachineData)
+    (hp : s.regs.X19.toBitVec = p) (hf : s.regs.X20.toBitVec = f)
+    (mem : (fieldsAt p f t ⋆ R) s.dmem) :
+    letI := layout
+    Eventually (step1 code.toExecutable)
+      (fun z => z.pc = code.toExecutable.addrOf @pc:pass_return@ ∧ SavedRegs s z.data ∧
+        z.data.regs.SP = s.regs.SP ∧ RetU64 z.data 1 ∧
+        (fieldsAt p f t.finish ⋆ R) z.data.dmem)
+      ⟨s, code.toExecutable.addrOf @pc:pass_push+14@⟩ := by
+  letI := layout
+  obtain ⟨⟨_, next⟩, ⟨_, liveSize⟩, ⟨_, explored⟩, ⟨_, edges⟩, ⟨_, row⟩,
+    ⟨_, marks⟩, ⟨_, labels⟩, ⟨_, capacity⟩, ⟨_, free⟩,
+    ⟨_, cursor⟩, ⟨_, size⟩, post⟩ := Push.finish mem
+  sym only =>
+  wordAccess 1 next by simp (config := { zetaDelta := true }) [hp]
+  wordAccess 2 next by simp (config := { zetaDelta := true }) [hp]
+  wordAccess 1 liveSize by
+    simp (config := { zetaDelta := true }) [hp, BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      -BitVec.toInt_add, -BitVec.toNat_add]
+  wordAccess 2 liveSize by
+    simp (config := { zetaDelta := true }) [hp, BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      -BitVec.toInt_add, -BitVec.toNat_add]
+  wordAccess 1 explored by
+    simp (config := { zetaDelta := true }) [hp, BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      -BitVec.toInt_add, -BitVec.toNat_add]
+  wordAccess 2 explored by
+    simp (config := { zetaDelta := true }) [hp, BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      -BitVec.toInt_add, -BitVec.toNat_add]
+  wordAccess 1 edges by
+    simp (config := { zetaDelta := true }) [hp, BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      -BitVec.toInt_add, -BitVec.toNat_add]
+  wordAccess 1 row by priorStores hp hf
+  wordAccess 1 marks by priorStores hp hf
+  wordAccess 1 labels by priorStores hp hf
+  wordAccess 1 capacity by priorStores hp hf
+  wordAccess 1 free by priorStores hp hf
+  wordAccess 2 cursor by priorStores hp hf
+  wordAccess 1 size by priorStores hp hf
+  kstep 2
+  tactic =>
+  refine .done _ ⟨rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, rfl, ?_⟩
+  priorStores hp hf
+  exact post
+
+/-- Start at the capacity guards in pass_push. With room on both stacks,
+the caller invokes lasso_push, advances the live end and explored count,
+and initializes the new frame for exactly one expansion request. -/
+theorem linked_push_entry {σ : Type u} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
+    (l : Layout σ) (domain : List σ) (aux : StreettAuxF σ) (q : σ) (marks : Std.HashSet Nat)
+    (v : Spare) (nd : domain.Nodup) (hq : q ∈ domain)
+    (fresh : liveStatusOfP aux.liveIndex aux.dead q = .unknown)
+    (hs : aux.liveSuccs.size = aux.live.size) (ho : aux.liveOpts.size = aux.live.size)
+    (small : aux.live.size + 1 < 2 ^ 63) (p f : W) (t : Fields)
+    (frame : f = endAt l.dfs aux.dstack.size 80)
+    (slot : t.next = endAt l.live aux.live.size 24)
+    (size : t.liveSize = BitVec.ofNat 64 aux.live.size)
+    (roomF : f ≠ t.framesEnd) (roomL : t.next ≠ t.liveEnd)
+    (R : Mem 64 → Prop) :
+    letI := layout
+    let bits := BitVec.ofNat 64 (marksToBitmask marks)
+    let out := streettPushF aux q marks
+    encoding code = some bytes ∧
+    CallSpec code "pass_push" (code.toExecutable.addrOf @pc:pass_return@)
+      (fun a => EntryAligned a ∧
+        a.regs.X19.toBitVec = p ∧ a.regs.X20.toBitVec = f ∧
+        a.regs.X2.toBitVec = l.ptr q ∧ a.regs.X3.toBitVec = bits ∧
+        (fieldsAt p f t ⋆ ((v.atSlots t.next f ⋆ stackAt l domain aux) ⋆ R)) a.dmem)
+      (fun a b => SavedRegs a b ∧ b.regs.SP.toBitVec = a.regs.SP.toBitVec ∧
+        RetU64 b 1 ∧
+        (fieldsAt p f (t.prepare bits).finish ⋆ (stackAt l domain out.1 ⋆ R)) b.dmem)
+      (by decide) := by
+  letI := layout
+  refine ⟨encoded, ?_⟩
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro a ⟨align, hp, hf, hqptr, hb, mem⟩
+  let bits := BitVec.ofNat 64 (marksToBitmask marks)
+  obtain ⟨_, _, _, _, _, helper⟩ := linked_push l domain aux q marks v nd hq fresh hs ho small
+    (fieldsAt p f (t.prepare bits) ⋆ R) (code.toExecutable.addrOf @pc:pass_push+14@)
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at helper
+  obtain ⟨⟨_, endF⟩, ⟨_, posL⟩, ⟨_, endL⟩, ⟨_, incoming⟩,
+    ⟨_, dstSlot⟩, ⟨_, liveSize⟩, ⟨_, dstPos⟩, ready⟩ :=
+    Push.prepare bits mem
+  rw [sep_comm_l] at ready
+  sym only =>
+  wordAccess 1 endF by simp (config := { zetaDelta := true }) [hp]
+  kstep 2
+  tactic =>
+  rename_i cmpFrame
+  simp only [show (cmpFrame == 0) = false by
+    simp (config := { zetaDelta := true }) [hf, BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      BitVec.sub_eq_iff_eq_add, roomF], Bool.false_eq_true, ite_false]
+  sym only =>
+  wordAccess 1 posL by simp (config := { zetaDelta := true }) [hp]
+  wordAccess 1 endL by simp (config := { zetaDelta := true }) [hp]
+  kstep 2
+  tactic =>
+  rename_i cmpLive
+  simp only [show (cmpLive == 0) = false by
+    simp (config := { zetaDelta := true }) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      BitVec.sub_eq_iff_eq_add, roomL], Bool.false_eq_true, ite_false]
+  sym only =>
+  wordAccess 1 incoming by simp (config := { zetaDelta := true }) [hf]
+  wordAccess 1 dstSlot by simp (config := { zetaDelta := true }) [hf, hb]
+  wordAccess 2 liveSize by
+    simp (config := { zetaDelta := true }) [hf, hb, hp, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  wordAccess 1 dstPos by simp (config := { zetaDelta := true }) [hf, hb, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+  kstep 1
+  tactic =>
+  refine eventually_trans _ _ _ _ (helper _ ?_) ?_
+  · refine ⟨⟨align, ?_, ?_⟩, ?_, ?_, hqptr, ?_⟩
+    · simp (config := { zetaDelta := true })
+    · simp (config := { zetaDelta := true }) [Owned.zero, emp_sep, hf, hb, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+      erw [← frame, ← slot]
+      exact ready
+    · simpa (config := { zetaDelta := true }) only [BitVec.ofInt_ofBytes_toBytes 64 8 rfl] using slot
+    · simpa (config := { zetaDelta := true }) using hf.trans frame
+    · simpa (config := { zetaDelta := true }) only [BitVec.ofInt_ofBytes_toBytes 64 8 rfl] using size
+  rintro ⟨s, pc⟩ ⟨hpc, ⟨hsp, saved, mem'⟩, _⟩
+  dsimp only at hpc hsp
+  subst pc
+  simp only [Owned.zero, emp_sep] at mem'
+  rw [sep_comm_l] at mem'
+  have preserve : SavedRegs a s := saved
+  have hp' : s.regs.X19.toBitVec = p := by rw [preserve.1, hp]
+  have hf' : s.regs.X20.toBitVec = f := by rw [preserve.2.1, hf]
+  refine eventually_weaken _ _ _ _ ?_ (afterCall p f _ _ s hp' hf' mem')
+  rintro ⟨b,pc⟩ ⟨here, regs, sp, ret, post⟩
+  refine ⟨here, ?_, ?_, ret, post⟩
+  · simp only [SavedRegs] at preserve regs ⊢
+    grind
+  · dsimp only at sp ⊢
+    rw [sp]
+    exact hsp
+
+/-- No words are written on either capacity exit. The first guard can fire
+before even reading the live stack pointers. -/
+theorem linked_push_full (p f framesEnd next liveEnd : W)
+    (full : f = framesEnd ∨ next = liveEnd) :
+    letI := layout
+    encoding code = some bytes ∧
+    CallSpec code "pass_push" (code.toExecutable.addrOf @pc:pass_return@)
+      (fun a => a.regs.X19.toBitVec = p ∧ a.regs.X20.toBitVec = f ∧
+        Cell (p+40) framesEnd a.dmem ∧
+        (f ≠ framesEnd → Cell (p+48) next a.dmem ∧ Cell (p+56) liveEnd a.dmem))
+      (fun a b => SavedRegs a b ∧ b.regs.SP = a.regs.SP ∧
+        RetU64 b 4 ∧ b.dmem = a.dmem) (by decide) := by
+  letI := layout
+  refine ⟨encoded, ?_⟩
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro a ⟨hp, hf, ⟨_, endF⟩, canRead⟩
+  sym only =>
+  wordAccess 1 endF by simp (config := { zetaDelta := true }) [hp]
+  kstep 2
+  tactic =>
+  rename_i cmpFrame
+  have guard : (cmpFrame == 0) = true ↔ f = framesEnd := by
+    simp (config := { zetaDelta := true }) [hf, BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      BitVec.sub_eq_iff_eq_add]
+  simp only [guard]
+  split
+  · sym only => kstep 2; tactic =>
+    exact .done _ ⟨rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+  rename_i space
+  obtain ⟨⟨_, posL⟩, ⟨_, endL⟩⟩ := canRead space
+  have eq := full.resolve_left space
+  sym only =>
+  wordAccess 1 posL by simp (config := { zetaDelta := true }) [hp]
+  wordAccess 1 endL by simp (config := { zetaDelta := true }) [hp]
+  kstep 2
+  tactic =>
+  rename_i cmpLive
+  simp only [show (cmpLive == 0) = true by
+    simp (config := { zetaDelta := true }) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      eq], ite_true]
+  sym only => kstep 2; tactic =>
+  exact .done _ ⟨rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+
+end GenericLasso.Interned.Arm64
+
+#print axioms GenericLasso.Interned.Arm64.linked_push_entry
+#print axioms GenericLasso.Interned.Arm64.linked_push_full

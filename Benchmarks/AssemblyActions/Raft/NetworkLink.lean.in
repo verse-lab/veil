@@ -1,0 +1,37 @@
+module
+
+public import GuardProofs
+public import NetworkModel
+public import Kraken.@CPU@.Sep
+
+@[expose] public section
+
+namespace Protocols.@ARCH@
+open GenericLace.Native Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open RaftTimeout _root_.RaftNetworkImage
+
+set_option synthInstance.maxSize 8192
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+/-- The linked routine supplies all count updates for both network actions.
+Applying these updates in the model's message order produces exactly the
+two original action results, including the updated history variables. -/
+theorem network_correct {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
+    (h : fitsCounts s) :
+    letI := layout
+    GenericLace.Native.@ARCH@.encoding code = some bytes ∧
+    ∃ result : W → W → W,
+      (∀ (duplicate k : W) (R : Mem 64 → Prop) (ra : Int64),
+        CallSpec code "raft_network" ra
+          (fun t => @ABI@.Call 0 R ra t ∧
+            t.regs.@REG0@.toBitVec = duplicate ∧ t.regs.@REG1@.toBitVec = k)
+          (fun t u => @ABI@.Ret 0 R ra t u ∧ RetU64 u (result duplicate k)) (by decide)) ∧
+      let run := fun (duplicate : W) => (packets s).flatMap fun m =>
+        netDecode th s m (result duplicate (.ofNat 64 ((lookup s m).getD 0)))
+      run 0 = dropExtracted th s ∧ run 1 = duplicateExtracted th s := by
+  letI := layout
+  exact ⟨encoded, RaftTimeout.network, fun d k => (RaftNetworkImage.correct d k).2,
+    drop_correct th s h, duplicate_correct th s h⟩
+
+end Protocols.@ARCH@

@@ -1,0 +1,121 @@
+module
+
+public import ControlHeader
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Controller
+open GenericLace.Native GenericLace.Native.Snapshots GenericLace.Native.@ISA@
+open GenericLace.Native.Snapshots.@ISA@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Input Snapshot
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+def arena (orig : MachineData) (d : Domain) (r : Runtime) (parent : W)
+    (ss : List Slot) (xs : List Row) (h : Header) (stable : List Slot)
+    (last cached : W) (spare : List Row) (F : Input.Heap) :=
+  buffers d r parent ss xs h stable
+    (((cacheArea d r last cached spare ⋆ F) ⋆ stack orig) ⋆ returnSlot orig)
+
+structure Pointers (r : Runtime) (parent : W) (F : Input.Heap) : Prop where
+  context : Word F (r.ptr+96) r.context
+  source : Word F (r.ptr+112) parent
+
+variable {orig : MachineData} {r : Runtime} {d : Domain} {parent last cached : W}
+  {ss stable : List Slot} {xs spare : List Row} {h : Header} {F : Input.Heap}
+  {m : Mem 64} {t : MachineState}
+
+theorem reads (ptrs : Pointers r parent F)
+    (mem : arena orig d r parent ss xs h stable last cached spare F m) :
+    Cell (r.ptr+96) r.context m ∧ Cell (r.ptr+112) parent m ∧
+    Cell (r.context+72) d.first m ∧ Cell (r.context+88) cached m := by
+  simp only [arena,buffers,sep_assoc] at mem
+  rw [sep_comm_l] at mem
+  refine ⟨ptrs.context.cell mem,ptrs.source.cell mem,?_,?_⟩
+  · simp only [immutable,sep_assoc] at mem
+    repeat rw [sep_comm_l _ (wordAt (r.context+72) _)] at mem
+    exact ⟨_,mem⟩
+  · simp only [cacheArea,sep_assoc] at mem
+    repeat rw [sep_comm_l _ (wordAt (r.context+88) _)] at mem
+    exact ⟨_,mem⟩
+
+theorem writeCache (ptrs : Pointers r parent F)
+    (mem : arena orig d r parent ss xs h stable last cached spare F m) (stop : W) :
+    Cell (r.context+80) last m ∧
+    let u := write m (r.context+80) stop
+    Cell (r.ptr+112) parent u ∧ Cell (r.context+88) cached u ∧
+    arena orig d r parent ss xs h stable stop parent spare F (cacheStore r parent stop m) := by
+  simp only [arena,buffers,cacheArea,sep_assoc] at mem
+  have a := Mem.storeInt_sep _ 8 _ _ _ ⟨mem,Int.toBytes_length _ _⟩ stop.toInt
+  rw [sep_comm_l] at a
+  have b := Mem.storeInt_sep _ 8 _ _ _ ⟨a,Int.toBytes_length _ _⟩ parent.toInt
+  refine ⟨⟨_,mem⟩,?_,⟨_,a⟩,?_⟩
+  · repeat rw [sep_comm_l _ F] at a
+    exact ptrs.source.cell a
+  · rw [sep_comm_l] at b
+    simpa only [arena,buffers,cacheArea,cacheStore,write,sep_assoc] using b
+
+variable (tail : Program) [Kraken.WellFormedLayout (prog (provider tail))]
+
+theorem copyCall {ok : W} (ready : CallReady orig)
+    (fits : ss.length < 2 ^ 64) (len : stable.length = ss.length)
+    (copy : MapsABI (provider tail) Protocol.copy ss ss ok)
+    (mem : arena orig d r parent ss xs h stable last cached spare F m)
+    (start : Current tail orig r parent m (@pc:model_next@ + 4) t) :
+    Run tail t (fun u => ∃ v, Result tail orig r v @call:copy@ ok u ∧
+      arena orig d r parent ss xs (header parent ss xs) ss last cached spare F v) := by
+  obtain ⟨fields,wrote⟩ := resetHeader mem
+  obtain ⟨G,eq⟩ := exposeCopy d r parent ss xs
+    ((cacheArea d r last cached spare ⋆ F) ⋆ stack orig) orig
+  have abi := copy (parent+32) d.clear d.stable stable len (len ▸ fits) G
+  rw [len] at abi
+  rw [eq stable] at wrote
+  refine eventually_trans _ _ _ _ (setup tail start fields) ?_
+  intro u armed
+  refine eventually_weaken _ _ _ _ ?_ (invoke tail (k:=@call:copy@) rfl ready wrote abi armed)
+  rintro w ⟨v,res,done⟩
+  rw [← eq ss] at done
+  exact ⟨v,res,done⟩
+
+theorem voteCall {safe : W} {qs : List Agreement.Members} (ready : CallReady orig)
+    (valid : (voting d r parent ss xs qs).Valid)
+    (check : ConsistencyABI (provider tail) xs qs safe)
+    (mem : arena orig d r parent ss xs (header parent ss xs) ss last cached spare F m)
+    (start : Prepared tail orig r m @call:check@ (checkArg r) t) :
+    Run tail t (fun u => ∃ v, Result tail orig r v @call:check@ safe u ∧
+      arena orig d r parent ss xs (header parent ss xs) ss last cached spare F v) := by
+  obtain ⟨G,eq⟩ := exposeVotes d r parent ss xs qs
+    ((cacheArea d r last cached spare ⋆ F) ⋆ stack orig) orig
+  have abi := check _ valid rfl rfl G
+  unfold arena at mem
+  rw [eq] at mem
+  refine eventually_weaken _ _ _ _ ?_ (invoke tail (k:=@call:check@) rfl ready mem abi start)
+  rintro w ⟨v,res,done⟩
+  rw [← eq] at done
+  exact ⟨v,res,done⟩
+
+theorem expandCall {ls : List Action} {pars : Parameters} {ys : List Row}
+    (ready : CallReady orig) (ptrs : Pointers r parent F)
+    (valid : (view d r parent ss xs pars).Valid ls)
+    (space : pars.capacity xs.length ls ≤ spare.length)
+    (expand : ExpandABI (provider tail) ls pars xs ys)
+    (mem : arena orig d r parent ss xs (header parent ss xs) ss last cached spare F m)
+    (start : Prepared tail orig r m @call:expand@ (expandArg r d.first) t) :
+    Run tail t (fun u => ∃ v, Current tail orig r parent v @pc:paxos_cached@ u ∧
+      arena orig d r parent ss xs (header parent ss xs) ss
+        (endAt d.first ys) parent (overwritten spare ys) F v) := by
+  obtain ⟨G,eq⟩ := exposeExpansion d r parent ss xs pars last cached F orig
+  have abi := expand _ valid rfl rfl d.first spare space G
+  unfold arena at mem
+  rw [eq spare] at mem
+  refine eventually_trans _ _ _ _ (invoke tail (k:=@call:expand@) rfl ready mem abi start) ?_
+  rintro w ⟨v,res,done⟩
+  rw [← eq (overwritten spare ys)] at done
+  have ctx := (reads ptrs done).1
+  obtain ⟨old,source,prev,post⟩ := writeCache ptrs done (endAt d.first ys)
+  exact eventually_weaken _ _ _ _ (fun _ loaded => ⟨_,loaded,post⟩)
+    (remember tail ctx ⟨_,old⟩ source ⟨_,prev⟩ res)
+
+end PaxosNative.@ISA@.Controller

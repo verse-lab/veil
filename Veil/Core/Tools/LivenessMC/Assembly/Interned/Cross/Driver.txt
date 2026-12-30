@@ -1,0 +1,143 @@
+# The DFS and the scheduler share one pass header. Dijkstra replaces
+# cycle/spec/options with begin, top and end of an open-root stack.
+lasso_cross:
+enter
+mov P A
+load F P top
+load X P phase
+eq X 1 retain
+root:
+load A P root
+load B P rootsEnd
+eq A B empty
+load C A 0
+add A 8
+store P root A
+load X C 0
+ne X 0 root
+mov D 0
+push:
+load X P framesEnd
+eq F X full
+load A P next
+load X P liveEnd
+eq A X full
+load B P spec
+load X P options
+eq B X full
+store F incoming D
+store F slot A
+store B 16 D
+load D P liveSize
+store B 0 D
+mov X 0
+store B 8 X
+add B 24
+store P spec B
+mov B F
+store F pos D
+call cross_push
+load X P next
+add X 24
+store P next X
+load X P liveSize
+add X 1
+store P liveSize X
+load X P explored
+add X 1
+store P explored X
+load X P edges
+store F row X
+load X P marks
+store F labels X
+load X P capacity
+store F free X
+mov X 0
+store F cursor X
+store F size X
+mov R 1
+jmp return
+retain:
+load X F size
+load B P capacity
+lt B X full
+sub B X
+store P capacity B
+load B F row
+shl X 3
+load C F labels
+add C X
+store P marks C
+add X X
+add B X
+store P edges B
+dispatch:
+mov A F
+add A 16
+load B F row
+# DFS does its own root check on exhaust. Set both comparison pairs
+# equal, giving the single return code 4 when idx == size.
+mov C 0
+mov D 0
+mov E 0
+mov G 0
+call cross_dispatch
+eq R 1 dispatch
+eq R 4 pop
+load X F cursor
+sub X 1
+shl X 3
+load D F labels
+add D X
+load D D 0
+eq R 2 update
+add X X
+load C F row
+add C X
+load C C 0
+add F 80
+jmp push
+update:
+mov C S
+sub C 1
+load A P cycle
+load B P spec
+load E P full
+call cross_update
+store P spec R
+eq S 0 dispatch
+mov R 3
+jmp return
+pop:
+load C P spec
+sub C 24
+load D C 0
+load X F pos
+ne D X reclaim
+store P spec C
+load A P next
+load B F slot
+store P next B
+call cross_flush
+load X F pos
+store P liveSize X
+reclaim:
+load X F row
+store P edges X
+load X F labels
+store P marks X
+load X F free
+store P capacity X
+load X P base
+eq F X root
+sub F 80
+jmp dispatch
+full:
+mov R 4
+jmp return
+empty:
+mov R 0
+return:
+store P top F
+store P phase R
+leave

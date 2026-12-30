@@ -1,0 +1,177 @@
+module
+
+public import LaceImage
+public import RowsMemory
+import Kraken.AArch64.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace RaftRows.Arm64
+open GenericLace.Native Kraken.AArch64 Kraken.AArch64.AAPCS64 Kraken.AArch64.Stack Std.ExtHashMap LaceImage
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+theorem local_step {n : Nat} (t : Table n) (i : Fin n) (op : Op)
+    (hist base : W) (R : Mem 64 → Prop) (ra : Int64) :
+    CallSpec code "raft_local" ra
+      (fun a => AAPCS64.Call 0 (tableAt hist base t ⋆ R) ra a ∧ ArgU64 a hist ∧
+        a.regs.X1.toBitVec = base ∧ a.regs.X2.toBitVec = .ofNat 64 i.val ∧
+        a.regs.X3.toBitVec = op.tag)
+      (fun a b => AAPCS64.Ret 0 (tableAt hist base (step op t i).2 ⋆ R) ra a b ∧
+        RetU64 b (step op t i).1) (by decide) := by
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro a ⟨⟨-, hlr, mem⟩, hh, hb, hi, hop⟩
+  obtain ⟨F, pre, post⟩ := separate hist base t i R
+  simp only [Owned.zero, emp_sep, pre] at mem
+  sym only => kstep 2; tactic =>
+  rename_i test
+  have branch : (test == 0) = true ↔ op.tag = 0 := by
+    simp (config := {zetaDelta := true}) [hop]
+  simp only [branch]
+  cases op with
+  | restart =>
+    simp only [Op.tag, ite_true, step, Op.enabled, post]
+    obtain ⟨⟨_, firstCell⟩, ⟨_, secondCell⟩, ⟨_, roleCell⟩, ⟨_, sentCell⟩, ⟨_, grantsCell⟩,
+      ⟨_, voterCell⟩, ⟨_, historyCell⟩, saved⟩ := stores .restart mem
+    sym only =>
+    kstep 1
+    case h_mem =>
+      tactic =>
+      simp (config := {zetaDelta := true}) [hb, hi]
+      exact firstCell
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    case h_mem =>
+      tactic =>
+      simp (config := {zetaDelta := true}) [hb, hi, -BitVec.toInt_add]
+      exact secondCell
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    case h_mem =>
+      tactic =>
+      simp (config := {zetaDelta := true}) [hb, hi, -BitVec.toInt_add]
+      exact roleCell
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    case h_mem =>
+      tactic =>
+      simp (config := {zetaDelta := true}) [hb, hi, hop, Op.tag, -BitVec.toInt_add]
+      exact sentCell
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    case h_mem =>
+      tactic =>
+      simp (config := {zetaDelta := true}) [hb, hi, hop, Op.tag, -BitVec.toInt_add]
+      exact grantsCell
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    case h_mem =>
+      tactic =>
+      simp (config := {zetaDelta := true}) [hb, hi, hop, Op.tag, -BitVec.toInt_add]
+      exact voterCell
+    case h_len => exact Int.toBytes_length _ _
+    kstep 2
+    case h_mem =>
+      tactic =>
+      simp (config := {zetaDelta := true}) [hb, hi, hh, hop, Op.tag, -BitVec.toInt_add]
+      exact historyCell
+    case h_len => exact Int.toBytes_length _ _
+    tactic =>
+    sym only => kstep 2; tactic =>
+    refine .done _ ⟨?_, ⟨rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_⟩, rfl⟩
+    · simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, hlr]
+      exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])
+    · simp only [Owned.zero, emp_sep]
+      simp (config := {zetaDelta := true}) [hb, hi, hh, hop, Op.tag, -BitVec.toInt_add]
+      exact saved
+  | timeout =>
+    simp only [Op.tag, show (1 : W) ≠ 0 by decide, ite_false]
+    obtain ⟨_, src⟩ := readRole mem
+    sym only =>
+    kstep 1
+    case h_mem =>
+      tactic =>
+      simp (config := {zetaDelta := true}) [hb, hi]
+      exact src
+    case h_len => exact Int.toBytes_length _ _
+    kstep 2
+    tactic =>
+    rename_i check
+    have blocked : (check == 0) = true ↔ (t.rows i).role = 2 := by
+      simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, BitVec.xor_eq_zero_iff]
+    simp only [blocked]
+    by_cases disabled : (t.rows i).role = 2
+    · simp only [disabled, ite_true, step, Op.enabled, bne_iff_ne, ne_eq, not_true_eq_false, ite_false, pre]
+      sym only => kstep 2; tactic =>
+      refine .done _ ⟨?_, ⟨rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_⟩, rfl⟩
+      · simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, hlr]
+        exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])
+      · simp only [Owned.zero, emp_sep]
+        exact mem
+    simp only [disabled, ite_false, step, Op.enabled, bne_iff_ne, ne_eq, not_false_eq_true,
+      ite_true, post]
+    obtain ⟨⟨_, firstCell⟩, ⟨_, secondCell⟩, ⟨_, roleCell⟩, ⟨_, sentCell⟩, ⟨_, grantsCell⟩,
+      ⟨_, voterCell⟩, ⟨_, historyCell⟩, saved⟩ := stores .timeout mem
+    sym only =>
+    kstep 1
+    case h_mem =>
+      tactic =>
+      simp (config := {zetaDelta := true}) [hb, hi]
+      exact firstCell
+    case h_len => exact Int.toBytes_length _ _
+    kstep 2
+    case h_mem =>
+      tactic =>
+      simp (config := {zetaDelta := true}) [hb, hi]
+      exact firstCell
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    case h_mem =>
+      tactic =>
+      simp (config := {zetaDelta := true}) [hb, hi, BitVec.ofInt_ofBytes_toBytes 64 8 rfl, -BitVec.toInt_add]
+      exact secondCell
+    case h_len => exact Int.toBytes_length _ _
+    kstep 2
+    case h_mem =>
+      tactic =>
+      simp (config := {zetaDelta := true}) [hb, hi, BitVec.ofInt_ofBytes_toBytes 64 8 rfl, -BitVec.toInt_add]
+      exact roleCell
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    case h_mem =>
+      tactic =>
+      simp (config := {zetaDelta := true}) [hb, hi, hop, Op.tag, BitVec.ofInt_ofBytes_toBytes 64 8 rfl, -BitVec.toInt_add]
+      exact sentCell
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    case h_mem =>
+      tactic =>
+      simp (config := {zetaDelta := true}) [hb, hi, hop, Op.tag, BitVec.ofInt_ofBytes_toBytes 64 8 rfl, -BitVec.toInt_add]
+      exact grantsCell
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    case h_mem =>
+      tactic =>
+      simp (config := {zetaDelta := true}) [hb, hi, hop, Op.tag, BitVec.ofInt_ofBytes_toBytes 64 8 rfl, -BitVec.toInt_add]
+      exact voterCell
+    case h_len => exact Int.toBytes_length _ _
+    kstep 2
+    case h_mem =>
+      tactic =>
+      simp (config := {zetaDelta := true}) [hb, hi, hh, hop, Op.tag, BitVec.ofInt_ofBytes_toBytes 64 8 rfl, -BitVec.toInt_add]
+      exact historyCell
+    case h_len => exact Int.toBytes_length _ _
+    tactic =>
+    sym only => kstep 2; tactic =>
+    refine .done _ ⟨?_, ⟨rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_⟩, rfl⟩
+    · simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, hlr]
+      exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])
+    · simp only [Owned.zero, emp_sep]
+      simp (config := {zetaDelta := true}) [hb, hi, hh, hop, Op.tag, BitVec.ofInt_ofBytes_toBytes 64 8 rfl, -BitVec.toInt_add]
+      exact saved
+
+end RaftRows.Arm64

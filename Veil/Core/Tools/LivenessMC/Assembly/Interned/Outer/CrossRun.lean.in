@@ -1,0 +1,141 @@
+module
+
+public import OuterCrossRead
+import all Lasso.Fairness.FairRouter
+import all Lasso.InternNat.Check
+import all Kraken.Separation
+import Kraken.@CPU@.Sep
+
+/-! The same branch controller schedules the crossing route. It adds
+only empty product counts and stops on the first successful disjunct.
+The observable result includes the order of both witness lists. -/
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Outer.Cross
+open Lasso Lasso.InternNat GenericLace.Native GenericLasso.Interned.Outer.Cross
+open GenericLasso.Interned.Outer.Branch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] BranchImage.layout PathImage.layout
+
+variable {σ : Type} (out : Output σ)
+
+/-- On a product hit the final call passes status one and leaves the
+DFS frames and reconstructed cycle available to the decoder. -/
+def Stop (stem loop : List (Vertex σ)) (total i n : Nat) (z : MachineState) : Prop :=
+  z = Branch.enter z.data ∧ ∃ R : Mem 64 → Prop,
+    Branch.Called 1 (.ofNat 64 total) 0 (.ofNat 64 (i+3)) (.ofNat 64 (n+3)) z.data out.exit R ∧
+    ∀ F m, (F ⋆ R) m → Fields out m stem loop
+
+def offset (k : Nat) : EmptinessResult (Vertex σ) → EmptinessResult (Vertex σ)
+  | .empty n => .empty (k+n)
+  | .nonEmpty s l => .nonEmpty s l
+
+variable [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ] (image : Executable)
+    (sys : Engine (σ × Bool)) (prod : Engine (Vertex σ))
+    (initial : List σ) (step : LSys.StepFn Nat σ) (a : TGBA Nat)
+
+/-- Each request transfers control to a feasibility call. Its return
+selects either an immediate resume or a product search. All transfers
+use the step relation of the enclosing executable. -/
+def Feed : List Disjunct → Nat → Nat → Nat → MachineState → Prop
+  | [], i, total, delta, z =>
+    z = Branch.enter z.data ∧ ∃ R : Mem 64 → Prop,
+      Branch.Called 0 (.ofNat 64 total) (.ofNat 64 delta)
+        (.ofNat 64 (i+3)) (.ofNat 64 (i+3)) z.data out.exit R
+  | d::ds, i, total, delta, z =>
+    z = Branch.enter z.data ∧ ∃ ra R,
+      Branch.Called 0 (.ofNat 64 total) (.ofNat 64 delta)
+        (.ofNat 64 (i+3)) (.ofNat 64 (i+(d::ds).length+3)) z.data ra R ∧
+      ∀ u, Branch.Returned (.ofNat 64 (i+4), .ofNat 64 (total+delta)) z.data ra R u →
+        Eventually (step1 image) (Issued image sys prod initial step d a
+          (fun response => match response with
+            | .empty k => fun y => total + delta + k < 2 ^ 64 ∧ Feed ds (i+1) (total+delta) k y
+            | .nonEmpty stem loop => Stop out stem loop (total+delta) (i+1) (i+(d::ds).length))) u
+
+def Called (φ : Formula Nat) (s : MachineState) :=
+  (plan φ).2.length + 3 < 2 ^ 64 ∧ ∃ a,
+    ltl3ba ((plan φ).1.toNNF false) = some a ∧
+    Feed out image sys prod initial step a (plan φ).2 0 0 0 s
+
+variable {out image sys prod initial step a} {s : MachineState}
+
+omit [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ] in
+theorem Stop.run {stem loop : List (Vertex σ)} {total i n : Nat}
+    (branch : Embedded BranchImage.code.toExecutable image) (start : Stop out stem loop total i n s) :
+    Eventually (step1 image) (Returned out (.nonEmpty stem loop)) s := by
+  obtain ⟨pc,R,call,fields⟩ := start
+  have work := linked_branch image branch call
+  rw [stop (by decide : (1:W) ≠ 0)] at work
+  rw [pc]
+  refine eventually_weaken _ _ _ _ ?_ work
+  rintro z ⟨exit,⟨_,@DF@ _,mem⟩,code,_⟩
+  repeat rw [←sep_assoc] at mem
+  exact ⟨exit,code,fields _ _ mem⟩
+
+variable [Inhabited σ]
+
+theorem Feed.run {ds : List Disjunct} {i total delta : Nat} {kept : Formula Nat}
+    (path : Embedded PathImage.code.toExecutable image)
+    (branch : Embedded BranchImage.code.toExecutable image)
+    (system : sys.Sound image) (productSearch : prod.Sound image)
+    (translated : ltl3ba (kept.toNNF false) = some a)
+    (finite : FiniteReach initial (LSys.targets fun q => (step q).1))
+    (size : i + ds.length + 3 < 2 ^ 64) (fit : total + delta < 2 ^ 64)
+    (start : Feed out image sys prod initial step a ds i total delta s) :
+    Eventually (step1 image)
+      (Returned out (offset (total+delta) (checkDisjuncts (fun d => disjunct initial step d a) ds))) s := by
+  induction ds generalizing i total delta s with
+  | nil =>
+    rw [Feed] at start
+    obtain ⟨pc,R,call⟩ := start
+    have work := linked_branch image branch call
+    rw [next (Nat.le_refl i) (by simpa using size) fit,ite_eq_left rfl] at work
+    rw [pc,checkDisjuncts,offset,Nat.add_zero]
+    exact eventually_weaken _ _ _ _ (fun z hz => ⟨hz.1,hz.2.2.1,hz.2.2.2,fit⟩) work
+  | cons d ds ih =>
+    rw [Feed] at start
+    obtain ⟨pc,ra,R,call,dispatch⟩ := start
+    have work := linked_branch image branch call
+    have ne : i ≠ i + (d::ds).length := by simp
+    rw [next (Nat.le_add_right ..) size fit,ite_eq_right ne] at work
+    rw [pc,checkDisjuncts]
+    refine eventually_trans _ _ _ _ work ?_
+    intro z returned
+    refine eventually_trans _ _ _ _ (dispatch z returned) ?_
+    intro u issued
+    have checked := Issued.run path system productSearch translated finite issued
+    refine eventually_trans _ _ _ _ checked ?_
+    intro v response
+    cases eq : disjunct initial step d a with
+    | empty k =>
+      rw [eq] at response
+      obtain ⟨bound,resume⟩ := response
+      have tail := ih (by simp only [List.length_cons] at size; omega) bound resume
+      cases h : checkDisjuncts (fun d => disjunct initial step d a) ds <;>
+        rw [h] at tail <;> simpa only [offset,Nat.add_assoc] using tail
+    | nonEmpty stem loop =>
+      rw [eq] at response
+      exact Stop.run branch response
+
+theorem run_check {φ : Formula Nat} {edge : Nat → Bool}
+    (path : Embedded PathImage.code.toExecutable image)
+    (branch : Embedded BranchImage.code.toExecutable image)
+    (system : sys.Sound image) (productSearch : prod.Sound image)
+    (finite : FiniteReach initial (LSys.targets fun q => (step q).1))
+    (route : pruneApplicableNat edge φ = false)
+    (start : Called out image sys prod initial step φ s) :
+    Eventually (step1 image) (fun z =>
+      z.pc = out.exit ∧ readResult out z = some (checkFair φ initial step edge)) s := by
+  obtain ⟨size,a,translated,call⟩ := start
+  rw [checkFair_of_cross initial step route translated]
+  have work := Feed.run path branch system productSearch translated finite
+    (by simpa using size) (by decide) call
+  have zero (r : EmptinessResult (Vertex σ)) : offset 0 r = r := by cases r <;> simp [offset]
+  rw [Nat.zero_add,zero] at work
+  exact eventually_weaken _ _ _ _ (fun _ ret => ret.read) work
+
+end GenericLasso.Interned.@ARCH@.Outer.Cross

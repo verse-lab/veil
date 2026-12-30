@@ -1,0 +1,86 @@
+module
+
+public import NativeCheck
+public import NativeDecode
+public import OuterResult
+public import OuterVeil
+import all Lasso.InternNat.Check
+import all Veil.Core.Tools.LivenessMC.LivenessMC
+import Lean
+
+/-! No execution of the reference checker is required to obtain the
+answer. A completed check on the interned route cannot request retry,
+and readback uses only the machine's return registers and data memory. -/
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Native
+open GenericLace.Native Lasso Lasso.InternNat GenericLasso.Interned.Outer
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 16384
+attribute [local instance] BranchImage.layout PathImage.layout
+
+variable {σ : Type} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ] [Inhabited σ]
+    {out : Output σ} {image : Executable} {step : LSys.StepFn Nat σ} {φ : Formula Nat}
+    {initial : List σ} {edge : Nat → Bool} {s : MachineState}
+
+theorem run_fair (path : Embedded PathImage.code.toExecutable image)
+    (branch : Embedded BranchImage.code.toExecutable image)
+    (route : pruneApplicableNat edge φ = true)
+    (call : Called out image step φ (seed initial).1.toList (seed initial).2 s) :
+    Eventually (step1 image) (fun z =>
+      z.pc = out.exit ∧ readResult out z = some (checkFair φ initial step edge)) s := by
+  refine eventually_weaken _ _ _ _ ?_ (run_check path branch call)
+  rintro z ⟨o,last,_,trace,ret,_⟩
+  exact read_result ret (trace.no_retry route)
+
+open Veil Veil.LivenessMC
+
+variable {ρ l : Type} [BEq l] [Hashable l] {th : ρ}
+    (sys : EnumerableTransitionSystem ρ (List ρ) σ (List σ) Int l (Transitions l Int σ) th)
+    (p : LivenessProperty ρ σ l)
+
+/-- The semantic postcondition of Veil's own interned temporal checker,
+with its precise lasso-to-run correspondence. -/
+def Correct : EmptinessResult (σ × Nat) → Prop
+  | .empty _ =>
+    ∀ r : Nat → LSys.Edge Nat σ,
+      (LSys.toSpec (sysStepsLabelled sys (edgeLabelling p)) sys.initStates
+        (sysLabelOf sys p th)).isRun r →
+      Formula.directSatisfies (LSys.valuation (sysLabelOf sys p th) r) p.φ
+  | .nonEmpty stem loop =>
+    ∃ r : Nat → LSys.Edge Nat σ,
+      (LSys.toSpec (sysStepsLabelled sys (edgeLabelling p)) sys.initStates
+        (sysLabelOf sys p th)).isRun r ∧
+      ¬ Formula.directSatisfies (LSys.valuation (sysLabelOf sys p th) r) p.φ ∧
+      ∀ n, lassoAt (stem.map Prod.fst) (loop.tail.map Prod.fst) n = some (r n).1
+
+theorem correct (finite : FiniteReach sys.initStates
+    (LSys.targets (sysStepsLabelled sys (edgeLabelling p)))) :
+    Correct sys p (checkFairInterned sys p) := by
+  cases h : checkFairInterned sys p with
+  | empty => exact checkFairInterned_empty_unsat sys p finite h
+  | nonEmpty => exact checkFairInterned_nonEmpty_sat sys p finite h
+
+theorem run_veil (path : Embedded PathImage.code.toExecutable image)
+    (branch : Embedded BranchImage.code.toExecutable image)
+    (route : pruneApplicableNat p.isEdgeAtom p.φ = true)
+    (call : Called out image (sysStepOf sys p th) p.φ
+      (seed sys.initStates).1.toList (seed sys.initStates).2 s)
+    (finite : FiniteReach sys.initStates (LSys.targets (sysStepsLabelled sys (edgeLabelling p)))) :
+    Eventually (step1 image) (fun z =>
+      z.pc = out.exit ∧ ∃ answer, readResult out z = some answer ∧
+        answer = checkFairInterned sys p ∧ Correct sys p answer) s := by
+  refine eventually_weaken _ _ _ _ ?_ (run_fair path branch route call)
+  exact fun z hz => ⟨hz.1,_,hz.2,rfl,correct sys p finite⟩
+
+open Lean in
+run_meta do
+  for decl in [``run_fair,``run_veil] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Native

@@ -1,0 +1,196 @@
+module
+
+public import PathDriverRoute
+public import WitnessRun
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Validate
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+namespace Driver
+variable {σ : Type u} {L : Type w} (j : Job σ L)
+
+def outputAt (k : Caller) (out : Validate.Output) (R : Region) (s : MachineState) : Prop :=
+  k.Live out.phase (out.x.atMem (k.base+104) ⋆ (j.inputs k.base ⋆ R)) s.data ∧
+  ((s.pc = code.toExecutable.addrOf @pc:report_return@ ∧ RetU64 s.data out.code) ∨
+   (s.pc = code.toExecutable.addrOf @pc:report_empty@ ∧ out.code = 0) ∨
+   (s.pc = code.toExecutable.addrOf @pc:report_full@ ∧ out.code = 4))
+
+private theorem ask (k : Caller) (phase : W) (x : Walker) (R : Region) :
+    ∀ s, k.At @pc:report_ask@ phase (x.atMem (k.base+104) ⋆ (j.inputs k.base ⋆ R)) s →
+      Eventually (step1 code.toExecutable) (outputAt j k ⟨phase,phase,x⟩ R) s := by
+  rintro ⟨u,pc⟩ ⟨hpc,inside,mem⟩
+  dsimp only at hpc inside mem
+  subst pc
+  sym only => kstep 2; tactic =>
+  refine .done _ ⟨⟨inside.frame ?_,mem⟩,.inl ⟨rfl,?_⟩⟩
+  · simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+  · simp (config := {zetaDelta := true}) [RetU64,inside.top]
+
+variable [BEq σ] [Inhabited σ]
+
+omit [Inhabited σ] in
+private theorem decide (k : Caller) (x : Walker) (R : Region) :
+    ∀ s, Decision j k x R s →
+      Eventually (step1 code.toExecutable) (outputAt j k (j.finish (x,.done)) R) s := by
+  rintro ⟨u,pc⟩ ⟨⟨hpc,inside,mem⟩,ok⟩
+  dsimp only at hpc inside mem ok
+  subst pc
+  sym only => kstep 2; tactic =>
+  rename_i v @FLAGS@
+  have yes : (v == @ZERO@) = true ↔ j.validSummary x.tally := by
+    rw [j.validSummary_iff]
+    simp (config := {zetaDelta := true}) [@{BitVec.zero|}@]
+    exact ok
+  by_cases valid : j.validSummary x.tally
+  · simp only [yes,valid,ite_true]
+    sym only => kstep 0; tactic =>
+    simp only [Job.finish,valid,ite_true]
+    refine .done _ ⟨⟨inside.frame ?_,mem⟩,.inr (.inr ⟨rfl,rfl⟩)⟩
+    simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+  simp only [yes,valid,Bool.false_eq_true,ite_false]
+  sym only => kstep 1; tactic =>
+  simp only [Job.finish,valid,Bool.false_eq_true,ite_false]
+  refine .done _ ⟨⟨inside.frame ?_,mem⟩,.inr (.inl ⟨rfl,rfl⟩)⟩
+  simp (config := {zetaDelta := true}) [GenericLace.Native.@ARCH@.frame,SavedRegs]
+
+omit [Inhabited σ] in
+theorem loop (k : Caller) (fit : FitsSpec j.s) (out : Walker × Status) (R : Region) :
+    ∀ s, Sent k 2 out (j.inputs k.base ⋆ R) s →
+      Eventually (step1 code.toExecutable) (outputAt j k (j.finish out) R) s := by
+  intro u sent
+  obtain ⟨x,ev⟩ := out
+  refine eventually_trans _ _ _ _ (branch k 2 x ev _ u sent) ?_
+  cases ev with
+  | invalid =>
+    rintro z ⟨pc,live⟩
+    exact .done _ ⟨live,.inr (.inl ⟨pc,rfl⟩)⟩
+  | ask => exact ask j k 2 x R
+  | done =>
+    rintro ⟨t,pc⟩ ⟨eq,live⟩
+    dsimp only at eq live
+    subst pc
+    exact eventually_trans _ _ _ _ (linked_report_accept k j fit x R t live) (decide j k x R)
+
+omit [BEq σ] [Inhabited σ] in
+theorem deliver (k : Caller) (phase : W) (x : Walker) (a : Answer) (dst : W) (R : Region)
+    (neighbor : x.Neighbor dst (j.walkAt phase)) :
+    ∀ s, Send k phase x a (j.inputs k.base ⋆ R) s →
+      Eventually (step1 code.toExecutable) (Sent k phase (x.step a dst) (j.inputs k.base ⋆ R)) s := by
+  apply send
+  intro nonempty two
+  obtain ⟨T,split⟩ := j.split_walk k.base phase
+  obtain ⟨V,atNext⟩ := neighbor nonempty two
+  exact ⟨V ⋆ (T ⋆ R),by rw [split,atNext,sep_assoc,sep_assoc]⟩
+
+omit [BEq σ] [Inhabited σ] in
+theorem launch (k : Caller) (phase : W) (x : Walker) (dst : W) (R : Region)
+    (neighbor : (j.start phase).Neighbor dst (j.walkAt phase)) :
+    ∀ s, Init k j phase x (j.start phase).cur R s →
+      Eventually (step1 code.toExecutable)
+        (Sent k phase ((j.start phase).step .init dst) (j.inputs k.base ⋆ R)) s := by
+  intro u h
+  have eq : Walker.mk (j.start phase).cur (Summary.start j.s) = j.start phase := by
+    rw [Job.start];split <;> rfl
+  have start := linked_report_start k j phase x _ R u h
+  rw [eq] at start
+  exact eventually_trans _ _ _ _ start (deliver j k phase _ _ _ R neighbor)
+
+theorem stem (k : Caller) (fit : FitsSpec j.s) {out : Walker × Status} {final : Validate.Output} (R : Region)
+    (plan : j.Stem out final) :
+    ∀ s, Sent k 1 out (j.inputs k.base ⋆ R) s →
+      Eventually (step1 code.toExecutable) (outputAt j k final R) s := by
+  intro u sent
+  obtain ⟨x,ev⟩ := out
+  refine eventually_trans _ _ _ _ (branch k 1 x ev _ u sent) ?_
+  cases plan with
+  | invalid =>
+    rintro z ⟨pc,live⟩
+    exact .done _ ⟨live,.inr (.inl ⟨pc,rfl⟩)⟩
+  | ask => exact ask j k 1 x R
+  | done x ne next =>
+    intro z h
+    refine eventually_trans _ _ _ _ (loopStart k j ne x R z h) ?_
+    intro z ready
+    exact eventually_trans _ _ _ _ (launch j k 2 x _ R next z ready) (loop j k fit _ R)
+
+omit [BEq σ] [Inhabited σ] in
+private theorem respond (k : Caller) (phase : W) (x : Walker) (a : Answer)
+    (dst : W) (R : Region) (which : phase = 1 ∨ phase = 2)
+    (neighbor : x.Neighbor dst (j.walkAt phase))
+    (t : MachineData) (ready : k.Live phase (j.body k.base x a R) t) :
+    let actual := if phase = 1 then {Answer.init with present := a.present} else a
+    Eventually (step1 code.toExecutable)
+      (Sent k phase (x.step actual dst) (j.inputs k.base ⋆ (Job.reply k.base a ⋆ R)))
+      ⟨t,resumePC phase⟩ := by
+  let actual := if phase = 1 then {Answer.init with present := a.present} else a
+  obtain ⟨inside,mem⟩ := ready
+  rw [Job.body,sep_comm_l _ (Job.reply _ _)] at mem
+  have work := resume k phase x a (j.inputs k.base ⋆ R) which t ⟨inside,mem⟩
+  rw [sep_comm_l (Job.reply _ _)] at work
+  exact eventually_trans _ _ _ _ work (deliver j k phase x actual dst _ neighbor)
+
+variable [LawfulBEq σ]
+
+theorem run (k : Caller) (valid : j.Valid) {phase : W} {x : Walker} {a : Answer} {out : Validate.Output}
+    (plan : j.Invoke phase x a out) (R : Region)
+    (t : MachineData) (ready : k.Live phase (j.body k.base x a R) t) :
+    Eventually (step1 code.toExecutable) (outputAt j k out (Job.reply k.base a ⋆ R))
+      ⟨t,resumePC phase⟩ := by
+  cases plan with
+  | reject x a bad =>
+    refine eventually_trans _ _ _ _ (linked_report_route k j valid x _ t ready) ?_
+    intro z h
+    rw [AfterShape,ite_eq_right (by simp [bad])] at h
+    exact .done _ ⟨h.2,.inr (.inl ⟨h.1,rfl⟩)⟩
+  | begin x a ok next post =>
+    refine eventually_trans _ _ _ _ (linked_report_route k j valid x _ t ready) ?_
+    intro z h
+    rw [AfterShape,ite_eq_left ok] at h
+    exact eventually_trans _ _ _ _ (launch j k 1 x _ _ next z h) (stem j k valid.fit _ post)
+  | stem a next post =>
+    exact eventually_trans _ _ _ _ (respond j k 1 _ a _ _ (.inl rfl) next t ready)
+      (stem j k valid.fit _ post)
+  | loop a next =>
+    exact eventually_trans _ _ _ _ (respond j k 2 _ a _ _ (.inr rfl) next t ready)
+      (loop j k valid.fit _ _)
+
+end Driver
+open Driver GenericLasso.Interned.Boundary
+
+/-- One complete invocation from ABI entry to ABI return. The shape
+check, phase changes, edge scan and selector all run in the same image. -/
+theorem linked_report_invoke {σ : Type u} {L : Type w} [BEq σ] [LawfulBEq σ] [Inhabited σ]
+    (j : Job σ L) (valid : j.Valid) {phase : W} {x : Walker} {a : Answer} {out : Validate.Output}
+    (plan : j.Invoke phase x a out) (p : W) (R : Region) (ra : Int64) :
+    encoding code = some bytes ∧
+    CallSpec code "lasso_report" ra
+      (fun t => @ABI@.Call 32 (header p phase phase ⋆ j.body p x a R) ra t ∧ ArgU64 t p)
+      (fun t u => @ABI@.Ret 32 (header p out.code out.phase ⋆ j.body p out.x a R) ra t u ∧ RetU64 u out.code)
+      (by decide) := by
+  apply linked_report_abi
+  intro t u active
+  have rearrange (w : Walker) :
+      saveArea t ra p phase phase ⋆ j.body p w a R =
+      j.body p w a (saveArea t ra p phase phase ⋆ R) := by
+    unfold Job.body
+    ac_rfl
+  rw [inside_iff,rearrange] at active
+  let k := Caller.mk t ra p
+  refine eventually_trans _ _ _ _ (Driver.run j k valid plan _ u active) ?_
+  rintro z ⟨⟨inside,mem⟩,exit⟩
+  refine .done _ ⟨?_,exit⟩
+  rw [inside_iff,rearrange]
+  exact ⟨inside,mem⟩
+
+end GenericLasso.Interned.@ARCH@.Path

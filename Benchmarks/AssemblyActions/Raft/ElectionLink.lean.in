@@ -1,0 +1,109 @@
+import GuardProofs
+import RaftElectionModel
+import InvariantModel
+import ClientModel
+import Kraken.@CPU@.Sep
+
+/-! These theorems use the register arguments of the linked ELF functions
+and the extracted Veil action results. The encoders and decoders live in
+Lean. Each returned word must work for every legal ABI call. -/
+
+namespace Protocols.@ARCH@
+open GenericLace.Native Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack
+open RaftTimeout
+
+set_option synthInstance.maxSize 8192
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+variable {n : Nat} [NeZero n]
+
+private theorem fits (k : Nat) (bound : k < 2^63) :
+    (BitVec.ofNat 64 k).toNat < 2^63 := by
+  rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+  exact bound
+
+open _root_.RaftRequestVoteImage in
+theorem linked_request_vote (th : Config n) (s : Snapshot n) (i j : Server n)
+    (bound : (prior s i j).getD 0 < 2^63) :
+    letI := layout
+    GenericLace.Native.@ARCH@.encoding code = some bytes ∧
+    ∃ word : W,
+      (∀ (R : Mem 64 → Prop) (ra : Int64),
+        CallSpec code "raft_request_vote" ra
+          (fun t => @ABI@.Call 0 R ra t ∧
+            t.regs.@REG0@.toBitVec = encode (role s i) ∧
+            t.regs.@REG1@.toBitVec = .ofNat 64 ((prior s i j).getD 0))
+          (fun t u => @ABI@.Ret 0 R ra t u ∧ RetU64 u word) (by decide)) ∧
+      decodeRequestVote th s i j word = runRequestVote th s i j := by
+  letI := layout
+  have machine := RaftRequestVoteImage.correct (encode (role s i))
+    (.ofNat 64 ((prior s i j).getD 0))
+  exact ⟨machine.1, _, machine.2, requestVote_correct th s i j bound⟩
+
+open _root_.RaftLeaderImage in
+theorem linked_become_leader (th : Config n) (s : Snapshot n) (i : Server n)
+    (size : n < 2^63) :
+    letI := layout
+    GenericLace.Native.@ARCH@.encoding code = some bytes ∧
+    ∃ word : W,
+      (∀ (R : Mem 64 → Prop) (ra : Int64),
+        CallSpec code "raft_leader" ra
+          (fun t => @ABI@.Call 0 R ra t ∧
+            t.regs.@REG0@.toBitVec = encode (role s i) ∧
+            t.regs.@REG1@.toBitVec = .ofNat 64 (granted s i) ∧
+            t.regs.@REG2@.toBitVec = .ofNat 64 (servers th))
+          (fun t u => @ABI@.Ret 0 R ra t u ∧ RetU64 u word) (by decide)) ∧
+      decodeBecomeLeader th s i word = runBecomeLeader th s i := by
+  letI := layout
+  have g : granted s i < 2^63 := count_bound (Veil.FinmapLike.get s.votesGranted i) size
+  have a : servers th < 2^63 := count_bound th.Server size
+  have machine := RaftLeaderImage.correct (encode (role s i)) (.ofNat 64 (granted s i))
+    (.ofNat 64 (servers th)) (fits _ g) (fits _ a)
+  exact ⟨machine.1, _, machine.2, becomeLeader_correct th s i g a⟩
+
+open _root_.RaftClientImage in
+theorem linked_client (th : Config n) (s : Snapshot n) (i : Server n)
+    (current : requests s < 2^63) (limit : th.MaxClientRequests < 2^63) :
+    letI := layout
+    GenericLace.Native.@ARCH@.encoding code = some bytes ∧
+    ∃ word : W,
+      (∀ (R : Mem 64 → Prop) (ra : Int64),
+        CallSpec code "raft_client" ra
+          (fun t => @ABI@.Call 0 R ra t ∧
+            t.regs.@REG0@.toBitVec = encode (role s i) ∧
+            t.regs.@REG1@.toBitVec = countWord (requests s) ∧
+            t.regs.@REG2@.toBitVec = .ofNat 64 th.MaxClientRequests)
+          (fun t u => @ABI@.Ret 0 R ra t u ∧ RetU64 u word) (by decide)) ∧
+      clientDecode th s i word = clientExtracted th s i := by
+  letI := layout
+  have small : (countWord (requests s)).toNat < 2^63 := by rw [countWord_eq]; omega
+  have machine := RaftClientImage.correct (encode (role s i)) (countWord (requests s))
+    (.ofNat 64 th.MaxClientRequests) small (fits _ limit)
+  exact ⟨machine.1, _, machine.2, client_correct th s i (by omega)⟩
+
+open _root_.RaftConflictImage in
+/-- Checking all ordered pairs, including the diagonal, detects exactly
+the failures of the two safety invariants selected in Examples/TLA/Raft. -/
+theorem linked_conflict (th : Config n) (s : Snapshot n) (h : inBounds th s) :
+    letI := layout
+    GenericLace.Native.@ARCH@.encoding code = some bytes ∧
+    ∃ answers : Server n → Server n → W,
+      (∀ (i j : Server n) (R : Mem 64 → Prop) (ra : Int64),
+        CallSpec code "raft_conflict" ra
+          (fun t => @ABI@.Call 0 R ra t ∧
+            t.regs.@REG0@.toBitVec = encode (role s i) ∧
+            t.regs.@REG1@.toBitVec = (if i = j then 0 else encode (role s j)) ∧
+            t.regs.@REG2@.toBitVec = .ofNat 64 (term s i) ∧
+            t.regs.@REG3@.toBitVec = .ofNat 64 (term s j) ∧
+            t.regs.@REG4@.toBitVec = (if decrease s then 1 else 0))
+          (fun t u => @ABI@.Ret 0 R ra t u ∧ RetU64 u (answers i j)) (by decide)) ∧
+      ((∀ i j, answers i j = 0) ↔ oneLeader th s ∧ noDecrease th s) := by
+  letI := layout
+  refine ⟨encoded, checkPair s, ?_, conflict_correct th s h⟩
+  intro i j
+  exact (RaftConflictImage.correct (encode (role s i)) (if i = j then 0 else encode (role s j))
+    (.ofNat 64 (term s i)) (.ofNat 64 (term s j)) (if decrease s then 1 else 0)).2
+
+
+end Protocols.@ARCH@

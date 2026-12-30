@@ -1,0 +1,119 @@
+module
+
+public import Flush
+public import PassImage
+import Kraken.X64.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+public section
+
+namespace GenericLasso.Interned.X64
+
+open GenericLace.Native Lasso GenericLasso.Interned.Stack GenericLasso.Interned.Flush
+open Kraken.X64 Kraken.X64.SysV Kraken.X64.Stack Std.ExtHashMap PassImage
+
+set_option maxHeartbeats 1500000
+set_option maxRecDepth 8192
+
+local instance : Kraken.WellFormedLayout code := layout
+
+private def active (orig : MachineData) (p stop : W) (m : Mem 64) (s : MachineState) : Prop :=
+  s.pc = code.toExecutable.addrOf @pc:flush_loop+1@ ∧ s.data.dmem = m ∧
+  GenericLace.Native.X64.frame orig s.data ∧ s.data.regs.rdi.toBitVec = p ∧
+  s.data.regs.rsi.toBitVec = stop ∧ s.data.regs.rax.toBitVec = -1
+
+private def exiting (orig : MachineData) (m : Mem 64) (s : MachineState) : Prop :=
+  s.pc = code.toExecutable.addrOf @pc:flush_ret@ ∧ s.data.dmem = m ∧ GenericLace.Native.X64.frame orig s.data
+
+private theorem sub24 (x : W) :
+    BitVec.ofNat 64 ((18446744073709551592 + x.toNat) % 18446744073709551616) = x - 24 := by
+  rw [BitVec.sub_eq_add_neg, BitVec.add_comm]
+  apply BitVec.eq_of_toNat_eq
+  simp
+
+private theorem run (orig : MachineData) {p stop : W} {m out : Mem 64} (h : Sweep stop p m out) :
+    ∀ s, active orig p stop m s →
+      Eventually (step1 code.toExecutable) (exiting orig out) s := by
+  induction h with
+  | @done m =>
+    rintro ⟨a,pc⟩ ⟨hpc, hm, fr, hp, hs, _⟩
+    dsimp only at hpc hm hp hs
+    subst pc m
+    sym only => kstep 2; tactic =>
+    rename_i v _
+    simp only [show (v == BitVec.zero 64) = true by
+      simp (config := { zetaDelta := true }) [hp, hs, BitVec.zero], ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl, rfl, fr⟩
+  | @step p r old m out more slot dst next ih =>
+    rintro ⟨a,pc⟩ ⟨hpc, hm, fr, hp, hs, hd⟩
+    dsimp only at hpc hm hp hs hd
+    subst pc m
+    obtain ⟨_, src⟩ := slot
+    obtain ⟨_, cell⟩ := dst
+    sym only => kstep 2; tactic =>
+    rename_i v _
+    simp only [show (v == BitVec.zero 64) = false by
+      simp (config := { zetaDelta := true }) [hp, hs, BitVec.zero, BitVec.sub_eq_iff_eq_add, more], Bool.false_eq_true, ite_false]
+    sym only =>
+    kstep 2
+    case h_mem =>
+      tactic =>
+      simp (config := { zetaDelta := true }) [hp]
+      rw [sub24]
+      exact src
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    case h_mem =>
+      tactic =>
+      simp (config := { zetaDelta := true }) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+      exact cell
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    tactic =>
+    apply ih
+    refine ⟨rfl, ?_, fr, ?_, hs, hd⟩
+    · simp (config := { zetaDelta := true }) [hd, BitVec.ofInt_ofBytes_toBytes 64 8 rfl, write]
+    · simp (config := { zetaDelta := true }) [hp]
+
+/-- Every iteration of the linked loop follows a live slot's status pointer.
+The memory beyond the new end retains the exact original payload. -/
+theorem linked_flush {σ : Type u} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
+    (l : Layout σ) (domain : List σ) (aux : StreettAuxF σ) (pos : Nat)
+    (nd : domain.Nodup) (covers : aux.live.toList ⊆ domain) (bound : pos ≤ aux.live.size)
+    (small : aux.live.size * 24 < 2 ^ 64)
+    (hs : aux.liveSuccs.size = aux.live.size) (ho : aux.liveOpts.size = aux.live.size)
+    (R : Mem 64 → Prop) (ra : Int64) :
+    letI := layout
+    let out := liveFlush aux.live aux.liveIndex aux.dead pos
+    GenericLasso.Interned.X64.encoding code = some bytes ∧ out.1.size = pos ∧
+    CallSpec code "lasso_flush" ra
+      (fun a => SysV.Call 0 (region l domain (rows aux) aux.liveIndex aux.dead ⋆ R) ra a ∧
+        ArgU64 a (endAt l.live aux.live.size 24) ∧ a.regs.rsi.toBitVec = endAt l.live pos 24)
+      (fun a b => SysV.Ret 0 ((region l domain (remaining aux pos) out.2.1 out.2.2 ⋆
+        liveAt l (endAt l.live pos 24) ((rows aux).drop pos)) ⋆ R) ra a b)
+      (by decide) := by
+  refine ⟨encoded, liveFlush_size pos _ _ _ bound, ?_⟩
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro a ⟨⟨-, hdf, hmem⟩, hp, hb⟩
+  simp only [Owned.zero, emp_sep] at hmem
+  rw [sep_comm_l] at hmem
+  obtain ⟨m, sw, post⟩ := Flush.access nd covers bound small hs ho hmem
+  rw [separate l domain bound hs ho] at post
+  sym only => kstep 2; tactic =>
+  have fr : GenericLace.Native.X64.frame a a := by simp [GenericLace.Native.X64.frame, SavedRegs]
+  refine eventually_trans _ _ _ _ (run a sw _ ⟨rfl, rfl, fr, hp, hb, ?_⟩) ?_
+  · rfl
+  rintro ⟨b,pc⟩ ⟨hpc, hm, hsp, hdir, hregs⟩
+  dsimp only at hpc hm hsp hdir hregs
+  subst pc m
+  rw [sep_comm_l, ← hsp] at post
+  sym only => kstep 1; tactic =>
+  refine .done _ ⟨?_, ?_, hdir.trans hdf, hregs, ?_⟩
+  · rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]
+  · simp (config := { zetaDelta := true }) [hsp]
+  · simp only [Owned.zero, emp_sep, ← hsp]
+    exact Owned.intro post (Int.toBytes_length _ _)
+
+end GenericLasso.Interned.X64

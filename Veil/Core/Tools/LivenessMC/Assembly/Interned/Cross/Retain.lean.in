@@ -1,0 +1,125 @@
+module
+
+public import CrossBoundary
+public import RetainMemory
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Cross
+open GenericLace.Native Lasso GenericLasso.Interned.Cross
+open Loop Boundary
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap DijkstraImage
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+attribute [-simp] BitVec.toNat_sub BitVec.toInt_sub BitVec.toNat_add BitVec.toInt_add
+  BitVec.toNat_shiftLeft BitVec.toInt_shiftLeft in
+private theorem record {t : MachineData} {ra : Int64} {p f cap size edges labels : W}
+    {Q : Region} {s : MachineData} (inside : Inside t ra p f s)
+    (hc : cap.toNat < 2 ^ 63) (hs : size.toNat < 2 ^ 63) (space : ¬ cap < size)
+    (mem : Reply.Writes p f size edges labels cap s.dmem (spill s ⋆ (saveArea t ra p 1 f ⋆ Q))) :
+    Eventually (step1 code.toExecutable) (AtDispatch t ra p 1 f f Q)
+      ⟨s,code.toExecutable.addrOf @pc:cross_retain@⟩ := by
+  obtain ⟨⟨_,srcSize⟩,⟨_,srcCap⟩,⟨_,srcEdges⟩,⟨_,srcMarks⟩,⟨_,dstMarks⟩,⟨_,dstNext⟩,post⟩ := mem
+  have hp := inside.ctx
+  have hf := inside.top
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hf]; exact srcSize
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact srcCap
+  case h_len => exact Int.toBytes_length _ _
+  kstep @{2|3}@
+  tactic =>
+  rename_i v @FLAGS@
+  have full : @{v.msb|(v != 0)}@ = true ↔ cap < size := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact Retain.Row.@{sign|shifted}@ hc hs
+  simp only [full,space,ite_false]
+  have doubled : (size <<< 3) + (size <<< 3) = size <<< 4 := by
+    rw [← BitVec.mul_two,BitVec.shiftLeft_eq_mul_twoPow,BitVec.shiftLeft_eq_mul_twoPow,
+      BitVec.mul_assoc]
+    rfl
+  sym only =>
+  kstep 2
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact srcCap
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hf,hp,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact srcEdges
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+@{  tactic =>|}@
+@{  rename_i count|}@
+@{  have shift : count = 3 := rfl|}@
+@{  simp only [shift,show 3 < 64 by decide,show (3 == (0 : Nat)) = false by decide,|}@
+@{    show (3 == (1 : Nat)) = false by decide,Bool.false_eq_true,ite_true,ite_false]|}@
+@{  intro af oflag|}@
+@{  sym only =>|}@
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hf,hp,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact srcMarks
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hp,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact dstMarks
+  case h_len => exact Int.toBytes_length _ _
+  kstep 3
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hp,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    @{rw [BitVec.add_comm (size <<< 3) labels]|}@
+    exact dstNext
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨rfl,inside_iff.mpr ⟨inside.frame (by repeat' constructor),?_⟩⟩
+  simp (config := {zetaDelta := true}) [spill,hp,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,doubled]
+  @{rw [BitVec.add_comm (size <<< 3) labels,BitVec.add_comm (size <<< 4) edges]|}@
+  exact post
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [Inhabited σ]
+    {c : Search σ} {g : Graph σ} {a : DijkstraAux σ} {fs : List (Step σ)}
+    {t : MachineData} {ra : Int64} {R ext : Region} {q : σ} {ms : Std.HashSet Nat}
+
+theorem linked_retain (inv : Invariant c a fs) (size : (g.expand q).1.size ≤ c.d.degree)
+    (start : Entry t ra c.pass 1 (c.frame fs.length)
+      (c.response q (c.frame fs.length) a.live.size (used fs) (g.expand q) ⋆
+       (c.preserved g.count a fs q ms R ⋆ ext))) :
+    Eventually (step1 code.toExecutable)
+      (AtDispatch t ra c.pass 1 (c.frame fs.length) (c.frame fs.length)
+        (c.loop g.count (dijkstraPush a q ms).1
+          (g.frame q a.live.size (marksToBitmask ms) :: fs) (R ⋆ ext))) (entry t) := by
+  refine eventually_trans _ _ _ _ (linked_reply start) ?_
+  rintro ⟨u,pc⟩ ⟨hpc,active⟩
+  dsimp only at hpc active
+  subst pc
+  obtain ⟨inside,mem⟩ := inside_iff.mp active
+  have limit : c.capacity < 2 ^ 60 := c.d.edges
+  have room : used fs + (g.expand q).1.size ≤ c.capacity :=
+    Nat.le_trans (Nat.add_le_add_left size _) inv.room
+  rw [← sep_assoc] at mem
+  have writes := c.retain room mem
+  rw [sep_assoc] at writes
+  refine record inside ?_ ?_ ?_ writes
+  · rw [Search.free,BitVec.toNat_ofNat]
+    omega
+  · rw [BitVec.toNat_ofNat]
+    omega
+  · rw [BitVec.lt_def,Search.free,BitVec.toNat_ofNat,BitVec.toNat_ofNat]
+    omega
+
+#print axioms linked_retain
+end GenericLasso.Interned.@ARCH@.Cross

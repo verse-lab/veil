@@ -1,0 +1,111 @@
+module
+
+public import BoundaryStart
+public import ResumeMemory
+public import DispatchRetain
+public import FlushCaller
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@
+open GenericLasso.Interned.Boundary GenericLace.Native Lasso PassImage Flush Retain
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+/-- An expansion resumes at the capacity check. Overflow is a complete
+return, leaving the expansion uncommitted. Otherwise the new row has
+been retained when control reaches the DFS loop. -/
+theorem linked_expand (r : Row) (cap : r.capacity.toNat < 2^63) (size : r.size.toNat < 2^63)
+    (ra : Int64) (R : Mem 64 → Prop) :
+    encoding code = some bytes ∧
+    CallSpec code "lasso_pass"
+      (if r.capacity < r.size then ra else code.toExecutable.addrOf @pc:pass_dispatch@)
+      (fun t => @ABI@.Call 32 (header r.pass 1 r.frame ⋆ (r.before ⋆ R)) ra t ∧ ArgU64 t r.pass)
+      (fun t s => if r.capacity < r.size then
+          @ABI@.Ret 32 (header r.pass 4 r.frame ⋆ (r.before ⋆ R)) ra t s ∧ RetU64 s 4
+        else Active t ra r.pass 1 r.frame r.frame (r.after ⋆ R) s)
+      (by decide) := by
+  refine ⟨encoded, ?_⟩
+  have enter := (linked_entry ra r.pass 1 r.frame (r.before ⋆ R)).2
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at enter ⊢
+  intro t input
+  refine eventually_trans _ _ _ _ (enter t input) ?_
+  rintro ⟨s, pc⟩ ⟨hpc, active⟩
+  dsimp only at hpc active
+  subst pc
+  obtain ⟨hs, mem⟩ := inside_iff.mp active
+  let save := saveArea t ra r.pass 1 r.frame
+  let extra := spill s ⋆ (save ⋆ R)
+  have read : (r.before ⋆ extra) s.dmem := by
+    simpa only [extra, save, sep_assoc, sep_comm, sep_comm_l] using mem
+  have retain := (DispatchBlock.linked_retain r extra cap size).2
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at retain
+  refine eventually_trans _ _ _ _ (retain s ⟨hs.top, hs.ctx, read⟩) ?_
+  rintro ⟨u, pc⟩ ⟨hpc, out⟩
+  dsimp only at hpc out
+  obtain ⟨hu, updated⟩ := hs.afterNoCall out
+  have post : Active t ra r.pass 1 r.frame r.frame (r.result ⋆ R) u := by
+    refine inside_iff.mpr ⟨hu, ?_⟩
+    rw [hs.spill_eq hu]
+    simpa only [extra, save, sep_assoc, sep_comm, sep_comm_l] using updated
+  subst pc
+  by_cases full : r.capacity < r.size
+  · have leave := (linked_full t ra r.pass 1 r.frame r.frame (r.before ⋆ R)).2
+    rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at leave
+    simp only [Row.result, ite_eq_left full] at post ⊢
+    exact leave u post
+  · simp only [Row.result, ite_eq_right full] at post ⊢
+    exact .done _ ⟨rfl, post⟩
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
+
+/-- Retire the entire SCC suffix, restore the allocator and select the
+parent frame or next root. Works both for an in-call discard and for
+the continuation of a previously reported candidate. -/
+theorem linked_release (b : Pending σ) (v : b.Valid) (ra : Int64) (phase top : W)
+    (R : Mem 64 → Prop) (t s : MachineData)
+    (active : Active t ra b.pass phase top b.frame (b.before R) s) :
+    Eventually (step1 code.toExecutable)
+      (fun z => z.pc = afterFlush b.frame b.l.dfs ∧
+        Active t ra b.pass phase top b.top (b.after R) z.data)
+      ⟨s, code.toExecutable.addrOf @pc:pass_flush@⟩ := by
+  obtain ⟨hs, mem⟩ := inside_iff.mp active
+  let save := saveArea t ra b.pass phase top
+  have flush := (linked_flush_call b.l b.domain b.aux b.pos v.nd v.covers v.bound v.small
+    v.succs v.opts b.pass b.frame b.l.dfs b.current b.saved (save ⋆ R)).2
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at flush
+  refine eventually_weaken _ _ _ _ ?_ (flush s (hs.ready ⟨hs.ctx, hs.top, ?_⟩))
+  · rintro ⟨u, pc⟩ ⟨hpc, rewound, updated⟩
+    dsimp only at rewound updated
+    have hu : Inside t ra b.pass b.top u := hs.rewind rewound
+    refine ⟨hpc, inside_iff.mpr ⟨hu, ?_⟩⟩
+    dsimp only
+    rw [hs.spill_eq hu]
+    simpa only [Pending.after, save, spill, emp_sep, sep_assoc, sep_comm, sep_comm_l] using updated
+  · simpa only [Pending.before, save, spill, emp_sep, sep_assoc, sep_comm, sep_comm_l] using mem
+
+/-- Resume a pending candidate from the public ABI. All released rows
+remain available as caller-owned storage in the postcondition. -/
+theorem linked_pending (b : Pending σ) (v : b.Valid) (ra : Int64) (R : Mem 64 → Prop) :
+    encoding code = some bytes ∧
+    CallSpec code "lasso_pass" (afterFlush b.frame b.l.dfs)
+      (fun t => @ABI@.Call 32 (header b.pass 2 b.frame ⋆ b.before R) ra t ∧ ArgU64 t b.pass)
+      (fun t s => Active t ra b.pass 2 b.frame b.top (b.after R) s)
+      (by decide) := by
+  refine ⟨encoded, ?_⟩
+  have enter := (linked_entry ra b.pass 2 b.frame (b.before R)).2
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at enter ⊢
+  intro t input
+  refine eventually_trans _ _ _ _ (enter t input) ?_
+  rintro ⟨s, pc⟩ ⟨hpc, active⟩
+  dsimp only at hpc active
+  subst pc
+  exact linked_release b v ra 2 b.frame R t s active
+
+#print axioms linked_expand
+#print axioms linked_pending
+end GenericLasso.Interned.@ARCH@

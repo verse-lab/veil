@@ -1,0 +1,250 @@
+module
+
+public import WitnessWalker
+public import PathImage
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Validate
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+namespace Walk
+open GenericLace.Native.@ARCH@ (frame)
+
+def exitPC : Status → Nat
+ | .invalid => @pc:validate_bad@
+ | .ask => @pc:validate_ask@
+ | .done => @pc:validate_done@
+
+def Exit (orig : MachineData) (c : W) (x : Walker × Status) (R : Region) (s : MachineState) :=
+  s.pc = code.toExecutable.addrOf (exitPC x.2) ∧ frame orig s.data ∧
+  (x.1.atMem c ⋆ R) s.data.dmem
+
+def Pair (orig : MachineData) (c : W) (x : Walker) (R : Region) (dst : W) (s : MachineState) :=
+  s.pc = code.toExecutable.addrOf @pc:validate_pair@ ∧ frame orig s.data ∧
+  (x.atMem c ⋆ R) s.data.dmem ∧ s.data.regs.@ARG@.toBitVec = c ∧
+  s.data.regs.@{r10|X6}@.toBitVec = x.cur.head + 8 ∧
+  s.data.regs.@{rax|X8}@.toBitVec = dst
+
+private theorem pair (orig : MachineData) (c : W) (x : Walker) (R : Region) (dst : W) :
+    ∀ s, Pair orig c x R dst s →
+      Eventually (step1 code.toExecutable) (Exit orig c (x.advance dst,.ask) R) s := by
+  rintro ⟨u,pc⟩ ⟨hpc,fr,mem,hc,hp,hd⟩
+  dsimp only at hpc mem hc hp hd
+  subst pc
+  rw [Walker.atMem,sep_assoc] at mem
+  obtain ⟨_,atHead⟩ := (Cursor.read mem).1
+  have move := Cursor.setHead (x.cur.head+8) mem
+  obtain ⟨_,atProbe⟩ := (Cursor.read move).2.2.2
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hc];exact atHead
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hc,hp,-BitVec.toInt_add];exact atProbe
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨rfl,fr,?_⟩
+  rw [Walker.atMem,sep_assoc]
+  simp (config := {zetaDelta := true}) [hc,hp,hd,-BitVec.toInt_add]
+  have final := Cursor.setProbe dst move
+  simp only [Walker.advance] at final ⊢
+  exact final
+
+def Next (orig : MachineData) (c : W) (x : Walker) (R : Region) (s : MachineState) :=
+  s.pc = code.toExecutable.addrOf @pc:validate_next@ ∧ frame orig s.data ∧
+  (x.atMem c ⋆ R) s.data.dmem ∧ s.data.regs.@ARG@.toBitVec = c
+
+private theorem advance (orig : MachineData) (c : W) (x : Walker) (R : Region) (dst : W)
+    (neighbor : x.Neighbor dst R) :
+    ∀ s, Next orig c x R s →
+      Eventually (step1 code.toExecutable) (Exit orig c (x.next dst) R) s := by
+  rintro ⟨u,pc⟩ ⟨hpc,fr,mem,hc⟩
+  dsimp only at hpc mem hc
+  subst pc
+  have h := mem
+  rw [Walker.atMem,sep_assoc] at h
+  obtain ⟨⟨_,head⟩,⟨_,stop⟩,⟨_,close⟩,_⟩ := Cursor.read h
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hc];exact head
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hc];exact stop
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i v @FLAGS@
+  have exhausted : (v == @ZERO@) = true ↔ x.cur.head = x.cur.stop := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      @{BitVec.sub_eq_iff_eq_add,BitVec.zero|BitVec.xor_eq_zero_iff}@]
+  by_cases empty : x.cur.head = x.cur.stop
+  · simp only [exhausted,empty,Walker.next,ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,fr,mem⟩
+  simp only [exhausted,empty,Walker.next,ite_false]
+  sym only => kstep 3; tactic =>
+  rename_i v @FLAGS@
+  have endp : (v == @ZERO@) = true ↔ x.cur.head+8 = x.cur.stop := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      @{BitVec.sub_eq_iff_eq_add,BitVec.zero,-BitVec.toNat_add,BitVec.add_comm 8#64|BitVec.xor_eq_zero_iff}@]
+  by_cases last : x.cur.head+8 = x.cur.stop
+  · simp only [endp,last,ite_true]
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hc];exact close
+    case h_len => exact Int.toBytes_length _ _
+    kstep @{2|1}@
+    tactic =>
+    rename_i v @FLAGS@
+    have nul : (v == @ZERO@) = true ↔ x.cur.tail = 0 := by
+      simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl@BV@]
+    by_cases none : x.cur.tail = 0
+    · simp only [nul,none,ite_true]
+      sym only => kstep 0; tactic =>
+      exact .done _ ⟨rfl,fr,mem⟩
+    simp only [nul,none,ite_false]
+    sym only => kstep 0; tactic =>
+    apply pair orig c x R x.cur.tail
+    refine ⟨rfl,fr,mem,hc,?_,?_⟩
+    all_goals simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl@{,-BitVec.toNat_add,BitVec.add_comm 8#64|}@]
+  simp only [endp,last,ite_false]
+  obtain ⟨_,succ⟩ := Walker.read_next mem neighbor empty last
+  sym only =>
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,-BitVec.toInt_add@{,-BitVec.toNat_add,BitVec.add_comm 8#64|}@]
+    exact succ
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  tactic =>
+  apply pair orig c x R dst
+  refine ⟨rfl,fr,mem,hc,?_,?_⟩
+  all_goals simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl@{,-BitVec.toNat_add,BitVec.add_comm 8#64|}@]
+
+private theorem finish (t : MachineData) (c : W) (x : Walker) (ev : Status) (R : Region) (ra : Int64)
+    {body : Region} (good : @ABI@.Call 0 body ra t) :
+    ∀ s, Exit t c (x,ev) (@{(Eq ((Int.toBytes 8 ra.toBitVec.toInt).At t.regs.rsp.toBitVec) ⋆ R)|R}@) s →
+      Eventually (step1 code.toExecutable)
+        (fun z => z.pc = ra ∧ @ABI@.Ret 0 (x.atMem c ⋆ R) ra t z.data ∧ RetU64 z.data ev.word) s := by
+  obtain ⟨-,@{hdf|hlr}@,-⟩ := good
+  rintro ⟨u,pc⟩ ⟨hpc,hsp,mem⟩
+  dsimp only at hpc mem hsp
+  subst pc
+  obtain ⟨@{sp,df,saved|sp,lr,saved}@⟩ := hsp
+  @{rw [sep_comm_l, ←sp] at mem|}@
+  cases ev <;> simp only [exitPC]
+  all_goals
+    sym only => kstep 2; tactic =>
+    refine .done _ ⟨?_,⟨?_,@{df.trans hdf,saved|saved}@,?_⟩,?_⟩
+    · @{rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]|simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, lr, hlr]; exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])}@
+    · @{simp (config := {zetaDelta := true}) [sp]|exact congrArg UInt64.toBitVec sp}@
+    · simp only [Owned.zero,emp_sep@{,←sp|}@]
+      @{exact Owned.intro mem (Int.toBytes_length _ _)|exact mem}@
+    · simp (config := {zetaDelta := true}) [Status.word]
+
+def args (t : MachineData) (c : W) (a : Answer) :=
+  ArgU64 t c ∧ t.regs.@LEN@.toBitVec = .ofNat 64 a.present.toNat ∧
+  t.regs.@LOW@.toBitVec = .ofNat 64 a.admitted.toNat ∧ t.regs.@ALIVE@.toBitVec = a.edge.property ∧
+  t.regs.@{r8|X4}@.toBitVec = a.edge.alive ∧ t.regs.@{r9|X5}@.toBitVec = a.edge.seen
+
+private theorem run (c : W) (x : Walker) (a : Answer) (R : Region) (dst : W)
+    (neighbor : x.Neighbor dst R) (t : MachineData)
+    (input : args t c a) (mem : (x.atMem c ⋆ R) t.dmem) :
+    Eventually (step1 code.toExecutable) (Exit t c (x.step a dst) R)
+      ⟨t,code.toExecutable.addrOf @pc:lasso_validate@⟩ := by
+  obtain ⟨hc,hp,ha,h₁,h₂,h₃⟩ := input
+  have fr : frame t t := by simp [frame,SavedRegs]
+  sym only => kstep 2; tactic =>
+  rename_i v @FLAGS@
+  have blocked : (v == @ZERO@) = true ↔ ¬ (a.present && a.admitted) = true := by
+    cases ea : a.present <;> cases eb : a.admitted <;>
+      simp (config := {zetaDelta := true}) [hp,ha,ea,eb@BV@]
+  by_cases ok : (a.present && a.admitted) = true
+  case neg =>
+    simp only [blocked,ok,Walker.step]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,fr,mem⟩
+  simp only [blocked,ok,not_true_eq_false,ite_false,Walker.step,ite_true]
+  rw [Walker.atMem,sep_assoc,sep_comm_l] at mem
+  let y := x.tally.add a.edge
+  have h := Summary.setProperty y.property mem
+  have k := Summary.setAlive y.alive h
+  have l := Summary.setSeen y.seen k
+  obtain ⟨_,prop⟩ := (Summary.read mem).1
+  obtain ⟨_,alive⟩ := (Summary.read h).2.1
+  obtain ⟨_,seen⟩ := (Summary.read k).2.2
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hc];exact prop
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hc];exact prop
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hc,h₁,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,-BitVec.toInt_or,-BitVec.toInt_and]
+    simp [y,Summary.add,BitVec.add_assoc,-BitVec.toInt_or,-BitVec.toInt_and] at alive
+    exact alive
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hc,h₁,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,-BitVec.toInt_or,-BitVec.toInt_and]
+    simp [y,Summary.add,BitVec.add_assoc,-BitVec.toInt_or,-BitVec.toInt_and] at alive
+    exact alive
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hc,h₁,h₂,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,-BitVec.toInt_or,-BitVec.toInt_and]
+    simp [y,Summary.add,BitVec.add_assoc,-BitVec.toInt_or,-BitVec.toInt_and] at seen
+    exact seen
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hc,h₁,h₂,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,-BitVec.toInt_or,-BitVec.toInt_and]
+    simp [y,Summary.add,BitVec.add_assoc,-BitVec.toInt_or,-BitVec.toInt_and] at seen
+    exact seen
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  apply advance t c (x.merge a) R dst neighbor
+  refine ⟨rfl,fr,?_,hc⟩
+  rw [Walker.atMem,sep_assoc,sep_comm_l]
+  simp (config := {zetaDelta := true}) [hc,h₁,h₂,h₃,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,-BitVec.toInt_or,-BitVec.toInt_and]
+  simp [y,Walker.merge,Summary.add,BitVec.add_assoc,-BitVec.toInt_or,-BitVec.toInt_and] at l ⊢
+  exact l
+
+end Walk
+
+theorem linked_validate (c : W) (x : Walker) (a : Answer) (R : Region) (dst : W)
+    (neighbor : x.Neighbor dst R) (ra : Int64) :
+    let out := x.step a dst
+    encoding code = some bytes ∧
+    CallSpec code "lasso_validate" ra
+      (fun t => @ABI@.Call 0 (x.atMem c ⋆ R) ra t ∧ Walk.args t c a)
+      (fun t u => @ABI@.Ret 0 (out.1.atMem c ⋆ R) ra t u ∧ RetU64 u out.2.word) (by decide) := by
+  intro out
+  refine ⟨encoded,?_⟩
+  rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro t ⟨call,args⟩
+  have mem := call.2.2
+  simp only [Owned.zero,emp_sep] at mem
+  @{rw [sep_comm_l] at mem|}@
+  @{have next : x.Neighbor dst (Eq ((Int.toBytes 8 ra.toBitVec.toInt).At t.regs.rsp.toBitVec) ⋆ R) := by|have next := neighbor}@
+  @{  intro open' two|}@
+  @{  obtain ⟨T,eq⟩ := neighbor open' two|}@
+  @{  exact ⟨_,by rw [eq,sep_comm_l]⟩|}@
+  exact eventually_trans _ _ _ _ (Walk.run c x a _ dst next t args mem)
+    (Walk.finish t c out.1 out.2 R ra call)
+
+end GenericLasso.Interned.@ARCH@.Path

@@ -1,0 +1,80 @@
+module
+
+public import NativeSeed
+public import Handoff
+import all Veil.Core.Tools.LivenessMC.LivenessMC
+import Lean
+
+/-! The interned Lasso implementation, instantiated at all symbol
+addresses of a single ELF. The model and ABI adapter may be any
+additional Kraken program preserving that layout. -/
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Native
+open GenericLace.Native Lasso Lasso.InternNat GenericLasso.Interned.Outer
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Veil Veil.LivenessMC
+
+set_option maxHeartbeats 8000000
+set_option maxRecDepth 32768
+attribute [local instance] DriveImage.layout BranchImage.layout PathImage.layout
+  CombinedImage.layout HandoffImage.layout
+
+variable {image : Executable}
+
+theorem search_in (embed : Embedded HandoffImage.code.toExecutable image) :
+    Embedded DriveImage.code.toExecutable image :=
+  fun post s h => embed post s (Linked.embed_combined post s (Linked.embed_search post s h))
+
+theorem path_in (embed : Embedded HandoffImage.code.toExecutable image) :
+    Embedded PathImage.code.toExecutable image :=
+  fun post s h => embed post s (Linked.embed_combined post s (Linked.embed_path post s h))
+
+theorem branch_in (embed : Embedded HandoffImage.code.toExecutable image) :
+    Embedded BranchImage.code.toExecutable image :=
+  fun post s h => embed post s (Linked.embed_combined post s (Linked.embed_branch post s h))
+
+variable {ρ σ l : Type} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
+    [Inhabited σ] [BEq l] [Hashable l] {th : ρ}
+    (sys : EnumerableTransitionSystem ρ (List ρ) σ (List σ) Int l (Transitions l Int σ) th)
+    (p : LivenessProperty ρ σ l) (out : Output σ) (s : MachineState)
+
+/-- From the empty interner to the public exit. The only route choice
+here is the same syntactic test Lasso uses before calling checkNat. -/
+theorem interned (embed : Embedded HandoffImage.code.toExecutable image)
+    (route : pruneApplicableNat p.isEdgeAtom p.φ = true)
+    (input : Start out image (sysStepOf sys p th) p.φ sys.initStates s) :
+    Eventually (step1 image) (fun z =>
+      z.pc = out.exit ∧ readResult out z = some (checkFairInterned sys p)) s :=
+  run_interned (search_in embed) (path_in embed) (branch_in embed) route input
+
+variable (model : Program) [layout : Kraken.WellFormedLayout (HandoffImage.code ++ model)]
+
+theorem linked (same : layout.take HandoffImage.code = HandoffImage.layout) :
+    Embedded HandoffImage.code.toExecutable (HandoffImage.code ++ model).toExecutable := by
+  intro post z run
+  apply Eventually.append_left HandoffImage.code model (by decide +kernel)
+  rw [same]
+  exact run
+
+theorem binary_interned (same : layout.take HandoffImage.code = HandoffImage.layout)
+    (route : pruneApplicableNat p.isEdgeAtom p.φ = true)
+    (input : Start out (HandoffImage.code ++ model).toExecutable
+      (sysStepOf sys p th) p.φ sys.initStates s)
+    (finite : FiniteReach sys.initStates (LSys.targets (sysStepsLabelled sys (edgeLabelling p)))) :
+    encoding HandoffImage.code = some HandoffImage.bytes ∧
+    Eventually (step1 (HandoffImage.code ++ model).toExecutable) (fun z =>
+      z.pc = out.exit ∧ ∃ answer, readResult out z = some answer ∧
+        answer = checkFairInterned sys p ∧ Correct sys p answer) s := by
+  refine ⟨HandoffImage.encoded,?_⟩
+  refine eventually_weaken _ _ _ _ ?_ (interned sys p out s (linked model same) route input)
+  exact fun z hz => ⟨hz.1,_,hz.2,rfl,correct sys p finite⟩
+
+open Lean in
+run_meta do
+  for decl in [``interned,``binary_interned] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Native

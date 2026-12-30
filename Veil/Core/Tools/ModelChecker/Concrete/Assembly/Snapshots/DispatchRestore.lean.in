@@ -1,0 +1,113 @@
+module
+
+public import InternTable
+public import Code@ISA@
+import Kraken.@CPU@.Parser
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLace.Native.Snapshots.@ISA@.Dispatch
+open GenericLace.Native.@ISA@
+open Kraken.@CPU@ Kraken.@CPU@.Parser Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+def bridge : Program := ⸨prog|
+@WRAPPER@⸩
+
+variable (model : Program) [Kraken.WellFormedLayout (prog (bridge ++ model))]
+
+local notation "image" => prog (bridge ++ model)
+
+/-- The only reserved register and the ABI-preserved context while
+the wrapper is active. Calls may freely clobber all volatile registers. -/
+def Active (orig t : MachineData) (p : W) : Prop :=
+  @{t.regs.rsp.toBitVec = orig.regs.rsp.toBitVec - 8 ∧ t.df = orig.df ∧
+  t.regs.rbx = orig.regs.rbx ∧ t.regs.rbp = orig.regs.rbp ∧
+  t.regs.r12 = orig.regs.r12 ∧ t.regs.r13 = orig.regs.r13 ∧
+  t.regs.r14 = orig.regs.r14 ∧ t.regs.r15.toBitVec = p|t.regs.SP = orig.regs.SP ∧
+  t.regs.X19 = orig.regs.X19 ∧ t.regs.X20 = orig.regs.X20 ∧
+  t.regs.X21 = orig.regs.X21 ∧ t.regs.X22 = orig.regs.X22 ∧
+  t.regs.X23 = orig.regs.X23 ∧ t.regs.X24 = orig.regs.X24 ∧
+  t.regs.X25 = orig.regs.X25 ∧ t.regs.X26 = orig.regs.X26 ∧
+  t.regs.X27 = orig.regs.X27 ∧ t.regs.X29 = orig.regs.X29 ∧ t.regs.X28.toBitVec = p}@
+
+structure Saved (orig : MachineData) (p : W) (v : V) (k i : W) (m : Mem 64) : Prop where
+  fuel : Cell p v.fuel m
+  head : Cell (p+8) v.head m
+  base : Cell (p+16) v.base m
+  tail : Cell (p+24) v.tail m
+  count : Cell (p+32) v.count m
+  key : Cell (p+40) k m
+  index : Cell (p+48) i m
+  prev : Cell (p+56) orig.regs.@{r15|X28}@.toBitVec m@{|
+  link : Cell (p+64) orig.regs.X30.toBitVec m}@
+
+theorem restore {orig t : MachineData} {p k i answer : W} {v : V}
+    (active : Active orig t p) (saved : Saved orig p v k i t.dmem)
+    (ret : t.regs.@{rax|X7}@.toBitVec = answer) :
+    Eventually (step1 (image).toExecutable)
+      ((driver (bridge ++ model) orig).accept v k i answer t.dmem)
+      ⟨t,(image).toExecutable.addrOf @pc:model_restore@⟩ := by
+  obtain ⟨⟨_,h0⟩,⟨_,h1⟩,⟨_,h2⟩,⟨_,h3⟩,⟨_,h4⟩,⟨_,h5⟩,⟨_,h6⟩,⟨_,h7⟩@{|,⟨_,h8⟩}@⟩ := saved
+  obtain ⟨@{sp,df,b,bp,c,d,e,hp|sp,a,b,c,d,e,f,g,h,j,l,hp}@⟩ := active
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact h0
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact h1
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact h2
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact h3
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact h4
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact h5
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact h6
+  case h_len => exact Int.toBytes_length _ _
+@{|  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact h8
+  case h_len => exact Int.toBytes_length _ _
+}@  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact h7
+  case h_len => exact Int.toBytes_length _ _
+  kstep @{2|1}@
+  tactic =>
+  refine .done _ ⟨rfl,rfl,?_,⟨?_,?_,?_,?_,?_⟩,?_,?_,ret⟩
+@{  · refine ⟨?_,df,b,bp,c,d,e,?_⟩
+    · apply UInt64.toBitVec_inj.mp
+      simp (config := {zetaDelta := true})
+      rw [sp,BitVec.add_comm]
+      exact BitVec.sub_add_cancel _ _
+    · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]|}@
+  all_goals simp (config := {zetaDelta := true}) [@{|frame,SavedRegs,}@BitVec.ofInt_ofBytes_toBytes 64 8 rfl, *]
+
+theorem done {orig t : MachineData} {p k i : W} {v : V}
+    (active : Active orig t p) (saved : Saved orig p v k i t.dmem) :
+    Eventually (step1 (image).toExecutable)
+      ((driver (bridge ++ model) orig).accept v k i 0 t.dmem)
+      ⟨t,(image).toExecutable.addrOf @pc:model_done@⟩ := by
+  sym only => kstep 2; tactic =>
+  exact restore model (t := {t with regs.@{rax|X7}@ := 0}) active saved rfl
+
+theorem bad {orig t : MachineData} {p k i : W} {v : V}
+    (active : Active orig t p) (saved : Saved orig p v k i t.dmem) :
+    Eventually (step1 (image).toExecutable)
+      ((driver (bridge ++ model) orig).accept v k i 1 t.dmem)
+      ⟨t,(image).toExecutable.addrOf @pc:model_bad@⟩ := by
+  sym only => kstep 2; tactic =>
+  exact restore model (t := {t with regs.@{rax|X7}@ := 1}) active saved rfl
+
+end GenericLace.Native.Snapshots.@ISA@.Dispatch

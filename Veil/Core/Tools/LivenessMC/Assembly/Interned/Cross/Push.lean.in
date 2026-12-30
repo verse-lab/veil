@@ -1,0 +1,109 @@
+module
+
+public import PushMemory
+public import DijkstraImage
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Cross
+open GenericLace.Native Lasso GenericLasso.Interned.Cross GenericLasso.Interned.Stack
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap DijkstraImage
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+theorem linked_push {σ : Type u} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
+    (c : Search σ) (aux : DijkstraAux σ) (q : σ) (marks : Std.HashSet Nat)
+    (d : W) (v : Spare) (hq : q ∈ c.d.keys) (fresh : dijkstraGetStatus aux q = .unknown)
+    (R : Mem 64 → Prop) (ra : Int64) :
+    let p := c.slot aux.live.size
+    CallSpec code "lasso_cross_push" ra
+      (fun a => @ABI@.Call 0 (c.states aux ⋆ (v.atSlots p d ⋆ R)) ra a ∧
+        ArgU64 a p ∧ a.regs.@LEN@.toBitVec = d ∧ a.regs.@LOW@.toBitVec = c.ptr q ∧
+        a.regs.@ALIVE@.toBitVec = BitVec.ofNat 64 aux.live.size)
+      (fun a b => @ABI@.Ret 0 (c.states (dijkstraPush aux q marks).1 ⋆
+        ((liveSlot p (c.ptr q) 0 0 ⋆ dfsSlot d (.ofNat 64 aux.live.size) 0) ⋆ R)) ra a b ∧
+        RetU64 b (BitVec.ofNat 64 aux.live.size))
+      (by decide) := by
+  intro p
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro a ⟨⟨-, @{hdf|hlr}@, hmem⟩, hp, hd, hr, hn⟩
+  simp only [Owned.zero, emp_sep] at hmem
+  @{rw [sep_comm_l,sep_comm_l _ (v.atSlots _ _)] at hmem|}@
+  have effects := c.push_writes (v := v) marks hq fresh hmem
+  simp only [Writes] at effects
+  obtain ⟨⟨_, s₁⟩, ⟨_, s₂⟩, ⟨_, s₃⟩, ⟨_, s₄⟩, ⟨_, s₅⟩, ⟨_, s₆⟩, post⟩ := effects
+  @{rw [sep_comm_l _ (wordAt _ _),sep_comm_l _ (wordAt _ _)] at post|}@
+  @{have size_eq : BitVec.ofNat 64 ((1 + aux.live.size) % 18446744073709551616) =|}@
+      @{BitVec.ofNat 64 aux.live.size + 1 := by|}@
+    @{apply BitVec.eq_of_toNat_eq|}@
+    @{simp [Nat.add_comm]|}@
+  sym only =>
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hp]
+    exact s₁
+  case h_len => exact Int.toBytes_length _ _
+@{  kstep 2|}@
+@{|  kstep 1}@
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hp, hr]
+    exact s₂
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hp, hr]
+    exact s₃
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hp, hr, hd]
+    exact s₄
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hp, hr, hd, hn]
+    exact s₅
+  case h_len => exact Int.toBytes_length _ _
+@{  kstep 3|}@
+@{|  kstep 2}@
+  case h_mem =>
+    tactic =>
+    simp (config := { zetaDelta := true }) [hp, hr, hd, hn]
+    exact s₆
+  case h_len => exact Int.toBytes_length _ _
+@{  kstep 1|}@
+@{  case h_mem =>|}@
+@{    tactic =>|}@
+@{    simp (config := { zetaDelta := true }) [hp, hr, hd, hn]|}@
+@{    rw [size_eq]|}@
+@{|  kstep 2}@
+@{|  tactic =>}@
+@{|  refine .done _ ⟨?_, ⟨rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_⟩, ?_⟩}@
+@{|  · simp (config := { zetaDelta := true }) only [BitVec.extractLsb'_eq_self]}@
+@{|    rw [hlr]}@
+@{|    exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])}@
+@{|  · simp (config := { zetaDelta := true }) [Owned.zero, emp_sep, hp, hr, hd, hn]}@
+@{|    simp at post}@
+    exact post
+@{  case h_len => exact Int.toBytes_length _ _|}@
+@{  kstep 0|}@
+@{  tactic =>|}@
+@{  refine .done _ ⟨?_, ⟨?_, hdf, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_⟩, hn⟩|}@
+@{  · rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]|}@
+@{  · simp (config := { zetaDelta := true })|}@
+@{  · simp (config := { zetaDelta := true }) [Owned.zero, emp_sep, hp, hr, hd, hn]|}@
+@{    rw [size_eq]|}@
+@{    exact Owned.intro post (Int.toBytes_length _ _)|}@
+@{|  · simp (config := { zetaDelta := true }) [hn]}@
+
+end GenericLasso.Interned.@ARCH@.Cross

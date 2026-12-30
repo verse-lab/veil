@@ -1,0 +1,129 @@
+module
+
+public import NativeRead
+public import OuterFair
+import all Lasso.InternNat.Check
+import all Kraken.Separation
+import Kraken.@CPU@.Sep
+import Lean
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Native
+open GenericLace.Native Lasso Lasso.InternNat GenericLasso.Interned.Outer
+open GenericLasso.Interned.Path.Validate (Job vectors)
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 16384
+
+variable {σ : Type} [BEq σ] [Hashable σ] (out : Output σ)
+
+/-- At the public exit, the first two return registers contain status
+and count. A witness is read via the two pointer ranges in the report
+and the anchor slot in the builder. IDs index the reverse state table. -/
+def readResult (z : MachineState) : Option (EmptinessResult (σ × Nat)) :=
+  let code := z.data.regs.@{rax|X0}@.toBitVec
+  let m := z.data.dmem
+  if code = 0 then some (.empty z.data.regs.@SND@.toBitVec.toNat)
+  else if code = 1 then do
+    let stem ← span out m (out.report+24) (out.report+40)
+    let anchor ← vertex out m out.anchor
+    let loop ← span out m (out.report+48) (out.report+56)
+    let s ← stem.mapM (resolve out m)
+    let l ← (anchor :: loop).mapM (resolve out m)
+    return .nonEmpty s l
+  else none
+
+variable {out} {m : Mem 64}
+
+theorem resolve_list {t : IdTable σ} {vs : List Vertex} {ys : List (σ × Nat)}
+    {R : Mem 64 → Prop} (domain : t.states.toList ⊆ out.pool.domain)
+    (mem : (out.pool.memory t ⋆ R) m) (dec : vs.mapM t.decode? = some ys) :
+    vs.mapM (resolve out m) = some ys := by
+  induction vs generalizing ys with
+  | nil => exact dec
+  | cons v vs ih =>
+    rw [List.mapM_cons] at dec ⊢
+    cases hv : t.decode? v with
+    | none => simp [hv] at dec
+    | some x =>
+      cases hx : vs.mapM t.decode? with
+      | none => simp [hv,hx] at dec
+      | some xs =>
+        rw [resolve_read domain mem hv,ih hx]
+        rwa [hv,hx] at dec
+
+theorem read_payload {j : Report} {R : Mem 64 → Prop}
+    (valid : ∀ v ∈ j.stem ++ j.s.anchor :: j.loop, out.read (j.ptr v) = some v)
+    (small : j.stem.length < 2 ^ 60) (short : j.loop.length < 2 ^ 60)
+    (mem : ((j.paths out.report ⋆ (wordAt out.anchor (j.ptr j.s.anchor) ⋆ j.arrays)) ⋆ R) m) :
+    span out m (out.report+24) (out.report+40) = some j.stem ∧
+    vertex out m out.anchor = some j.s.anchor ∧
+    span out m (out.report+48) (out.report+56) = some j.loop := by
+  simp only [Job.paths, Job.arrays, vectors, sep_assoc] at mem
+  repeat rw [sep_comm_l _ (wordAt out.anchor _)] at mem
+  have anchor : vertex out m out.anchor = some j.s.anchor := by
+    rw [vertex, load_cell (v := j.ptr j.s.anchor) ⟨_,mem⟩]
+    exact valid _ (List.mem_append_right _ List.mem_cons_self)
+  refine ⟨?_,anchor,?_⟩
+  · apply span_read (ptr := j.ptr) (p := j.src) (R := _) _ _ small
+      (fun v h => valid v (List.mem_append_left _ h))
+    · repeat rw [sep_comm_l _ (wordsAt j.src _)] at mem
+      exact mem
+    · repeat rw [sep_comm_l _ (wordAt (out.report+24) _)] at mem
+      exact ⟨_,mem⟩
+    · repeat rw [sep_comm_l _ (wordAt (out.report+40) _)] at mem
+      exact ⟨_,mem⟩
+  · apply span_read (ptr := j.ptr) (p := j.dst) (R := _) _ _ short
+      (fun v h => valid v (List.mem_append_right _ (List.mem_cons_of_mem _ h)))
+    · repeat rw [sep_comm_l _ (wordsAt j.dst _)] at mem
+      exact mem
+    · repeat rw [sep_comm_l _ (wordAt (out.report+48) _)] at mem
+      exact ⟨_,mem⟩
+    · repeat rw [sep_comm_l _ (wordAt (out.report+56) _)] at mem
+      exact ⟨_,mem⟩
+
+theorem read_result {o : Outcome} {last : St (IdTable σ)} {z : MachineState}
+    {answer : EmptinessResult (σ × Nat)}
+    (ret : Returned out o last z) (dec : decode last.table o = some answer) :
+    z.pc = out.exit ∧ readResult out z = some answer := by
+  obtain ⟨total,t,P,R,fit,count,pack,domain,pc,⟨_,@DF@ _,mem⟩,code,number⟩ := ret
+  refine ⟨pc,?_⟩
+  unfold RetU64 at code
+  rw [readResult]
+  rw [code]
+  cases o with
+  | fallback => contradiction
+  | empty n =>
+    have eq := count n rfl
+    subst n
+    rw [number, BitVec.toNat_ofNat, Nat.mod_eq_of_lt fit]
+    exact dec
+  | found stem loop =>
+    obtain ⟨j,rfl,rfl,valid,small,short,rfl⟩ := pack
+    repeat rw [sep_comm_l _ (out.pool.memory _)] at mem
+    have read := fun {vs : List Vertex} {ys : List (σ × Nat)} =>
+      @resolve_list σ _ _ out z.data.dmem last.table vs ys _ (domain _ _ rfl) mem
+    repeat rw [sep_comm_l _ (j.paths _ ⋆ _)] at mem
+    obtain ⟨hs,ha,hl⟩ := read_payload valid small short mem
+    dsimp only [decode] at dec
+    cases ds : j.stem.mapM last.table.decode? with
+    | none => simp [ds] at dec
+    | some states =>
+      cases dl : (j.s.anchor :: j.loop).mapM last.table.decode? with
+      | none => rw [ds,dl] at dec; contradiction
+      | some cycle =>
+        rw [ds,dl] at dec
+        simp only [status,show (1:W) ≠ 0 from by decide, ite_false,ite_true,hs,ha,hl,
+          Option.bind_eq_bind,Option.bind,read ds,read dl]
+        exact dec
+
+open Lean in
+run_meta do
+  let used ← collectAxioms ``read_result
+  unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+    throwError "Unexpected axioms in read_result: {used}"
+  IO.println s!"{(``read_result)} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Native

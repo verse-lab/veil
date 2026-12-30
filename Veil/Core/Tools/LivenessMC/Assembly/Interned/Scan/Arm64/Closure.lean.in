@@ -1,0 +1,78 @@
+module
+
+public import ScanCaller
+public import SelectShift
+public import Close
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@
+open GenericLace.Native Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open PassImage
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+def ScanEntry (ctx frame base : W) (lo n : Nat) (es : List Scan.Edge)
+    (R : Mem 64 → Prop) (t : MachineData) : Prop :=
+  EntryAligned t ∧ t.regs.X20.toBitVec = frame ∧ t.regs.X19.toBitVec = ctx ∧
+  R t.dmem ∧ Scan.Region ctx frame base lo n es t.dmem
+
+/-- For any well-formed compiled property, the linked instructions from
+pass_scan through selection reach exactly the branch denoted by the
+returned status and mask. Decoding those words as an SCC closure agrees
+with Lasso, including pending candidates and witness choices. -/
+theorem linked_close {σ : Type u} {L : Type w} [BEq σ] [Hashable σ] [Inhabited σ]
+    (cs : Lasso.CompiledSpec σ L) (hw : cs.WF) (committed : Nat)
+    (a : Lasso.StreettAuxF σ) (step : Lasso.DFSStep σ Nat)
+    (top : a.dstack.back? = some (step.pos, Lasso.fullAccMask cs.numMarks))
+    (fit : cs.numOptions + cs.numOptMarks ≤ 64)
+    (ng : cs.conjunctStart.size - 1 < 2^64)
+    (bound : step.pos + 1 < 2^63) (short : (Close.edges a step).length < 2^60)
+    (bits : ∀ e ∈ Close.edges a step, e.bits < 2 ^ (cs.numOptions + cs.numOptMarks))
+    (ctx frame base spec old : W) (R : Mem 64 → Prop) :
+    let os := Select.options cs 0
+    let gs := Select.groups cs 0
+    let c := BitVec.ofNat 64 committed
+    encoding code = some bytes ∧
+    ∀ t : MachineData, ScanEntry ctx frame base step.pos cs.numOptions (Close.edges a step)
+        (Select.inputAt ctx spec os gs c old ⋆ R) t →
+      Eventually (step1 code.toExecutable) (fun s => ∃ mask status,
+          s.pc = afterSelect mask status ∧
+          selectOutput ctx spec os gs c mask status R t s.data ∧
+          Close.resume committed a step mask status = Lasso.streettPopF cs committed a step)
+        ⟨t, code.toExecutable.addrOf @pc:pass_scan@⟩ := by
+  intro os gs c
+  refine ⟨encoded, ?_⟩
+  intro t pre
+  have scanCall := (linked_scan_entry cs a.liveIndex
+    (a.liveSuccs.setIfInBounds step.pos step.succ)
+    (a.liveOpts.setIfInBounds step.pos step.succOpts)
+    step.pos bits (by omega) bound short ctx frame base
+    (Select.inputAt ctx spec os gs c old ⋆ R)).2
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at scanCall
+  refine eventually_trans _ _ _ _ (scanCall t pre) ?_
+  rintro ⟨s, pc⟩ ⟨hpc, scanned⟩
+  dsimp only at hpc scanned
+  subst pc
+  let alive := s.regs.X4.toBitVec
+  let raw := s.regs.X5.toBitVec
+  obtain ⟨_, mask, status, selected, call⟩ := linked_shift_select cs hw (by omega) (by omega)
+    ng ctx spec committed alive raw old R
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at call
+  obtain ⟨saved, sp, mem, len, counter, masks⟩ := scanned
+  have inputs : selectInputs ctx spec os gs c alive raw old R s := by
+    refine ⟨?_, ?_, ?_, rfl, rfl, mem⟩
+    · unfold EntryAligned; rw [sp]; exact pre.1
+    · rw [saved.1]; exact pre.2.2.1
+    · simpa only [os, Select.options_length, Nat.sub_zero] using len
+  refine eventually_weaken _ _ _ _ ?_ (call s ⟨counter, inputs⟩)
+  rintro u ⟨target, output⟩
+  refine ⟨mask, status, target, ?_, ?_⟩
+  · rcases output with ⟨regs, sp', rest, more⟩
+    refine ⟨?_, sp'.trans sp, rest, more⟩
+    unfold SavedRegs at *
+    grind
+  · exact Close.resume_eq_streettPopF cs committed a step alive raw mask status top masks selected
+
+end GenericLasso.Interned.@ARCH@

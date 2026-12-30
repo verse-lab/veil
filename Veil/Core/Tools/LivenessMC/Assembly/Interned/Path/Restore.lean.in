@@ -1,0 +1,133 @@
+module
+
+public import WitnessRestore
+public import PathImage
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+namespace Restore
+
+def AtSlot (orig : MachineData) (stop p d : W) (m : Mem 64) (s : MachineState) : Prop :=
+  s.pc = code.toExecutable.addrOf @pc:restore_loop@ ∧ s.data.dmem = m ∧
+  GenericLace.Native.@ARCH@.frame orig s.data ∧
+  s.data.regs.@ARG@.toBitVec = p ∧ s.data.regs.@LEN@.toBitVec = d ∧
+  s.data.regs.@ALIVE@.toBitVec = stop
+
+def Output (orig : MachineData) (stop d : W) (m : Mem 64) (s : MachineState) : Prop :=
+  s.pc = code.toExecutable.addrOf @pc:restore_done@ ∧ s.data.dmem = m ∧
+  GenericLace.Native.@ARCH@.frame orig s.data ∧ s.data.regs.@LEN@.toBitVec = d ∧
+  s.data.regs.@ALIVE@.toBitVec = stop
+
+theorem run (orig : MachineData) (stop : W) {p d start : W} {m out : Mem 64}
+    (restore : Restore p d m start out) :
+    ∀ s, AtSlot orig stop p d m s →
+      Eventually (step1 code.toExecutable) (Output orig stop start out) s := by
+  induction restore with
+  | done =>
+    rintro ⟨u,pc⟩ ⟨hpc,hm,fr,hp,hd,hs⟩
+    dsimp only at hpc hm hp hd
+    subst pc
+    sym only => kstep @{2|1}@; tactic =>
+    rename_i v @FLAGS@
+    simp only [show (v == @ZERO@) = true by simp (config := {zetaDelta := true}) [hp@BV@],ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,hm,fr,hd,hs⟩
+  | @more p q parent d m old start out nz key link dst rest ih =>
+    rintro ⟨u,pc⟩ ⟨hpc,hm,fr,hp,hd,hs⟩
+    dsimp only at hpc hm hp hd
+    subst pc
+    rw [←hm] at key link dst ih
+    obtain ⟨_,key⟩ := key
+    obtain ⟨_,link⟩ := link
+    obtain ⟨_,dst⟩ := dst
+    change ∀ s, AtSlot orig stop parent d (write u.dmem d q) s →
+      Eventually (step1 (Kraken.Layout.apply code layout.toLayout)) (Output orig stop start out) s at ih
+    sym only => kstep @{2|1}@; tactic =>
+    rename_i v @FLAGS@
+    simp only [show (v == @ZERO@) = false by
+      simp (config := {zetaDelta := true}) [hp@BV@];exact nz,Bool.false_eq_true,ite_false]
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact key
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact link
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hd,@{-BitVec.toNat_add,before|BitVec.add_sub_cancel}@];exact dst
+    case h_len => exact Int.toBytes_length _ _
+    kstep 1
+    tactic =>
+    apply ih
+    refine ⟨rfl,?_,fr,?_,?_,hs⟩
+    all_goals simp (config := {zetaDelta := true}) [hd,@{-BitVec.toNat_add,BitVec.add_sub_cancel|BitVec.add_sub_cancel}@,write,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+theorem finish (t : MachineData) (ra : Int64) (body : Mem 64 → Prop) (stop next : W)
+    (call : @ABI@.Call 0 body ra t) :
+    ∀ z, Output t stop next t.dmem z → Eventually (step1 code.toExecutable)
+      (fun z => z.pc = ra ∧ @ABI@.Ret 0 body ra t z.data ∧ RetU64 z.data next ∧ z.data.regs.@SND@.toBitVec = stop) z := by
+  obtain ⟨-,@{hdf|hlr}@,mem⟩ := call
+  simp only [Owned.zero,emp_sep] at mem
+  rintro ⟨u,pc⟩ ⟨hpc,hm,hsp,more,addr⟩
+  dsimp only at hpc hm hsp more addr
+  subst pc
+  obtain ⟨@{sp,df,saved|sp,lr,saved}@⟩ := hsp
+  rw [←hm@{,←sp|}@] at mem
+  sym only => kstep 3; tactic =>
+  refine .done _ ⟨?_,⟨?_,@{df.trans hdf,saved|saved}@,?_⟩,?_,?_⟩
+  · @{rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl, Int64.ofBitVec_toBitVec]|simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, lr, hlr]; exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])}@
+  · @{simp (config := {zetaDelta := true}) [sp]|exact congrArg UInt64.toBitVec sp}@
+  · simp only [Owned.zero,emp_sep@{,←sp|}@]
+    @{exact Owned.intro mem (Int.toBytes_length _ _)|exact mem}@
+  · simp (config := {zetaDelta := true}) [more]
+  · simp (config := {zetaDelta := true}) [addr]
+
+end Restore
+
+/-- Materialise the exact forward path returned by the Lean BFS. The
+routine receives only a pointer to a discovered slot and the end of the
+output buffer. It determines the path length from the queue itself. -/
+theorem linked_restore {σ : Type u} {ptr : σ → W} {pool : Mem 64 → Prop} {p : W} {path : List σ}
+    (chain : Chain ptr pool p path) (slots : List W) (size : slots.length = path.length)
+    (d : W) (R : Mem 64 → Prop) (ra : Int64) :
+    let body := fun words => pool ⋆ (wordsAt d words ⋆ R)
+    encoding code = some bytes ∧
+    CallSpec code "lasso_restore" ra
+      (fun t => @ABI@.Call 0 (body slots) ra t ∧ ArgU64 t p ∧
+        t.regs.@LEN@.toBitVec = GenericLasso.Interned.Stack.endAt d slots.length 8)
+      (fun t u => @ABI@.Ret 0 (body (path.reverse.map ptr)) ra t u ∧ RetU64 u d ∧
+        u.regs.@SND@.toBitVec = GenericLasso.Interned.Stack.endAt d slots.length 8)
+      (by decide) := by
+  intro body
+  refine ⟨encoded,?_⟩
+  rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro t ⟨call,hp,hd⟩
+  have mem := call.2.2
+  simp only [Owned.zero,emp_sep,body] at mem
+  @{rw [sep_comm_l,sep_comm_l _ (wordsAt _ _)] at mem|}@
+  obtain ⟨out,copy,post⟩ := restore chain slots size mem
+  have fr : GenericLace.Native.@ARCH@.frame t t := by simp [GenericLace.Native.@ARCH@.frame,SavedRegs]
+  have ret : @ABI@.Call 0 (body (path.reverse.map ptr)) ra {t with dmem := out} := by
+    refine ⟨call.1,call.2.1,?_⟩
+    simp only [Owned.zero,emp_sep]
+    @{repeat rw [sep_comm_l _ (Eq _)] at post|}@
+    exact post
+  rw [size] at hd ⊢
+  sym only => kstep 1; tactic =>
+  refine eventually_trans _ _ _ _ (Restore.run t _ copy _ ⟨rfl,rfl,fr,hp,hd,?_⟩)
+    (Restore.finish _ _ _ (GenericLasso.Interned.Stack.endAt d path.length 8) d ret)
+  simp (config := {zetaDelta := true}) [hd]
+
+end GenericLasso.Interned.@ARCH@.Path

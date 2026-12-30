@@ -1,0 +1,93 @@
+module
+
+public import DequeueRecord
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Driver
+open GenericLace.Native DriveImage GenericLasso.Interned.Loop GenericLasso.Interned.Prune
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 16384
+attribute [local instance] DriveImage.layout PruneImage.layout
+
+def Decision (u : MachineData) (addr mask : W) (s : MachineState) :=
+  s.pc = code.toExecutable.addrOf
+    (if addr = 0 then @pc:drive_return@ else @pc:drive_dequeue+7@) ∧
+  Preserved u s.data ∧ s.data.dmem = u.dmem ∧
+  RetU64 s.data addr ∧ s.data.regs.@SND@.toBitVec = mask
+
+theorem decide_next (u : MachineData) (addr mask : W)
+    (value : RetU64 u addr) (result : u.regs.@SND@.toBitVec = mask) @{(df : u.df = false)|}@ :
+    Eventually (step1 code.toExecutable) (Decision u addr mask)
+      ⟨u,code.toExecutable.addrOf @pc:drive_dequeue+5@⟩ := by
+  change u.regs.@FST@.toBitVec = addr at value
+  sym only => kstep 2; tactic =>
+  rename_i v @FLAGS@
+  have eq : (v == @ZERO@) = true ↔ addr = 0 := by
+    simp (config := {zetaDelta := true}) [value@BV@]
+  simp only [eq]
+  unfold Decision
+  split <;> (sym only => kstep 0; tactic =>
+    refine .done _ ⟨rfl,⟨rfl,@{df,|}@?_⟩,rfl,value,result⟩
+    simp [SavedRegs])
+
+def Advanced (u : MachineData) (p g batch mask : W) (R : Region) (s : MachineState) :=
+  Preserved u s.data ∧
+  if g + 1 = 0 then s.pc = code.toExecutable.addrOf @pc:drive_full@ ∧ s.data.dmem = u.dmem
+  else s.pc = code.toExecutable.addrOf @pc:drive_dequeue+14@ ∧
+    s.data.regs.@LEN@.toBitVec = batch ∧ s.data.regs.@LOW@.toBitVec = mask ∧
+    s.data.regs.@ALIVE@.toBitVec = g+1 ∧
+    (scratch s.data ⋆ (wordAt (p+184) (g+1) ⋆ R)) s.data.dmem
+
+/-- Wraparound takes the physical FULL branch without writing zero
+to the generation word. Otherwise the three restart arguments and
+the incremented generation are available at the same time. -/
+theorem linked_generation (p g batch mask : W) (R : Region)
+    (u : MachineData) (ctx : u.regs.@CTX@.toBitVec = p) @{(df : u.df = false)|}@
+    (value : RetU64 u batch) (result : u.regs.@SND@.toBitVec = mask)
+    (mem : (scratch u ⋆ (wordAt (p+184) g ⋆ R)) u.dmem) :
+    Eventually (step1 code.toExecutable) (Advanced u p g batch mask R)
+      ⟨u,code.toExecutable.addrOf @pc:drive_dequeue+7@⟩ := by
+  @{have step : BitVec.ofNat 64 ((g.toNat+1) % 18446744073709551616) = g+1 := by|}@
+  @{  apply BitVec.eq_of_toNat_eq; simp|}@
+  rw [sep_comm_l] at mem
+  have post := replace mem (g+1)
+  rw [sep_comm_l] at post
+  change u.regs.@FST@.toBitVec = batch at value
+  sym only =>
+  kstep 3
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx]; exact mem
+  case h_len => exact Int.toBytes_length _ _
+  kstep 3
+  tactic =>
+  rename_i v @FLAGS@
+  have eq : (v == @ZERO@) = true ↔ g+1 = 0 := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl@BV@@{,BitVec.add_comm|}@]
+    @{rw [step]; rfl|}@
+  simp only [eq]
+  unfold Advanced
+  split
+  · sym only => kstep 0; tactic =>
+    refine .done _ ⟨⟨rfl,@{df,|}@?_⟩,rfl,rfl⟩
+    simp [SavedRegs]
+  · sym only => kstep 0; tactic =>
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx]; exact mem
+    case h_len => exact Int.toBytes_length _ _
+    kstep 0
+    tactic =>
+    refine .done _ ⟨⟨rfl,@{df,|}@?_⟩,rfl,@{value,result|?_,?_}@,?_,?_⟩
+    · simp [SavedRegs]
+    @{|· simp (config := {zetaDelta := true}) [value]}@
+    @{|· simp (config := {zetaDelta := true}) [result]}@
+    · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl@{,BitVec.add_comm|}@]
+    · @{simp (config := {zetaDelta := true}) [scratch,ctx,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,BitVec.add_comm] at post ⊢|simpa (config := {zetaDelta := true}) [scratch,write,ctx,BitVec.ofInt_ofBytes_toBytes 64 8 rfl] using post}@
+      @{rw [step]; simpa using post|}@
+
+end GenericLasso.Interned.@ARCH@.Driver

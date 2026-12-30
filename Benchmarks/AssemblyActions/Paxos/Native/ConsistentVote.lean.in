@@ -1,0 +1,187 @@
+module
+
+public import Consistent
+public import ConsistentImage
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.ConsistencyRun
+open GenericLace.Native Agreement ConsistentImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+abbrev Run (t : MachineState) (P : MachineState → Prop) := Eventually (step1 code.toExecutable) P t
+
+def Base (s : MachineData) (d p seen : W) (i : Nat) (t : MachineState) :=
+  t.pc = code.toExecutable.addrOf i ∧ t.data.dmem = s.dmem ∧
+  GenericLace.Native.@ISA@.frame s t.data ∧ t.data.regs.@R0@.toBitVec = d ∧
+  t.data.regs.@R2@.toBitVec = p ∧ t.data.regs.@R3@.toBitVec = seen
+
+def Quorum (s : MachineData) (d p seen q : W) (i : Nat) (t : MachineState) :=
+  Base s d p seen i t ∧ t.data.regs.@R4@.toBitVec = q
+
+def Entry (s : MachineData) (d p seen q a : W) (n i : Nat) (t : MachineState) :=
+  Quorum s d p seen q i t ∧ t.data.regs.@R5@.toBitVec = a ∧
+  t.data.regs.@R6@.toBitVec = .ofNat 64 n
+
+def Looking (s : MachineData) (d p seen q a : W) (n : Nat) (ptr : W) (i : Nat)
+    (t : MachineState) :=
+  Entry s d p seen q a n i t ∧ t.data.regs.@R7@.toBitVec = ptr
+
+variable {s : MachineData} {d p seen q a ptr : W} {n : Nat} {t : MachineState} {x : Row}
+
+private theorem one (y : Row) (key stop : W) (row : ReadRow p x s.dmem)
+    (member : Cell a key s.dmem) (last : Cell (d+8) stop s.dmem)
+    (r : ReadRow ptr y s.dmem) (ne : ptr ≠ stop)
+    (h : Looking s d p seen q a n ptr @pc:find_vote@ t) :
+    Run t (Looking s d p seen q a n ptr
+      (if supports x key y then @pc:next_entry@ else @pc:find_next@)) := by
+  have branch : (if supports x key y then @pc:next_entry@ else @pc:find_next@) =
+      (if y.tag ≠ 4 then @pc:find_next@ else if y.acc ≠ key then @pc:find_next@
+       else if y.bal ≠ x.bal then @pc:find_next@ else if y.value = x.value then @pc:next_entry@
+       else @pc:find_next@) := by
+    simp [supports]
+    grind
+  rw [branch]
+  rcases t with ⟨b,pc⟩
+  rcases h with ⟨⟨⟨⟨here,hm,fr,hd,hp,hs⟩,hq⟩,ha,hn⟩,ht⟩
+  dsimp only at here hm hd hp ha ht
+  subst pc
+  rw [← hm] at row member last r
+  obtain ⟨_,⟨_,bal⟩,_,_,⟨_,val⟩⟩ := row
+  obtain ⟨_,finish⟩ := last
+  obtain ⟨_,owner⟩ := member
+  obtain ⟨⟨_,tag⟩,⟨_,b'⟩,⟨_,a'⟩,_,⟨_,v'⟩⟩ := r
+  unfold Run
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hd]; exact finish
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i endcmp@{ _|}@
+  have more : (endcmp == @{BitVec.zero 64|0}@) = false := by
+    simp (config := {zetaDelta := true}) [ht,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      @{BitVec.zero,BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@,ne]
+  simp only [more,Bool.false_eq_true,ite_false]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ht]; exact tag
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i kind@{ _|}@
+  have other : @{(!(kind == BitVec.zero 64))|(kind != 0)}@ = true ↔ y.tag ≠ 4 := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      BitVec.sub_eq_iff_eq_add@{, BitVec.zero|}@]
+  simp only [other]
+  split
+  · sym only => kstep 0; tactic =>
+    exact .done _ ⟨⟨⟨⟨rfl,hm,fr,hd,hp,hs⟩,hq⟩,ha,hn⟩,ht⟩
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ht]; exact a'
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ha]; exact owner
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i test@{ _|}@
+  have key_cmp : @{(!(test == BitVec.zero 64))|(test != 0)}@ = true ↔ y.acc ≠ key := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      @{BitVec.zero,BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@]
+  simp only [key_cmp]
+  split
+  · sym only => kstep 0; tactic =>
+    exact .done _ ⟨⟨⟨⟨rfl,hm,fr,hd,hp,hs⟩,hq⟩,ha,hn⟩,ht⟩
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ht]; exact b'
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact bal
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i test@{ _|}@
+  have ballot_cmp : @{(!(test == BitVec.zero 64))|(test != 0)}@ = true ↔ y.bal ≠ x.bal := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      @{BitVec.zero,BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@]
+  simp only [ballot_cmp]
+  split
+  · sym only => kstep 0; tactic =>
+    exact .done _ ⟨⟨⟨⟨rfl,hm,fr,hd,hp,hs⟩,hq⟩,ha,hn⟩,ht⟩
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ht]; exact v'
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact val
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i test@{ _|}@
+  have value_cmp : (test == @{BitVec.zero 64|0}@) = true ↔ y.value = x.value := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      @{BitVec.zero,BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@]
+  simp only [value_cmp]
+  split
+  · sym only => kstep 0; tactic =>
+    exact .done _ ⟨⟨⟨⟨rfl,hm,fr,hd,hp,hs⟩,hq⟩,ha,hn⟩,ht⟩
+  · sym only => kstep 0; tactic =>
+    exact .done _ ⟨⟨⟨⟨rfl,hm,fr,hd,hp,hs⟩,hq⟩,ha,hn⟩,ht⟩
+
+theorem lookup (key : W) (xs : List Row) (row : ReadRow p x s.dmem)
+    (member : Cell a key s.dmem) (last : Cell (d+8) (endAt ptr xs) s.dmem)
+    (r : ReadRows s.dmem ptr xs) (short : xs.length * 40 < 2 ^ 64)
+    (h : Looking s d p seen q a n ptr @pc:find_vote@ t) :
+    Run t (Entry s d p seen q a n
+      (if voted xs x key then @pc:next_entry@ else @pc:next_quorum@)) := by
+  induction xs generalizing ptr t with
+  | nil =>
+    rcases t with ⟨b,pc⟩
+    rcases h with ⟨⟨⟨⟨here,hm,fr,hd,hp,hs⟩,hq⟩,ha,hn⟩,ht⟩
+    dsimp only at here hm hd ht
+    subst pc
+    rw [← hm] at last
+    obtain ⟨_,finish⟩ := last
+    unfold Run
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hd]; exact finish
+    case h_len => exact Int.toBytes_length _ _
+    kstep 2
+    tactic =>
+    rename_i endcmp@{ _|}@
+    have stop : (endcmp == @{BitVec.zero 64|0}@) = true := by
+      simp (config := {zetaDelta := true}) [endAt,ht,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+        @{BitVec.zero,BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@]
+    simp only [stop,ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨⟨⟨rfl,hm,fr,hd,hp,hs⟩,hq⟩,ha,hn⟩
+  | cons y ys ih =>
+    refine eventually_trans _ _ _ _ (one y key _ row member last r.1
+      (before_end ptr y ys short) h) ?_
+    intro u hu
+    simp only [voted,List.any_cons]
+    rcases Or.symm (Bool.eq_false_or_eq_true (supports x key y)) with yes|yes <;> simp only [yes,Bool.true_or,Bool.false_or,
+      Bool.false_eq_true,ite_true,ite_false] at hu ⊢
+    · rcases u with ⟨b,pc⟩
+      rcases hu with ⟨⟨⟨⟨here,hm,fr,hd,hp,hs⟩,hq⟩,ha,hn⟩,ht⟩
+      dsimp only at here ht
+      subst pc
+      rw [endAt_cons] at last
+      sym only => kstep 2; tactic =>
+      refine ih last r.2 (by simp at short; omega) ?_
+      refine ⟨⟨⟨⟨rfl,hm,fr,hd,hp,hs⟩,hq⟩,ha,hn⟩,?_⟩
+      simp (config := {zetaDelta := true}) [ht@{, BitVec.add_comm|}@]
+    · exact .done _ hu.1
+
+end PaxosNative.@ISA@.ConsistencyRun

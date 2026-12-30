@@ -1,0 +1,180 @@
+module
+
+public import Cover
+public import Fresh
+public import Filter
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Fused
+open GenericLace.Native Input ExpandImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {d : View} {ls : List Action} {t s : MachineData} {dst l v q c next : W}
+  {spare : List Row} {F : Heap}
+
+/-- Selection membership varies, but the keys at each position are fixed. -/
+def SharedKeys (p : Parameters) : Prop :=
+  ∃ keys, ∀ c ∈ p.selections, c.map Prod.fst = keys
+
+private def covered (xs : List Row) (b : W) (keys : List W) (qs : List Bool) :=
+  (keys.zip qs).all fun (k, required) => !required || xs.any (reports b k)
+
+private theorem nextQuorum (link : Word d.fields q next)
+    (ready : Ready d t (.selections l v q c) dst spare F s) :
+    Runs s @pc:coverage_next@ (fun z => z.pc = code.toExecutable.addrOf @pc:coverage_quorum@ ∧
+      Ready d t (.selections l v next c) dst spare F z.data) := by
+  obtain ⟨keep, header, output, ⟨hl, hv, hq, hc⟩, mem⟩ := ready
+  obtain ⟨_, ptr⟩ := View.cell mem link
+  unfold Runs
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hq]; exact ptr
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  tactic =>
+  refine .done _ ⟨rfl, keep, header, output, ⟨hl, hv, ?_, hc⟩, mem⟩
+  simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+/-- Search the linked quorums for the first one with a reply for every
+required key. On success the ordinary enumeration restarts from the head,
+so this search does not change order or remove any duplicate transitions. -/
+private theorem coverageQuorums (valid : d.Valid ls) (b : W) (cs : List (W × Bool))
+    (ballot : Word d.fields (l+8) b) (sel : Selection d.fields c cs)
+    (nc : cs.length = d.params.count)
+    (qs : List (List Bool)) (chain : Chain d.fields (Quorum d.fields) q qs)
+    (lengths : ∀ bits ∈ qs, bits.length = d.params.count)
+    (ready : Ready d t (.selections l v q c) dst spare F s) :
+    Runs s @pc:coverage_quorum@ (fun z =>
+      z.pc = code.toExecutable.addrOf (if qs.any (covered d.messages b (cs.map Prod.fst))
+        then @pc:viable@ else @pc:label_next@) ∧ Ready d t (.labels l) dst spare F z.data) := by
+  induction qs generalizing q s with
+  | nil =>
+    change q = 0 at chain
+    subst q
+    obtain ⟨keep, header, output, ⟨hl, _, hq, _⟩, mem⟩ := ready
+    unfold Runs
+    sym only => kstep @{2|1}@; tactic =>
+    rename_i x@{ _|}@
+    simp only [show (x == @{BitVec.zero 64|0}@) = true by
+      simp (config := {zetaDelta := true}) [hq@{, BitVec.zero|}@], ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl, keep, header, output, hl, mem⟩
+  | cons bits qs ih =>
+    obtain ⟨nz, quorum, next, link, tail⟩ := chain
+    obtain ⟨len, lengths⟩ := List.forall_mem_cons.mp lengths
+    have hq : s.regs.@Q@.toBitVec = q := ready.2.2.2.1.2.2.1
+    unfold Runs
+    sym only => kstep @{2|1}@; tactic =>
+    rename_i x@{ _|}@
+    simp only [show (x == @{BitVec.zero 64|0}@) = false by
+      simp (config := {zetaDelta := true}) [hq@{, BitVec.zero|}@]; exact nz, Bool.false_eq_true, ite_false]
+    sym only => kstep 1; tactic =>
+    refine eventually_trans _ _ _ _ (cover valid b bits cs len nc ballot quorum sel ready) ?_
+    rintro ⟨a,pc⟩ ⟨here, start⟩
+    change pc = code.toExecutable.addrOf (if covered d.messages b (cs.map Prod.fst) bits
+      then @pc:viable@ else @pc:coverage_next@) at here
+    subst pc
+    cases h : covered d.messages b (cs.map Prod.fst) bits with
+    | true =>
+      simp only [List.any_cons, h, Bool.true_or, ite_true]
+      exact .done _ ⟨rfl, start.1, start.2.1, start.2.2.1, start.2.2.2.1.1, start.2.2.2.2⟩
+    | false =>
+      simp only [List.any_cons, h, Bool.false_or, Bool.false_eq_true, ite_false]
+      refine eventually_trans _ _ _ _ (nextQuorum link start) ?_
+      rintro ⟨u,pc⟩ ⟨here, entered⟩
+      dsimp only at here
+      subst pc
+      exact ih tail lengths entered
+
+/-- All the generated selection arrays have the same ordered key list.
+Reading just the keys of the first one works for arbitrary word encodings. -/
+private theorem coverage (valid : d.Valid ls) (b : W) (keys : List W)
+    (ordered : ∀ c ∈ d.params.selections, c.map Prod.fst = keys)
+    (ballot : Word d.fields (l+8) b) (ready : Ready d t (.labels l) dst spare F s) :
+    Runs s @pc:coverage@ (fun z =>
+      z.pc = code.toExecutable.addrOf (if !d.params.selections.isEmpty &&
+        d.params.quorums.any (covered d.messages b keys) then @pc:viable@ else @pc:label_next@) ∧
+      Ready d t (.labels l) dst spare F z.data) := by
+  obtain ⟨keep, header, output, hl, mem⟩ := ready
+  obtain ⟨_, cptr⟩ := View.cell mem valid.firstSelection
+  obtain ⟨_, qptr⟩ := View.cell mem valid.firstQuorum
+  have chain := valid.selections
+  unfold Runs
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [header]; exact cptr
+  case h_len => exact Int.toBytes_length _ _
+  kstep @{2|1}@
+  tactic =>
+  rename_i x@{ _|}@
+  have empty : (x == @{BitVec.zero 64|0}@) = true ↔ d.selections = 0 := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl@{, BitVec.zero|}@]
+  cases eq : d.params.selections with
+  | nil =>
+    rw [eq] at chain
+    change d.selections = 0 at chain
+    simp only [empty, chain, ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl, keep, header, output, hl, mem⟩
+  | cons cs rest =>
+    rw [eq] at chain
+    obtain ⟨nz, first, _⟩ := chain
+    simp only [empty, nz, ite_false]
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [header]; exact qptr
+    case h_len => exact Int.toBytes_length _ _
+    kstep 0
+    tactic =>
+    have member : cs ∈ d.params.selections := by simp [eq]
+    rw [← ordered cs member]
+    simp only [List.isEmpty_cons, Bool.not_false, Bool.true_and]
+    apply coverageQuorums valid b cs (v := s.regs.@V@.toBitVec) ballot first
+      (valid.wf.2.2.2.2.1 cs member) d.params.quorums valid.quorums valid.wf.2.2.2.1
+    refine ⟨keep, header, output, ⟨hl, rfl, ?_, ?_⟩, mem⟩
+    all_goals simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+/-- A skipped Phase 2a label contributes exactly the empty list. -/
+theorem screenProposal (valid : d.Valid ls) (b : W) (keys : List W)
+    (ordered : ∀ c ∈ d.params.selections, c.map Prod.fst = keys)
+    (ballot : Word d.fields (l+8) b) (ready : Ready d t (.labels l) dst spare F s) :
+    Runs s @pc:propose@ (fun z => Ready d t (.labels l) dst spare F z.data ∧
+      (z.pc = code.toExecutable.addrOf @pc:viable@ ∨
+       z.pc = code.toExecutable.addrOf @pc:label_next@ ∧ d.params.run d.messages (.propose b) = [])) := by
+  have skipped (h : d.params.keepAction keys d.messages (.propose b) ≠ true) :
+      d.params.run d.messages (.propose b) = [] := by
+    have same := d.params.expand_filter keys d.messages [.propose b] ordered
+    simpa [Parameters.expand, h] using same.symm
+  refine eventually_trans _ _ _ _ (fresh valid b ballot ready) ?_
+  rintro ⟨a,pc⟩ ⟨here, start⟩
+  dsimp only at here
+  split at here
+  · rename_i blocked
+    refine .done _ ⟨start, .inr ⟨here, skipped ?_⟩⟩
+    intro enabled
+    simp only [Parameters.keepAction, Bool.and_eq_true, bne_iff_ne, Bool.not_eq_true'] at enabled
+    exact blocked.elim enabled.1.1 (Bool.eq_false_iff.mp enabled.1.2)
+  subst pc
+  refine eventually_trans _ _ _ _ (coverage valid b keys ordered ballot start) ?_
+  rintro ⟨u,pc⟩ ⟨here, after⟩
+  dsimp only at here
+  split at here
+  · exact .done _ ⟨after, .inl here⟩
+  rename_i denied
+  refine .done _ ⟨after, .inr ⟨here, ?_⟩⟩
+  by_cases nil : d.params.selections = []
+  · simp [Parameters.run, nil]
+  apply skipped
+  intro enabled
+  have quorum := (Bool.and_eq_true _ _ |>.mp enabled).2
+  exact denied ((Bool.and_eq_true _ _).mpr ⟨by simp [nil], quorum⟩)
+
+end PaxosNative.@ISA@.Fused

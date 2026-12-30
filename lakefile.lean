@@ -111,7 +111,10 @@ target widgetJsAllDev pkg : Unit :=
 
 @[default_target]
 lean_lib «Veil» {
-  globs := #[`Veil, .submodules `Veil]
+  -- Build the public import tree and the standalone utility and widget modules.
+  -- Each checker's Assembly/ directory is a separate proof project. It needs
+  -- Kraken and a generated ELF quotation, neither of which normal users need.
+  globs := #[`Veil, .submodules `Veil.Util, .submodules `Veil.Core.UI]
   -- Library declarations do not depend on the build paths/bytes of native SMT
   -- plugins. OS-dependent IO runs when users invoke commands, not when these
   -- declarations are elaborated. Ignore native-library hashes for Lean artifacts;

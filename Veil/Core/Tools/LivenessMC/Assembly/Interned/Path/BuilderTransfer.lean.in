@@ -1,0 +1,80 @@
+module
+
+public import PathBuilderComplete
+public import PathDriverCompose
+public import WitnessTransfer
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path.Build
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Stitch
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+open GenericLasso.Interned.Stack (endAt)
+open GenericLasso.Interned.Path.Validate
+open GenericLasso.Interned.Boundary (header)
+
+variable {σ : Type u} {L : Type w} [BEq σ] [Hashable σ] (d : Network σ)
+  {loop : List σ} {admit : Activation → Prop} {s : MachineState}
+
+theorem readback (delivered : Delivered d loop admit s) :
+    ∃ a : Activation, admit a ∧ s.pc = a.ra ∧ RetU64 s.data 4 ∧
+      Cell d.p 4 s.data.dmem ∧ Cell (d.p+64) (d.ptr d.g.anchor) s.data.dmem ∧
+      Cell (d.p+136) d.base s.data.dmem ∧
+      Cell (d.p+112) (endAt d.base loop.length 8) s.data.dmem ∧
+      ∃ R, (a.extra ⋆ (wordsAt d.base (loop.map d.ptr) ⋆ R)) s.data.dmem := by
+  obtain ⟨a,ok,mode,x,w,extra,pos,pc,⟨_,@DF@ _,mem⟩,ret⟩ := delivered
+  refine ⟨a,ok,pc,ret,?_⟩
+  simp only [header,layoutAt,fields,fixed,Control.atMem,Bfs.storage,Activation.dataAt,input,
+    words_append,List.length_map,sep_assoc,BitVec.add_assoc,pos.1,pos.2,
+    show (88:W)+24 = 112 from rfl,show (88:W)+48 = 136 from rfl] at mem
+  repeat rw [sep_comm_l _ (wordAt d.p 4)] at mem
+  refine ⟨⟨_,mem⟩,?_⟩
+  repeat rw [sep_comm_l _ (wordAt (d.p+64) _)] at mem
+  refine ⟨⟨_,mem⟩,?_⟩
+  repeat rw [sep_comm_l _ (wordAt (d.p+136) _)] at mem
+  refine ⟨⟨_,mem⟩,?_⟩
+  repeat rw [sep_comm_l _ (wordAt (d.p+112) _)] at mem
+  refine ⟨⟨_,mem⟩,?_⟩
+  repeat rw [sep_comm_l _ (wordsAt d.base _)] at mem
+  rw [sep_comm _ a.extra] at mem
+  repeat rw [sep_comm_l _ a.extra] at mem
+  exact ⟨_,mem⟩
+
+/-- The caller's storage contains the validation descriptor, initial
+vertices, stem and compiled selection tables. Four stores reset the phase
+and round and copy the returned cycle bounds. No vector copy is needed. -/
+theorem linked_reconstruct_transfer (delivered : Delivered d loop admit s)
+    (j : Descriptor σ L)
+    (reserve : ∀ a, admit a → ∃ phase mode base top x ans ext,
+      a.extra = j.reserved d phase mode base top x ans ⋆ ext) :
+    let r := j.job d loop
+    Cell (d.p+64) (d.ptr d.g.anchor) s.data.dmem ∧
+    Cell (d.p+136) r.dst s.data.dmem ∧ Cell (d.p+112) r.loopEnd s.data.dmem ∧
+    ∃ x ans R, (header j.addr 0 0 ⋆ r.body j.addr x ans R) (j.prepare r.dst r.loopEnd s.data.dmem) := by
+  intro r
+  obtain ⟨a,ok,_,_,_,anchor,base,top,T,mem⟩ := readback d delivered
+  obtain ⟨phase,mode,oldBase,oldTop,x,ans,ext,eq⟩ := reserve a ok
+  rw [eq,sep_assoc,sep_comm_l _ (wordsAt d.base _)] at mem
+  exact ⟨anchor,base,top,x,ans,ext ⋆ T,j.transfer d mem⟩
+
+variable [LawfulBEq σ] [LawfulHashable σ]
+
+theorem validCycle (j : Descriptor σ L) (valid : j.Valid d) (graph : d.g = j.s.graph)
+    (fit : j.s.count ≤ 128) (room : (j.s.count+2)*(d.keys.length+1) < 2 ^ 60) :
+    (j.job d j.s.cycle).Valid := by
+  have facts := d.loopFacts j.s.count fit room
+  rw [graph] at facts
+  refine j.validLoop d valid facts.1 ?_
+  rw [graph]
+  exact facts.2
+
+end GenericLasso.Interned.@ARCH@.Path.Build

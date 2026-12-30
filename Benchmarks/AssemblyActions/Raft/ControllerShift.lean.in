@@ -1,0 +1,51 @@
+module
+
+public import ControllerLoads
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace RaftController.@ARCH@
+open GenericLace.Native GenericLace.Native.Snapshots.@ARCH@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 10000000
+set_option maxRecDepth 8192
+
+def shift (i : Nat) (left : Bool) (n : Nat) : Directive :=
+  let d := @{RegOrMem.reg (.low (reg i) .W64)|RegOrZr.low (.reg (reg i)) .W64}@
+  @{let imm := ShiftCountExpr.imm8 (.int64 (Int64.ofNat n))|let src := fun op => ShiftRegExpr.mk d (Int64.ofNat n) op}@
+  .instr <| @{Instr.regular .W64 .W64|Instr.mk .W64}@ <| match left with
+    | true => @{.shl d imm|.ORR_s d (.low .XZR .W64) (src .LSL)}@
+    | false => @{.shr d imm|.ORR_s d (.low .XZR .W64) (src .LSR)}@
+
+theorem shift_run {p : Program} [Kraken.WellFormedLayout p] {s orig : MachineData}
+    {i k n : Nat} {left : Bool} (act : Active orig s (runtime s)) (bound : i < 7)
+    (image : Window p k [shift i left n]) (lo : 0 < n) (hi : n < 64) :
+    Steps p s k (Result p orig s (k+1) i (if left then get s i <<< n else get s i >>> n)) := by
+  unfold Steps
+  apply step_at image.one
+  cases left <;> unfold shift
+  all_goals
+    sym only => kstep 0; tactic =>
+@{    rename_i count
+    have amount : count = n := by
+      simp (config := {zetaDelta := true})
+      rw [Nat.mod_eq_of_lt (by omega)]
+      exact Nat.and_two_pow_sub_one_of_lt_two_pow (n := 6) hi
+    simp only [amount,beq_iff_eq,Nat.ne_of_gt lo,ite_false,hi,ite_true,Kraken.Effects.All]
+    intro af; split <;> simp only [Kraken.Effects.All] <;> intros
+|    have amount : (Int64.ofNat n).toInt.toNat = n := by
+      rw [Int64.toInt_ofNat_of_lt (by omega),Int.toNat_natCast]
+}@    all_goals
+      have hi' : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 := by omega
+      rcases hi' with h|h|h|h|h|h|h <;> subst i
+      all_goals
+        refine .done _ ⟨rfl,⟨act,rfl,rfl,?_⟩,?_⟩
+        · simp only [Before,get,reg,and_true]
+        · @{skip|simp (config := {zetaDelta := true}) only [amount]}@
+          simp [get,reg]
+
+end RaftController.@ARCH@

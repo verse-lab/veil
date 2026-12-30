@@ -1,0 +1,193 @@
+module
+
+public import Queue
+public import PruneImage
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.PruneMachine
+open GenericLace.Native PruneImage GenericLasso.Interned.Prune
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 4000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+@{private theorem pc_return (r : Int64) : Int64.ofBitVec (BitVec.ofInt 64 (Int.ofBytes (Int.toBytes 8 r.toInt))) = r := by simpa using congrArg Int64.ofBitVec (BitVec.ofInt_ofBytes_toBytes 64 8 rfl r.toBitVec)|}@
+
+theorem offer (tail p next c mask x y z : W) (R : Mem 64 → Prop) (ra : Int64) :
+    CallSpec code "lasso_offer" ra
+      (fun a => @ABI@.Call 0 (spare tail p next x y z ⋆ R) ra a ∧
+        ArgU64 a tail ∧ a.regs.@LEN@.toBitVec = p ∧ a.regs.@LOW@.toBitVec = c ∧
+        a.regs.@ALIVE@.toBitVec = mask)
+      (fun a b => @ABI@.Ret 0 (install tail p next c mask x y z ⋆ R) ra a b ∧
+        RetU64 b (if eligible c mask = 0 then tail else p)) (by decide) := by
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro a ⟨⟨-, @{hdf|hlr}@, mem⟩, ht, hp, hc, hw⟩
+  simp only [Owned.zero, emp_sep] at mem
+  sym only => kstep @{5|3}@; tactic =>
+  rename_i v @FLAGS@
+  have bit : (v == @ZERO@) = true ↔ eligible c mask = 0 := by
+    simp (config := {zetaDelta := true}) [eligible, hc, hw@BV@]
+  simp only [bit, install]
+  split
+  · sym only => kstep 1; tactic =>
+    refine .done _ ⟨?_, ⟨@{?_, hdf, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩|rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩}@, ?_⟩, ht⟩
+    · @{exact pc_return ra|simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, hlr]; exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])}@
+    @{· simp (config := {zetaDelta := true})|}@
+    · simp only [Owned.zero, emp_sep]
+      @{exact Owned.intro mem (Int.toBytes_length _ _)|exact mem}@
+  @{rw [sep_comm_l] at mem|}@
+  obtain ⟨⟨_, src⟩, ⟨_, fresh⟩, ⟨_, old⟩, ⟨_, todo⟩, ⟨_, dst⟩, post⟩ :=
+    Prune.insert c (eligible c mask) mem
+  @{rw [sep_comm_l] at post|}@
+  simp [eligible, write] at dst post
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ht]; exact src
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact fresh
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hp, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact old
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [hp, hc, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact todo
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem =>
+    tactic =>
+    simp (config := {zetaDelta := true}) [ht, hp, hc, hw, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact dst
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  @{case h_mem => tactic => simp (config := {zetaDelta := true}) [ht, hp, hc, hw, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]; exact post|}@
+  @{case h_len => exact Int.toBytes_length _ _|}@
+  @{kstep 0|}@
+  tactic =>
+  refine .done _ ⟨?_, ⟨@{?_, hdf, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩|rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩}@, ?_⟩, ?_⟩
+  · @{exact pc_return ra|simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, hlr]; exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])}@
+  @{· simp (config := {zetaDelta := true})|}@
+  · simp (config := {zetaDelta := true}) [ht, hp, hc, hw, Owned.zero, emp_sep,
+      BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    @{exact Owned.intro post (Int.toBytes_length _ _)|exact post}@
+  · simp (config := {zetaDelta := true}) [hp]
+
+theorem empty (q : W) (R : Mem 64 → Prop) (ra : Int64) :
+    CallSpec code "lasso_next" ra
+      (fun a => @ABI@.Call 0 (wordAt q 0 ⋆ R) ra a ∧ ArgU64 a q)
+      (fun a b => @ABI@.Ret 0 (wordAt q 0 ⋆ R) ra a b ∧
+        RetU64 b 0 ∧ b.regs.@SND@.toBitVec = 0) (by decide) := by
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro a ⟨⟨-, @{hdf|hlr}@, mem⟩, hq⟩
+  simp only [Owned.zero, emp_sep] at mem
+  have src := mem
+  @{rw [sep_comm_l] at src|}@
+  sym only =>
+  kstep @{1|2}@
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hq]; exact src
+  case h_len => exact Int.toBytes_length _ _
+  kstep @{3|2}@
+  tactic =>
+  rename_i v @FLAGS@
+  simp only [show (v == @ZERO@) = true by
+    simp (config := {zetaDelta := true}) [BitVec.zero]; decide, ite_true]
+  sym only => kstep 1; tactic =>
+  refine .done _ ⟨?_, ⟨@{?_, hdf, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩|rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩}@, ?_⟩, ?_, ?_⟩
+  · @{exact pc_return ra|simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, hlr]; exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])}@
+  @{· simp (config := {zetaDelta := true})|}@
+  · simp only [Owned.zero, emp_sep]
+    @{exact Owned.intro mem (Int.toBytes_length _ _)|exact mem}@
+  all_goals simp (config := {zetaDelta := true}) <;> decide
+
+private theorem neg64 (w : W) : BitVec.ofNat 64 ((18446744073709551616 - w.toNat) % 18446744073709551616) = -w := by
+  apply BitVec.eq_of_toNat_eq
+  simp
+
+theorem take (q p next c w : W) (live : p ≠ 0) (R : Mem 64 → Prop) (ra : Int64) :
+    CallSpec code "lasso_next" ra
+      (fun a => @ABI@.Call 0 (link q p next c w ⋆ R) ra a ∧ ArgU64 a q)
+      (fun a b => @ABI@.Ret 0 (advance q p next c w ⋆ R) ra a b ∧
+        RetU64 b p ∧ b.regs.@SND@.toBitVec = firstBit w ||| c) (by decide) := by
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro a ⟨⟨-, @{hdf|hlr}@, mem⟩, hq⟩
+  simp only [Owned.zero, emp_sep] at mem
+  @{rw [sep_comm_l] at mem|}@
+  obtain ⟨⟨_, src⟩, ⟨_, bits⟩, ⟨_, prev⟩, result⟩ := consumeHead mem
+  sym only =>
+  kstep @{1|2}@
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hq]; exact src
+  case h_len => exact Int.toBytes_length _ _
+  kstep @{3|2}@
+  tactic =>
+  rename_i v @FLAGS@
+  simp only [show (v == @ZERO@) = false by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl@BV@]; exact live, Bool.false_eq_true, ite_false]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]; exact bits
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]; exact prev
+  case h_len => exact Int.toBytes_length _ _
+  kstep 4
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]; exact bits
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  tactic =>
+  rename_i v @FLAGS@
+  have ne : @NEZERO@ = true ↔ remaining w ≠ 0 := by
+    simp (config := {zetaDelta := true}) [remaining, firstBit, BitVec.ofInt_ofBytes_toBytes 64 8 rfl@{, neg64|}@@BV@]
+  simp only [ne]
+  split
+  · rename_i more
+    rw [ite_eq_right more] at result
+    @{rw [sep_comm_l] at result|}@
+    simp [remaining, firstBit] at result
+    sym only =>
+    kstep 2
+    @{case h_mem => tactic => simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]; exact result|}@
+    @{case h_len => exact Int.toBytes_length _ _|}@
+    @{kstep 0|}@
+    tactic =>
+    refine .done _ ⟨?_, ⟨@{?_, hdf, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩|rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩}@, ?_⟩, ?_, ?_⟩
+    · @{exact pc_return ra|simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, hlr]; exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])}@
+    @{· simp (config := {zetaDelta := true})|}@
+    · simp (config := {zetaDelta := true}) [Owned.zero, emp_sep, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+      @{exact Owned.intro result (Int.toBytes_length _ _)|exact result}@
+    all_goals simp (config := {zetaDelta := true}) [firstBit, BitVec.ofInt_ofBytes_toBytes 64 8 rfl@{, neg64|}@]
+  rename_i last
+  rw [ite_eq_left (Classical.byContradiction last)] at result
+  obtain ⟨⟨_, succ⟩, ⟨_, head⟩, post⟩ := result
+  @{rw [sep_comm_l] at post|}@
+  simp [remaining, firstBit] at succ head post
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]; exact succ
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hq, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]; exact head
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  @{case h_mem => tactic => simp (config := {zetaDelta := true}) [hq, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]; exact post|}@
+  @{case h_len => exact Int.toBytes_length _ _|}@
+  @{kstep 0|}@
+  tactic =>
+  refine .done _ ⟨?_, ⟨@{?_, hdf, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩|rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩}@, ?_⟩, ?_, ?_⟩
+  · @{exact pc_return ra|simp (config := {zetaDelta := true}) only [BitVec.extractLsb'_eq_self, hlr]; exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])}@
+  @{· simp (config := {zetaDelta := true})|}@
+  · simp (config := {zetaDelta := true}) [hq, Owned.zero, emp_sep, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    @{exact Owned.intro post (Int.toBytes_length _ _)|exact post}@
+  all_goals simp (config := {zetaDelta := true}) [firstBit, BitVec.ofInt_ofBytes_toBytes 64 8 rfl@{, neg64|}@]
+
+end GenericLasso.Interned.@ARCH@.PruneMachine

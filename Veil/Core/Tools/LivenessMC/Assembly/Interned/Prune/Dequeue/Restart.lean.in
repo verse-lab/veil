@@ -1,0 +1,71 @@
+module
+
+public import DequeueRecord
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Driver
+open GenericLace.Native DriveImage GenericLasso.Interned.Loop GenericLasso.Interned.Prune
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 16384
+attribute [local instance] DriveImage.layout PruneImage.layout
+
+open GenericLasso.Interned.Recheck Lasso Stack
+
+def Resumed (u : MachineData) (R : Region) (s : MachineState) :=
+  s.pc = code.toExecutable.addrOf @pc:drive_resume@ ∧ Preserved u s.data ∧
+  (scratch s.data ⋆ R) s.data.dmem
+
+theorem restart_call {σ : Type u} [BEq σ] [LawfulBEq σ] [Hashable σ]
+    (cand : Candidate σ) (ptr : σ → W) (keys : List σ) (unique : keys.Nodup)
+    (g : W) (old tag : σ → W) (fresh : ∀ q ∈ keys, tag q ≠ g)
+    (inside : cand.states.toList ⊆ keys)
+    (bound : cand.states.toList.length * 8 < 2 ^ 64) (fit : cand.regions < 2^64)
+    (p batch base root last prev : W) (R : Region)
+    (u : MachineData) (ctx : u.regs.@CTX@.toBitVec = p)
+    @{(align : u.regs.rsp.toBitVec.toNat % 16 = 0) (df : u.df = false)|(align : EntryAligned u)}@
+    (hb : u.regs.@LEN@.toBitVec = batch) (hc : u.regs.@LOW@.toBitVec.toNat = cand.regions)
+    (hg : u.regs.@ALIVE@.toBitVec = g)
+    (mem : (scratch u ⋆ (fields p batch base (endAt base cand.states.toList.length 8) root last prev ⋆
+      (table ptr keys old tag cand.states.toList base ⋆ R))) u.dmem) :
+    let xs := cand.states.toList
+    let stop := endAt base xs.length 8
+    let tags := assign g tag xs
+    Eventually (step1 code.toExecutable) (Resumed u
+      (fields p batch base stop base stop (.ofNat 64 cand.regions) ⋆
+        (table ptr keys (fun _ => 0) tags xs base ⋆ R)))
+      ⟨u, code.toExecutable.addrOf @pc:drive_dequeue+14@⟩ := by
+  intro xs stop tags
+  have call := (Restriction.linked_restart cand ptr keys unique g old tag fresh inside bound fit
+    p batch base root last prev R (code.toExecutable.addrOf @pc:drive_dequeue+16@)).2.2
+  rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl] at call
+  @{obtain ⟨bs,len,stack⟩ := Owned.elim mem|rw [scratch,emp_sep] at mem}@
+  sym only =>
+  kstep 2
+  @{case h_mem => tactic => simp (config := {zetaDelta := true}); exact stack|}@
+  @{case h_len => exact len|}@
+  kstep 0
+  tactic =>
+  refine eventually_trans _ _ _ _ (embed_queue _ _ (call _ ?_)) ?_
+  · refine ⟨⟨?_,@{df|?_}@,?_⟩,@{ctx|?_}@,hb,hc,hg⟩
+    · @{simp (config := {zetaDelta := true}) [BitVec.toNat_sub]; simp at align; omega|exact align}@
+    @{|· simp (config := {zetaDelta := true})}@
+    · simp (config := {zetaDelta := true}) [Owned.zero,emp_sep,-Std.HashSet.length_toList]
+      @{exact Mem.storeInt_sep _ 8 _ _ _ ⟨stack,len⟩ _|exact mem}@
+    @{|· simp (config := {zetaDelta := true}) [ctx]}@
+  rintro ⟨s,pc⟩ ⟨here,sp,@{direction,|}@saved,hm⟩
+  dsimp only at here sp
+  subst pc
+  simp (config := {zetaDelta := true}) [Owned.zero,emp_sep,-Std.HashSet.length_toList] at sp hm
+  @{rw [BitVec.sub_add_cancel] at sp|}@
+  sym only => kstep 1; tactic =>
+  refine .done _ ⟨rfl,⟨sp,@{direction,|}@saved⟩,?_⟩
+  @{rw [scratch,sp]|rw [scratch,emp_sep]}@
+  exact hm
+
+end GenericLasso.Interned.@ARCH@.Driver

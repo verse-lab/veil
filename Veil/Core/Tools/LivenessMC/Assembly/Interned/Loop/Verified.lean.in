@@ -1,0 +1,90 @@
+module
+
+public import PassClose
+import all Lasso.InternNat.Check
+import all Lasso.SCC.StreettPruneFastP
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@
+open GenericLace.Native Lasso Lasso.InternNat PassImage Boundary Loop
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {σ : Type u} {L : Type w} {μ : Type x}
+  [BEq σ] [Hashable σ] [Inhabited σ] [LawfulBEq σ] [LawfulHashable σ]
+  (c : Arena σ L)
+  (expand : μ → σ → Expansion σ × μ)
+  (external : μ → Array (Candidate σ) → Loop.Region)
+  (legal : ∀ m q, q ∈ c.d.keys → Legal c.d c.cs (expand m q).1.val)
+
+include legal in
+/-- Well-founded induction over undiscovered vertices and the remaining
+work on open frames, across ABI boundaries as well as local branches. -/
+theorem continue_pass (answer : Answer σ μ) (a : StreettAuxF σ) (fs : Frames σ) (external : μ → Array (Candidate σ) → Loop.Region) :
+    Continue c expand external answer a fs := by
+  have ih : Earlier c expand answer a fs := by
+    intro b gs smaller
+    exact continue_pass answer b gs
+  cases fs with
+  | nil => exact continue_roots legal ih
+  | cons f fs =>
+    by_cases next : f.val.idx < f.val.succ.size
+    · exact continue_edge legal ih next
+    intro bits roots m base old R t ra phase initial s h allowed short result inside
+    obtain ⟨low,mask,top,_,fit,_,le,_⟩ := h.back
+    have done := Nat.le_antisymm le (Nat.le_of_not_lt next)
+    by_cases root : low = f.val.pos
+    · subst low
+      exact continue_component ih done top fit bits roots m base old R t ra phase initial s
+        h allowed short result inside
+    exact continue_parent ih done top root bits roots m base old R t ra phase initial s
+      h allowed short result inside
+termination_by (Pass.remaining c.d.keys a,Pass.work fs)
+decreasing_by
+  simp_wf
+  rcases smaller with less | ⟨le,work⟩
+  · exact Prod.Lex.left _ _ less
+  rcases Nat.lt_or_eq_of_le le with less | eq
+  · exact Prod.Lex.left _ _ less
+  rw [eq]
+  exact Prod.Lex.right _ work
+
+include legal in
+/-- The linked lasso_pass bytes, for all ordered root lists and all model
+providers satisfying the finite arena and label bounds. The single answer
+from Lasso's streettRunM specifies every completed run of the callback
+protocol. The initial caller supplies only the ordinary empty arena,
+the actual root array, and its own disjoint memory. -/
+theorem linked_streettRunM (roots : List σ) (m : μ)
+    (allowed : roots ⊆ c.d.keys) (short : roots.length < 2 ^ 61) :
+    encoding code = some bytes ∧
+    ∃ answer, streettRunM c.cs c.committed expand roots m = some answer ∧
+      ∀ (base old : W) (R : Loop.Region) (t : MachineData) (ra : Int64),
+        Called t ra c.pass 0 c.dfs
+          (c.loop streettInitAuxF [] [] old (c.unread base roots ⋆ (R ⋆ external m #[]))) →
+        Execution c expand answer (c.rootArray base roots ⋆ R) external m #[] t ra 0 (entry t) := by
+  obtain ⟨answer,result⟩ := Pass.streettRunM_total c.d.keys c.cs c.committed expand
+    (fun m q hq => (legal m q hq).closed) roots m allowed
+  refine ⟨encoded,answer,result,?_⟩
+  intro base old R t ra initial
+  have enter := (linked_entry ra c.pass 0 c.dfs
+    (c.loop streettInitAuxF [] [] old (c.unread base roots ⋆ (R ⋆ external m #[])))).2
+  rw [CallSpec, Kraken.CallSpec.eq_of_findIdx? rfl] at enter
+  refine Execution.chain (enter t initial) ?_
+  rintro ⟨s,pc⟩ ⟨pcEq,inside⟩
+  dsimp only at pcEq inside
+  subst pc
+  have go : c.run expand roots m streettInitAuxF [] = some answer := by
+    rw [c.run_nil]
+    exact result
+  have frame : c.cursorFrame [] = c.dfs := by simp [Arena.cursorFrame,Arena.frame,GenericLasso.Interned.Stack.endAt]
+  rw [←frame] at inside
+  exact .retire (Nat.zero_le _) <| continue_pass c expand legal answer streettInitAuxF [] external
+    [] roots m base old R t ra 0 _ s (Invariant.init c.d c.cs) allowed short go inside
+
+end GenericLasso.Interned.@ARCH@

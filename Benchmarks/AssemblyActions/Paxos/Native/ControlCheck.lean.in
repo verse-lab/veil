@@ -1,0 +1,171 @@
+module
+
+public import Control
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Controller
+open GenericLace.Native GenericLace.Native.@ISA@ GenericLace.Native.Snapshots.@ISA@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+variable (tail : Program) [Kraken.WellFormedLayout (prog (provider tail))]
+variable {orig : MachineData} {r : Runtime} {m : Mem 64} {t : MachineState}
+
+def beginCopy (parent slots count op : W) (x : Args) :=
+  x.a = parent + 32 ∧ x.b = count ∧ x.c = op ∧ x.d = slots
+
+def update (r : Runtime) (parent count len stride : W) (m : Mem 64) :=
+  let u := write m (r.context+16) count
+  let v := write u (r.context+8) (len+parent+24)
+  write v r.context (stride+(parent+32))
+
+structure Setup (r : Runtime) (parent count len stride stable n op : W) (m : Mem 64) : Prop where
+  source : Cell (parent+24) count m
+  countSlot : ∃ old, Cell (r.context+16) old m
+  length : Cell parent len (write m (r.context+16) count)
+  endSlot : ∃ old, Cell (r.context+8) old (write m (r.context+16) count)
+  width : Cell (r.context+96) stride
+    (write (write m (r.context+16) count) (r.context+8) (len+parent+24))
+  ptrSlot : ∃ old, Cell r.context old
+    (write (write m (r.context+16) count) (r.context+8) (len+parent+24))
+  copy : Cell (r.context+104) op (update r parent count len stride m)
+  slots : Cell (r.context+64) stable (update r parent count len stride m)
+  acceptors : Cell (r.context+24) n (update r parent count len stride m)
+
+theorem setup {parent count len stride stable n op : W}
+    (start : Current tail orig r parent m (@pc:model_next@ + 4) t)
+    (fields : Setup r parent count len stride stable n op m) :
+    Run tail t (Prepared tail orig r (update r parent count len stride m)
+      @call:copy@ (beginCopy parent stable n op)) := by
+  rcases t with ⟨s,pc⟩
+  rcases start with ⟨⟨here,hm,active⟩,hp,hq⟩
+  dsimp only at here hm hp hq
+  subst pc m
+  obtain ⟨⟨_,src⟩,⟨_,_,a⟩,⟨_,size⟩,⟨_,_,b⟩,⟨_,width⟩,⟨_,_,c⟩,⟨_,copy⟩,⟨_,slots⟩,⟨_,acc⟩⟩ := fields
+  unfold Run
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hq]; exact src
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact a
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hp,hq,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact size
+  case h_len => exact Int.toBytes_length _ _
+  kstep 3
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hp,hq,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact b
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hp,hq,-BitVec.toInt_add,-BitVec.toNat_add,
+      BitVec.ofInt_ofBytes_toBytes 64 8 rfl,BitVec.add_comm]
+    simpa [update,write,-BitVec.toInt_add,BitVec.add_comm] using width
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hp,hq,-BitVec.toInt_add,-BitVec.toNat_add,
+      BitVec.ofInt_ofBytes_toBytes 64 8 rfl,BitVec.add_comm]
+    simpa [update,write,-BitVec.toInt_add,BitVec.add_comm] using c
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hp,hq,-BitVec.toInt_add,-BitVec.toNat_add,
+      BitVec.ofInt_ofBytes_toBytes 64 8 rfl,BitVec.add_comm]
+    simpa [update,write,-BitVec.toInt_add,BitVec.add_comm] using copy
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hp,hq,-BitVec.toInt_add,-BitVec.toNat_add,
+      BitVec.ofInt_ofBytes_toBytes 64 8 rfl,BitVec.add_comm]
+    simpa [update,write,-BitVec.toInt_add,BitVec.add_comm] using slots
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hp,hq,-BitVec.toInt_add,-BitVec.toNat_add,
+      BitVec.ofInt_ofBytes_toBytes 64 8 rfl,BitVec.add_comm]
+    simpa [update,write,-BitVec.toInt_add,BitVec.add_comm] using acc
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  refine .done _ ⟨⟨rfl,?_,active⟩,?_,?_,?_,?_⟩
+  all_goals simp (config := {zetaDelta := true}) [args,hp,hq,-BitVec.toInt_add,
+    -BitVec.toNat_add,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,BitVec.add_comm,update,write]
+
+def checkArg (r : Runtime) (x : Args) := x.a = r.context
+def expandArg (r : Runtime) (dst : W) (x : Args) := x.a = r.context ∧ x.b = dst
+
+theorem typeOK {out : W} (context : Cell (r.ptr+96) r.context m)
+    (start : Result tail orig r m @call:copy@ out t) :
+    Run tail t (if out = 0 then At tail orig r m @pc:model_bad@
+      else Prepared tail orig r m @call:check@ (checkArg r)) := by
+  rcases t with ⟨s,pc⟩
+  rcases start with ⟨⟨here,hm,active⟩,ret⟩
+  dsimp only at here hm active ret
+  subst pc m
+  obtain ⟨_,ctx⟩ := context
+  have hp := tableRegister active
+  unfold Run
+  sym => kstep @{2|1}@; tactic =>
+  rename_i a@{ _|}@
+  have eq : (a == @{BitVec.zero 64|0}@) = true ↔ out = 0 := by
+    simp (config := {zetaDelta := true}) [ret@{,BitVec.zero|}@]
+  simp only [eq]
+  split
+  · sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,rfl,active⟩
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact ctx
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨⟨rfl,rfl,active⟩,?_⟩
+  simp (config := {zetaDelta := true}) [args,checkArg,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+theorem consistency {out : W} {dst : W} (output : Cell (r.context+72) dst m)
+    (context : Cell (r.ptr+96) r.context m)
+    (start : Result tail orig r m @call:check@ out t) :
+    Run tail t (if out = 0 then At tail orig r m @pc:model_bad@
+      else Prepared tail orig r m @call:expand@ (expandArg r dst)) := by
+  rcases t with ⟨s,pc⟩
+  rcases start with ⟨⟨here,hm,active⟩,ret⟩
+  dsimp only at here hm active ret
+  subst pc m
+  obtain ⟨_,ctx⟩ := context
+  obtain ⟨_,dst⟩ := output
+  have hp := tableRegister active
+  unfold Run
+  sym => kstep @{2|1}@; tactic =>
+  rename_i a@{ _|}@
+  have eq : (a == @{BitVec.zero 64|0}@) = true ↔ out = 0 := by
+    simp (config := {zetaDelta := true}) [ret@{,BitVec.zero|}@]
+  simp only [eq]
+  split
+  · sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,rfl,active⟩
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact ctx
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact dst
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨⟨rfl,rfl,active⟩,?_⟩
+  simp (config := {zetaDelta := true}) [args,expandArg,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+end PaxosNative.@ISA@.Controller

@@ -1,0 +1,159 @@
+module
+
+public import DispatchSave
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLace.Native.Snapshots.@ISA@.Dispatch
+open GenericLace.Native.@ISA@
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+structure Runtime where
+  ptr : W
+  table : W
+  candidate : W
+  remaining : W
+  context : W
+
+def Runtime.heap (r : Runtime) (parent : W) : Heap :=
+  wordAt (r.ptr+72) r.table ⋆ (wordAt (r.ptr+80) r.candidate ⋆
+    (wordAt (r.ptr+88) r.remaining ⋆ (wordAt (r.ptr+96) r.context ⋆
+    (wordAt (r.ptr+104) 0 ⋆ wordAt (r.ptr+112) parent))))
+
+private theorem index_cell {idx : W} {xs : List Node} {x : Node} {m : Mem 64} {F : Heap}
+    (mem : (indexAt idx xs ⋆ F) m) (member : x ∈ xs) :
+    Cell (idx+x.key) x.ptr m := by
+  induction xs generalizing F with
+  | nil => contradiction
+  | cons y ys ih =>
+    rw [indexAt,sep_assoc] at mem
+    rcases List.mem_cons.mp member with rfl | rest
+    · exact ⟨_,mem⟩
+    rw [sep_comm_l] at mem
+    exact ih mem rest
+
+theorem lookup {d : Table} {bs spare : List W} {xs : List Node} {x : Node} {m : Mem 64} {F : Heap}
+    (mem : (tableAt d bs xs spare ⋆ F) m) (member : x ∈ xs) :
+    Cell (d.addr+16) d.index m ∧ Cell (d.index+x.key) x.ptr m := by
+  simp only [tableAt,header,sep_assoc] at mem
+  constructor
+  · repeat rw [sep_comm_l _ (wordAt (d.addr+16) _)] at mem
+    exact ⟨_,mem⟩
+  · repeat rw [sep_comm_l _ (indexAt d.index _)] at mem
+    exact index_cell mem member
+
+theorem Runtime.record {r : Runtime} {oldParent : W} {m : Mem 64} {F : Heap}
+    (mem : (r.heap oldParent ⋆ F) m) (parent : W) :
+    Cell (r.ptr+72) r.table m ∧ Cell (r.ptr+112) oldParent m ∧
+    let u := write m (r.ptr+112) parent
+    Cell (r.ptr+96) r.context u ∧ Cell (r.ptr+80) r.candidate u ∧
+    (r.heap parent ⋆ F) u := by
+  simp only [heap,sep_assoc] at mem
+  refine ⟨⟨_,mem⟩,?_⟩
+  repeat rw [sep_comm_l _ (wordAt (r.ptr+112) _)] at mem
+  have post := Mem.storeInt_sep _ 8 _ _ _ ⟨mem,Int.toBytes_length _ _⟩ parent.toInt
+  refine ⟨⟨_,mem⟩,?_,?_,?_⟩
+  · repeat rw [sep_comm_l _ (wordAt (r.ptr+96) _)] at post
+    exact ⟨_,post⟩
+  · repeat rw [sep_comm_l _ (wordAt (r.ptr+80) _)] at post
+    exact ⟨_,post⟩
+  · simpa only [heap,write,sep_assoc,sep_comm,sep_comm_l] using post
+
+variable (model : Program) [Kraken.WellFormedLayout (prog (bridge ++ model))]
+local notation "image" => prog (bridge ++ model)
+
+def Request (orig : MachineData) (r : Runtime) (parent i : W) (m : Mem 64)
+    (t : MachineState) : Prop :=
+  t.pc = (image).toExecutable.addrOf @pc:model_next@ ∧ t.data.dmem = m ∧
+  Active orig t.data r.ptr ∧ t.data.regs.@R0@.toBitVec = r.context ∧
+  t.data.regs.@R1@.toBitVec = parent ∧ t.data.regs.@R2@.toBitVec = i ∧
+  t.data.regs.@R3@.toBitVec = r.candidate
+
+theorem request {orig : MachineData} {r : Runtime} {idx parent old k i : W}
+    {m : Mem 64} {s : MachineState} {F : Heap}
+    (stashed : Stashed model orig r.ptr k i m s) (mem : (r.heap old ⋆ F) m)
+    (index : Cell (r.table+16) idx m) (loaded : Cell (idx+k) parent m) :
+    Eventually (step1 (image).toExecutable)
+      (Request model orig r parent i (write m (r.ptr+112) parent)) s := by
+  rcases s with ⟨t,pc⟩
+  rcases stashed with ⟨here,hm,active,hk,hi⟩
+  dsimp only at here hm hk hi
+  subst pc m
+  obtain ⟨⟨_,table⟩,⟨_,previous⟩,⟨_,context⟩,⟨_,candidate⟩,_⟩ := Runtime.record mem parent
+  obtain ⟨_,idxRead⟩ := index
+  obtain ⟨_,parentRead⟩ := loaded
+  have hp : t.regs.@{r15|X28}@.toBitVec = r.ptr := by
+    obtain ⟨@{_,_,_,_,_,_,_,hp|_,_,_,_,_,_,_,_,_,_,_,hp}@⟩ := active
+    exact hp
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact table
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact idxRead
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hk,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact parentRead
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact previous
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hp,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact context
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  case h_mem => tactic =>
+    simp (config := {zetaDelta := true}) [hp,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+    exact candidate
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  tactic =>
+  refine .done _ ⟨rfl,?_,active,?_,?_,?_,?_⟩
+  all_goals simp (config := {zetaDelta := true}) [hp,hi,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+def pending (v : V) (r : Runtime) (scratch : Scratch) (parent : W) (d : Table)
+    (bs : List W) (xs : List Node) (spare : List W) (F : Heap) : Heap :=
+  wordAt v.base r.ptr ⋆ (scratch.heap r.ptr ⋆ (r.heap parent ⋆ (tableAt d bs xs spare ⋆ F)))
+
+/-- From a FIFO request, save every live register, look up the parent
+by key, and deliver the exact arguments at the model's first instruction.
+The table and the rest of the caller's frame are untouched. -/
+theorem enter {orig : MachineData} {r : Runtime} {v : V} {i old : W} {scratch : Scratch}
+    {d : Table} {bs spare : List W} {xs : List Node} {x : Node}
+    {m : Mem 64} {s : MachineState} {F : Heap}
+    (ask : (driver (bridge ++ model) orig).ask v x.key i m s)
+    (mem : pending v r scratch old d bs xs spare F m) (table : r.table = d.addr)
+    (member : x ∈ xs) :
+    Eventually (step1 (image).toExecutable)
+      (fun t => ∃ u, Request model orig r x.ptr i u t ∧
+        pending v r (saving orig v x.key i) x.ptr d bs xs spare F u) s := by
+  unfold pending at mem ⊢
+  have base : Cell v.base r.ptr m := ⟨_,mem⟩
+  rw [sep_comm_l] at mem
+  obtain ⟨room,stored⟩ := Scratch.save (saving orig v x.key i) mem
+  refine eventually_trans _ _ _ _ (save model ask base room) ?_
+  intro t stashed
+  have index := stored
+  repeat rw [sep_comm_l _ (tableAt d bs xs spare)] at index
+  obtain ⟨idx,ptr⟩ := lookup index member
+  rw [← table] at idx
+  repeat rw [sep_comm_l _ (r.heap old)] at stored
+  have wrote := (Runtime.record stored x.ptr).2.2.2.2
+  refine eventually_weaken _ _ _ _ ?_ (request model stashed stored idx ptr)
+  intro u req
+  refine ⟨_,req,?_⟩
+  simpa only [sep_assoc,sep_comm,sep_comm_l] using wrote
+
+end GenericLace.Native.Snapshots.@ISA@.Dispatch

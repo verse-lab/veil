@@ -509,6 +509,14 @@ syntax assumptionsHoldBy := &"assumptions_hold_by " tacticSeq
 scoped syntax (name := modelCheck) "#model_check " (modelCheckMode)? term:max
   (notFollowedBy(assumptionsHoldBy) term:max)? Parser.Tactic.optConfig (assumptionsHoldBy)? : command
 
+/-- Capture the exact input to sequential Lace and print a proof task for
+a model-specific x86-64 or ARM64 implementation. No search runs here.
+The default declaration is `assemblyModel`. Use `as name` to capture
+several instances in the same module. -/
+scoped syntax (name := modelCheckAssembly) (priority := high)
+  "#model_check " &"assembly " term:max (ppSpace atomic(term:max))? (" as " ident)?
+  Parser.Tactic.optConfig : command
+
 /-- Build the model checker that `#model_check compiled` would run for module `X` with the given
 instantiation, theory and options, *without running it*. Use it outside module `X`, typically in a
 file importing the one that declares it: there `X` needs `#gen_executable` (or a `#model_check`,
@@ -552,7 +560,7 @@ Violations display the state projections of a counterexample stem and repeating 
 
 Properties named in brackets are checked alone, in declaration order.
 
-`route` selects the search (`Veil.LivenessMC.Route`); the default is `fair`. `ndfs` also needs
+`route` selects the search (`Veil.LivenessMC.Route`); the default is `interned`. `ndfs` also needs
 `finite_reach_by`. As with `#model_check`, write the theory term (`{}` if empty) before the option.
 
 ```
@@ -567,6 +575,13 @@ Properties named in brackets are checked alone, in declaration order.
 -/
 scoped syntax (name := livenessCheck) "#temporal_check " (propertyName)* (modelCheckMode)? term:max
   (notFollowedBy(assumptionsHoldBy) term:max)? Parser.Tactic.optConfig (finiteReachBy)? (assumptionsHoldBy)? : command
+
+/-- Export the labelled actions, concrete theory and selected properties for
+a proof of assembly equivalence with the default interned Lasso search.
+No search runs here. Use `as name` to capture multiple instances. -/
+scoped syntax (name := temporalCheckAssembly) (priority := high)
+  "#temporal_check " (propertyName)* &"assembly " term:max (ppSpace atomic(term:max))?
+  (" as " ident)? Parser.Tactic.optConfig : command
 
 /-- Execute a concrete Veil action/procedure term using the same nondeterministic
 extraction machinery as `#model_check`, and print every possible return value

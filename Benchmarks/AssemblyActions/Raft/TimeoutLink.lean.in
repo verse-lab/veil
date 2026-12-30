@@ -1,0 +1,28 @@
+import GuardProofs
+import TimeoutModel
+
+namespace Protocols.@ARCH@
+open GenericLace.Native Kraken.@CPU@ Kraken.@CPU@.@ABI@
+open RaftTimeout _root_.RaftTimeoutImage
+
+set_option synthInstance.maxSize 8192
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+theorem linked_timeout {n : Nat} [NeZero n] (th : Config n) (s : Snapshot n)
+    (i : Server n) (h : inBounds th s) :
+    letI := layout
+    GenericLace.Native.@ARCH@.encoding code = some bytes ∧
+    ∃ word : W,
+      (∀ (R : Mem 64 → Prop) (ra : Int64),
+        CallSpec code "raft_timeout" ra
+          (fun t => @ABI@.Call 0 R ra t ∧
+            t.regs.@REG0@.toBitVec = encode (role s i) ∧
+            t.regs.@REG1@.toBitVec = .ofNat 64 (term s i))
+          (fun t u => @ABI@.Ret 0 R ra t u ∧ RetU64 u word) (by decide)) ∧
+      decode th s i word = constrained th s i := by
+  letI := layout
+  exact ⟨encoded, _, Protocols.@ARCH@.timeout _ _, timeout_correct th s i h⟩
+
+
+end Protocols.@ARCH@

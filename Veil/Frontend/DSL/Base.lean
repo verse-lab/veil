@@ -2,8 +2,12 @@ module
 
 public import Veil.Core.Tools.ModelChecker.CompiledRuntime
 public import Veil.Core.Tools.ModelChecker.Concrete.Checker
+public import Veil.Core.Tools.ModelChecker.Concrete.LaceInput
+public import Veil.Core.Tools.ModelChecker.Concrete.Assembly
 public import Veil.Core.Tools.ModelChecker.Simulation
 public import Veil.Core.Tools.LivenessMC.Runtime
+public import Veil.Core.Tools.LivenessMC.LassoInput
+public import Veil.Core.Tools.LivenessMC.Assembly
 public import Veil.Frontend.DSL.Action.Extract
 public import Veil.Frontend.Std
 -- Generated checks and counterexamples evaluate the standard instances,

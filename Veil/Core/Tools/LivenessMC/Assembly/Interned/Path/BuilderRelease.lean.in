@@ -1,0 +1,116 @@
+module
+
+public import PathBuilderContract
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path.Build
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Stitch
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+open GenericLasso.Interned.Stack (endAt)
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
+  (d : Network σ) (req : Request σ) (stamp : W) (x : Control)
+  (w : Scratch σ)
+
+theorem release (usable : w.Fit d) (src selected : W) (c : Cursor) (b : Buffer σ)
+    (reuse : (Arena.mk d.queue w.b).Reusable (d.search req (w.word+1)) c.tail b) :
+    ∃ z, z.Fit d ∧ z.stamp = w.stamp+1 ∧
+      ∀ R, store d req (w.word+1) x src selected c b R = layoutAt d x z R := by
+  obtain ⟨slots,size,eq⟩ := reuse.recover
+  dsimp only at size eq
+  let z : Scratch σ := ⟨w.stamp+1,src,selected,c,⟨b.seen,slots,w.b.pool⟩⟩
+  refine ⟨z,?_,rfl,?_⟩
+  · obtain ⟨cap,small,clear,old⟩ := usable
+    refine ⟨by rwa [←size] at cap,by rwa [←size] at small,by rwa [←size] at clear,?_⟩
+    intro v
+    change (b.seen v).toNat ≤ w.stamp+1
+    rcases reuse.1 v with keep | latest
+    · rw [keep];exact Nat.le_succ_of_le (old v)
+    · rw [latest]
+      change (BitVec.ofNat 64 w.stamp + 1).toNat ≤ _
+      rw [show BitVec.ofNat 64 w.stamp + 1 = BitVec.ofNat 64 (w.stamp+1) by rw [BitVec.ofNat_add];rfl,
+        BitVec.toNat_ofNat]
+      exact Nat.mod_le _ _
+  · intro R
+    have stamp' : z.word = w.word+1 := by simp [Scratch.word,z,BitVec.ofNat_add]
+    unfold layoutAt
+    rw [stamp']
+    dsimp only [store,owned,Bfs.buffer,Bfs.storage,Network.search,z,fields]
+    rw [sep_comm_l (queue c.tail _),←sep_assoc b.pool,eq]
+    ac_rfl
+
+def After (r : Reply) (R : Region) : Goal :=
+  fun a s => ∃ z, z.Fit d ∧ z.stamp = w.stamp+1 ∧
+    Waiting d (x.step r).1 req.phase (x.step r).2.word z R a s
+
+omit [LawfulBEq σ] [LawfulHashable σ] in
+theorem stitch (r : Reply) (R : Region) (a : Activation)
+    (held : ∃ T, a.frame d.p = r.body ⋆ T) :
+    ∀ s, Send (a.caller d.p) r.phase.word r.result r.edge
+      (layoutAt d x w (R ⋆ a.frame d.p)) s →
+    Eventually (step1 code.toExecutable)
+      (Waiting d (x.step r).1 r.phase.word (x.step r).2.word w R a) s := by
+  intro s ready
+  obtain ⟨T,eq⟩ := held
+  let k := a.caller d.p
+  let extra := wordAt (d.p+24) w.src ⋆ (wordAt (d.p+176) w.selected ⋆
+    (fixed d w.word ⋆ (w.c.atMem (d.p+144) ⋆
+      Bfs.storage d.ptr d.keys (fun _ => d.gen) w.b.seen d.queue w.b.slots (w.b.pool ⋆ (R ⋆ T)))))
+  have cut (y : Control) : layoutAt d y w (R ⋆ a.frame d.p) =
+      y.atMem (k.base+88) ⋆ (r.body ⋆ extra) := by
+    unfold layoutAt fields extra Bfs.storage
+    rw [eq,show k.base = d.p from rfl]
+    ac_rfl
+  rw [cut] at ready
+  refine eventually_trans _ _ _ _ (linked_reconstruct_stitch k x r extra s ready) ?_
+  intro u done
+  unfold Waiting
+  rw [cut]
+  exact .done _ done
+
+theorem linked_reconstruct_release (usable : w.Fit d) (src selected : W) (c : Cursor) (b : Buffer σ)
+    (reuse : (Arena.mk d.queue w.b).Reusable (d.search req (w.word+1)) c.tail b)
+    (r : Reply) (mode : r.phase.word = req.phase) (R : Region)
+    (a : Activation) (held : ∃ T, a.frame d.p = r.body ⋆ T) :
+    ∀ s, Send (a.caller d.p) req.phase r.result r.edge
+      (store d req (w.word+1) x src selected c b (R ⋆ a.frame d.p)) s →
+    Eventually (step1 code.toExecutable) (After d req x w r R a) s := by
+  intro s ready
+  obtain ⟨z,fit,next,eq⟩ := release d req x w usable src selected c b reuse
+  rw [eq,←mode] at ready
+  refine eventually_trans _ _ _ _ (stitch d x z r R a held s ready) ?_
+  intro u done
+  rw [mode] at done
+  exact .done _ ⟨z,fit,next,done⟩
+
+def waitingFor (answer : Option (List σ)) (R : Region) :=
+  EndSearch d req (w.word+1) x ⟨d.queue,w.b⟩ answer R
+
+theorem missing (usable : w.Fit d) (r : Reply) (mode : r.phase.word = req.phase)
+    (which : Network.fromRow req) (zero : r.result = 0) (edge : r.edge = 0)
+    (empty : r.body = emp) (R : Region) (a : Activation) (s : MachineState)
+    (endp : waitingFor d req x w none R a s) :
+    Eventually (step1 code.toExecutable) (After d req x w r R a) s := by
+  obtain ⟨c,b,src,selected,reuse,loc⟩ := endp
+  refine eventually_trans _ _ _ _ (onEmpty (a.caller d.p) req.phase _ s loc) ?_
+  intro u h
+  refine linked_reconstruct_release d req x w usable src selected c b reuse r mode R a
+    ⟨_,by rw [empty,emp_sep]⟩ u ?_
+  rw [zero,edge]
+  rcases which with eq | eq
+  · rw [eq] at h ⊢
+    exact h
+  rw [eq] at h ⊢
+  exact h
+
+end GenericLasso.Interned.@ARCH@.Path.Build

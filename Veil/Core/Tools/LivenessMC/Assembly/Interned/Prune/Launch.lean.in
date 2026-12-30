@@ -1,0 +1,148 @@
+module
+
+public import PruneShell
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+import Lean
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Driver
+open GenericLace.Native DriveImage GenericLasso.Interned.Loop GenericLasso.Interned.Boundary
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 1500000
+set_option maxRecDepth 16384
+attribute [local instance] DriveImage.layout PassImage.layout
+
+variable {t u : MachineData} {ra : Int64} {p phase f : W} {R : Region}
+
+/-- The pass runs in a nested ABI frame and returns through the
+discriminator in the linked controller. -/
+def nested (t : MachineData) (ra : Int64) (p : W) (u : MachineData) (link : Int64) :=
+  link = returnPC ∧ ∃ v g, Inside t ra p g v ∧ sp u = passStack v ∧ SavedRegs v u
+
+def started (t : MachineData) (ra : Int64) (p phase f : W) (R : Region) (s : MachineState) :=
+  s = entry s.data ∧ nested t ra p s.data returnPC ∧
+  Called s.data returnPC p phase f (R ⋆ saves t ra)
+
+private theorem start {s : MachineState} {g : W}
+    (hu : Inside t ra p g u) (h : invoked u p phase f (R ⋆ saves t ra) s) :
+    started t ra p phase f R s := by
+  obtain ⟨pc,stack,regs,arg⟩ := h
+  refine ⟨?_,⟨rfl,u,g,hu,stack,regs⟩,arg⟩
+  cases s
+  exact congrArg (fun loc => (⟨_,loc⟩ : MachineState)) pc
+
+theorem lift_resume (h : running t ra p (header p phase f ⋆ R) u) :
+    Eventually (step1 code.toExecutable) (started t ra p phase f R)
+      ⟨u,code.toExecutable.addrOf @pc:drive_resume@⟩ := by
+  obtain ⟨⟨g,hu⟩,mem⟩ := running_iff.mp h
+  rw [sep_assoc (header _ _ _)] at mem
+  exact eventually_weaken _ _ _ _ (fun _ z => start hu z)
+    (linked_resume _ _ _ _ u hu.ctx hu.align @{hu.df |}@mem)
+
+theorem lift_result {s : MachineState} {link : Int64}
+    (inv : nested t ra p u link)
+    (ret : Returned u link p phase f (R ⋆ saves t ra) s) :
+    Eventually (step1 code.toExecutable) (fun z =>
+      z.pc = code.toExecutable.addrOf (destination phase) ∧
+      running t ra p (header p phase f ⋆ R) z.data ∧ RetU64 z.data phase ∧
+      z.data.dmem = s.data.dmem) s := by
+  obtain ⟨rfl,v,g,hv,stack,regs⟩ := inv
+  obtain ⟨pc,⟨pos,@DF@ kept,mem⟩,value⟩ := ret
+  rcases s with ⟨w,pc'⟩
+  dsimp only at pc pos kept mem value
+  subst pc'
+  have saved : SavedRegs v w := by simp only [SavedRegs] at regs kept ⊢; grind
+  unfold sp passStack at stack
+  have eq : w.regs.@{rsp|SP}@.toBitVec = v.regs.@{rsp|SP}@.toBitVec := by
+    rw [pos,stack@{,BitVec.sub_add_cancel|}@]
+  have hw : Inside t ra p g w := hv.savedRegs saved eq @{df|}@
+  have inside : running t ra p (header p phase f ⋆ R) w := by
+    apply running_iff.mpr
+    refine ⟨⟨g,hw⟩,?_⟩
+    rw [scratch,@{passStack,eq,←stack|emp_sep,passStack,eq,←stack}@,sep_assoc (header _ _ _)]
+    exact mem
+  refine eventually_weaken _ _ _ _ ?_ (linked_route w phase value)
+  rintro z ⟨whereTo,same,frame,reg⟩
+  exact ⟨whereTo,⟨⟨g,hw.frame frame⟩,same.symm ▸ inside.2⟩,reg,same⟩
+
+private theorem reset (old : W) (h : running t ra p (wordAt (p+176) old ⋆ R) u) :
+    Eventually (step1 code.toExecutable)
+      (fun z => z.pc = code.toExecutable.addrOf @pc:drive_resume@ ∧
+        running t ra p (wordAt (p+176) (p+168) ⋆ R) z.data)
+      ⟨u,entryPC 0⟩ := by
+  obtain ⟨⟨g,hu⟩,mem⟩ := h
+  rw [sep_comm_l _ (wordAt (p+176) old),sep_comm_l _ (wordAt (p+176) old)] at mem
+  have post : (wordAt (p+176) (p+168) ⋆ _) (write u.dmem (p+176) (p+168)) :=
+    Mem.storeInt_sep _ 8 _ _ _ ⟨mem,Int.toBytes_length _ _⟩ _
+  rw [sep_comm_l,sep_comm_l (wordAt _ _)] at post
+  have ctx := hu.ctx
+  unfold entryPC
+  simp only [show (0 : W) ≠ 1 by decide,ite_false]
+  sym only =>
+  kstep 3
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [ctx]; exact mem
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  refine .done _ ⟨rfl,⟨g,hu.frame (by simp [GenericLace.Native.@ARCH@.frame,SavedRegs])⟩,?_⟩
+  simpa (config := {zetaDelta := true}) [ctx,write,-BitVec.toNat_add,-BitVec.toInt_add,BitVec.add_comm (168#64)] using post
+
+private theorem begin_call (h : call t ra p (header p phase f ⋆ R)) :
+    Eventually (step1 code.toExecutable) (fun s =>
+      s.pc = entryPC phase ∧ running t ra p (header p phase f ⋆ R) s.data) (enter t) := by
+  rw [header,sep_assoc,sep_comm_l] at h ⊢
+  exact linked_enter _ _ _ _ _ h
+
+/-- A fresh caller need only supply a writable tail word. The linked
+controller initializes it to the address of the queue head. -/
+theorem linked_begin (old : W)
+    (arg : call t ra p (header p 0 f ⋆ (wordAt (p+176) old ⋆ R))) :
+    Eventually (step1 code.toExecutable)
+      (started t ra p 0 f (wordAt (p+176) (p+168) ⋆ R)) (enter t) := by
+  refine eventually_trans _ _ _ _ (begin_call arg) ?_
+  rintro ⟨v,pc⟩ ⟨atPC,inv⟩
+  dsimp only at atPC inv
+  subst pc
+  rw [sep_comm_l] at inv
+  refine eventually_trans _ _ _ _ (reset old inv) ?_
+  rintro ⟨w,pc⟩ ⟨atPC,now⟩
+  dsimp only at atPC now
+  subst pc
+  rw [sep_comm_l] at now
+  exact lift_resume now
+
+/-- A fresh ABI entry after model execution. The caller may change
+its stack, return address, and registers on every such entry. -/
+theorem linked_answer {σ : Type u} {L : Type w} [BEq σ] [Hashable σ] (c : Arena σ L)
+    (i : Input σ) (q : σ) (h n : Nat) (room : n + i.xs.length ≤ c.capacity)
+    (arg : call t ra c.pass (header c.pass 1 f ⋆ (c.request q f h n ⋆ (payload c i ⋆ R)))) :
+    Eventually (step1 code.toExecutable)
+      (started t ra c.pass 1 f (c.response q f h n i.output ⋆ (payload c i ⋆ R))) (enter t) := by
+  refine eventually_trans _ _ _ _ (begin_call arg) ?_
+  rintro ⟨u,pc⟩ ⟨atPC,inv⟩
+  dsimp only at atPC inv
+  subst pc
+  obtain ⟨⟨g,hu⟩,mem⟩ := running_iff.mp inv
+  rw [sep_assoc (header _ _ _),sep_assoc (c.request _ _ _ _),sep_assoc (payload _ _)] at mem
+  refine eventually_weaken _ _ _ _ ?_
+    (linked_delivery c i q f h n _ room u hu.ctx hu.align @{hu.df |}@mem)
+  rintro s ⟨v,stack,@DF@top,saved,done⟩
+  have pos : v.regs.@{rsp|SP}@.toBitVec = u.regs.@{rsp|SP}@.toBitVec := by
+    @{simpa only [passStack,BitVec.sub_add_cancel] using congrArg (· + (8 : W)) stack|exact stack}@
+  have inside : Inside t ra c.pass f v := hu.rewind ⟨pos,@DF@top,saved⟩
+  rw [←sep_assoc (payload _ _),←sep_assoc (c.response _ _ _ _ _)] at done
+  exact start inside done
+
+open Lean in
+run_meta do
+  for decl in [``linked_begin,``linked_answer,``lift_resume,``lift_result,``linked_leave] do
+    let used ← collectAxioms decl
+    unless used.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      throwError "Unexpected axioms in {decl}: {used}"
+    IO.println s!"{decl} uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Driver

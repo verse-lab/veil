@@ -60,6 +60,45 @@ theorem anyLT_eq_true {n : Nat} {f : (i : Nat) → i < n → Bool} :
     anyLT n f = true ↔ ∃ i, ∃ h : i < n, f i h = true := by
   simp only [anyLT, anyLT_go_eq_true, Nat.zero_le, true_and]
 
+/-- Check each candidate once, remembering whether there was a witness and stopping at the
+second one. This avoids a nested scan and needs no list of candidates. -/
+@[inline] def atMostOneLT (n : Nat) (f : (i : Nat) → i < n → Bool) : Bool :=
+  go false 0 n (Nat.zero_add n)
+where
+  @[specialize] go (seen : Bool) (i : Nat) : (k : Nat) → i + k = n → Bool
+    | 0, _ => true
+    | k + 1, h =>
+      if f i (by omega) then !seen && go true (i + 1) k (by omega)
+      else go seen (i + 1) k (by omega)
+
+private theorem atMostOneLT_go_eq_true {n : Nat} {f : (i : Nat) → i < n → Bool} :
+    ∀ k seen i (h : i + k = n), atMostOneLT.go n f seen i k h = true ↔
+      (∀ a (ha : a < n), i ≤ a → f a ha → seen = false) ∧
+      (∀ a (ha : a < n), i ≤ a → ∀ b (hb : b < n), i ≤ b → f a ha ∧ f b hb → a = b) := by
+  intro k
+  induction k with
+  | zero => intro seen i h; simp only [atMostOneLT.go]; grind
+  | succ k ih =>
+    intro seen i h
+    cases hf : f i (by omega) <;> cases seen <;> simp [atMostOneLT.go, hf, ih] <;> try grind
+    constructor
+    · grind
+    · intro unique
+      have := unique i (by omega) (by omega)
+      grind
+
+theorem atMostOneLT_eq_true {n : Nat} {f : (i : Nat) → i < n → Bool} :
+    atMostOneLT n f = true ↔ ∀ a (ha : a < n), ∀ b (hb : b < n), f a ha ∧ f b hb → a = b := by
+  simp [atMostOneLT, atMostOneLT_go_eq_true]
+
+/-- Take precedence over `decidableForallFin` for the two-variable uniqueness condition. -/
+@[macro_inline] scoped instance (priority := high + 1) decidableAtMostOneFin {n : Nat}
+    (P : Fin n → Prop) [DecidablePred P] : Decidable (∀ a b, P a ∧ P b → a = b) :=
+  decidable_of_iff (atMostOneLT n (fun i h => decide (P ⟨i, h⟩)) = true) <| by
+    simp only [atMostOneLT_eq_true, decide_eq_true_eq]
+    exact ⟨fun h a b h' => Fin.ext (h a.1 a.2 b.1 b.2 h'),
+      fun h a ha b hb h' => congrArg Fin.val (h ⟨a, ha⟩ ⟨b, hb⟩ h')⟩
+
 @[macro_inline] scoped instance (priority := high) decidableForallFin {n : Nat} (P : Fin n → Prop)
     [DecidablePred P] : Decidable (∀ i, P i) :=
   decidable_of_iff (allLT n (fun i h => decide (P ⟨i, h⟩)) = true) <| by

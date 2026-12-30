@@ -1,0 +1,95 @@
+module
+
+public import Invariant
+public import DijkstraImage
+public import PassBegin
+public import BoundaryState
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Cross
+open GenericLace.Native Lasso GenericLasso.Interned.Cross Boundary Loop
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Std.ExtHashMap DijkstraImage
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {σ : Type u} (t : MachineData) (ra : Int64) (p phase top f : W)
+    (R : Region) (s : MachineState)
+
+def entry (a : MachineData) : MachineState := ⟨a,code.toExecutable.addrOf @pc:lasso_cross@⟩
+
+def Entry (t : MachineData) (ra : Int64) (p phase top : W) (R : Region) : Prop :=
+  @ABI@.Call 32 (header p phase top ⋆ R) ra t ∧ ArgU64 t p
+
+def AtRoot :=
+  s.pc = code.toExecutable.addrOf @pc:cross_root@ ∧ Active t ra p phase top f R s.data
+
+def AtDispatch :=
+  s.pc = code.toExecutable.addrOf @pc:cross_dispatch@ ∧ Active t ra p phase top f R s.data
+
+def AtPop :=
+  s.pc = code.toExecutable.addrOf @pc:cross_pop@ ∧ Active t ra p phase top f R s.data
+
+def AtRetain :=
+  s.pc = code.toExecutable.addrOf @pc:cross_retain@ ∧ Active t ra p phase top f R s.data
+
+def AtPush (ptr bits : W) (u : MachineState) :=
+  u.pc = code.toExecutable.addrOf @pc:cross_push@ ∧ Active t ra p phase top f R u.data ∧
+  u.data.regs.@LOW@.toBitVec = ptr ∧ u.data.regs.@ALIVE@.toBitVec = bits
+
+def AtUpdate (target bits : W) (u : MachineState) :=
+  u.pc = code.toExecutable.addrOf @pc:cross_update@ ∧ Active t ra p phase top f R u.data ∧
+  u.data.regs.@SND@.toBitVec = target ∧ u.data.regs.@ALIVE@.toBitVec = bits
+
+def AtReturn (v : W) (u : MachineState) :=
+  u.pc = code.toExecutable.addrOf @pc:cross_return@ ∧ Active t ra p phase top f R u.data ∧
+  u.data.regs.@FST@.toBitVec = v
+
+def LoopHead (fs : List (Step σ)) :=
+  if fs.isEmpty then AtRoot t ra p phase top f R else AtDispatch t ra p phase top f R
+
+structure Port (σ : Type u) where
+  arena : Search σ
+  admit : Region → MachineData → Int64 → Prop
+
+variable (port : Port σ) (image : Executable) (g : Graph σ) (roots : List σ)
+
+/-- On demand the provider reads exactly one system/product vertex,
+writes its expansion, and re-enters with the same private stack. -/
+def Supplies :=
+  let c := port.arena
+  ∀ (q : σ), q ∈ c.d.keys → ∀ {ext t ra u frame height n saved},
+    port.admit ext t ra → n + c.d.degree ≤ c.capacity →
+    Returned t ra c.pass 1 frame (c.request q frame height n ⋆ (saved ⋆ ext)) u →
+    Eventually (step1 image) (fun z => z = entry z.data ∧ ∃ ext' ra',
+      port.admit ext' z.data ra' ∧ Entry z.data ra' c.pass 1 frame
+        (c.response q frame height n (g.expand q) ⋆ (saved ⋆ ext'))) u
+
+variable [BEq σ] [Hashable σ]
+
+def called (z : MachineState) :=
+  let c := port.arena
+  roots ⊆ c.d.keys ∧ roots.length < 2 ^ 61 ∧ g.count < 64 ∧
+  (∀ q ∈ c.d.keys, ∀ v ∈ (g.expand q).1, v ∈ c.d.keys) ∧
+  (∀ q ∈ c.d.keys, (g.expand q).1.size ≤ c.d.degree) ∧ Supplies port image g ∧
+  z = entry z.data ∧ ∃ base ext link, port.admit ext z.data link ∧
+    Entry z.data link c.pass 0 c.dfs
+      (c.loop g.count dijkstraInitAux [] (c.unread base roots ⋆ ext))
+
+variable [Inhabited σ]
+
+def returned (answer : Answer σ) (z : MachineState) :=
+  let c := port.arena
+  ∃ ext orig link n, ∃ tail : Region, port.admit ext orig link ∧ n < 64 ∧
+    match answer with
+    | (none,a) => Invariant c a [] ∧ Returned orig link c.pass 0 c.dfs
+        (c.loop n a [] (tail ⋆ ext)) z
+    | (some (anchor,stem),a) =>
+      ∃ (x : Step σ) (fs : List (Step σ)), x.state = anchor ∧ ((x::fs).map (·.state)).reverse = stem ∧
+        Invariant c a (x::fs) ∧ Returned orig link c.pass 3 (c.cursor (x::fs))
+          (c.loop n a (x::fs) (tail ⋆ ext)) z
+
+end GenericLasso.Interned.@ARCH@.Cross

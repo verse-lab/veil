@@ -1,0 +1,95 @@
+module
+
+public import InternHash
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLace.Native.Snapshots.@ISA@
+open InternImage Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+def Compare (s : MachineData) (d p size slot cur i : W) (t : MachineState) :=
+  Cursor s d p size slot cur @pc:intern_compare@ t ∧ t.data.regs.@R5@.toBitVec = i
+
+variable {s : MachineData} {d p size slot cur i : W} {t : MachineState}
+
+theorem cmp (xs ys : Payload) (r : readWords s.dmem (p+24+i) xs)
+    (u : readWords s.dmem (cur+24+i) ys) (len : size = i + bytes xs)
+    (same : xs.length = ys.length) (short : xs.length * 8 < 2 ^ 64)
+    (entry : Compare s d p size slot cur i t) :
+    Run t (Cursor s d p size slot cur
+      (if xs = ys then @pc:intern_known@ else @pc:intern_next@)) := by
+  induction xs generalizing ys i t with
+  | nil =>
+    cases ys with
+    | cons => simp at same
+    | nil =>
+      rcases t with ⟨a,pc⟩
+      rcases entry with ⟨⟨⟨here,hm,fr,hd,hp,hn,hh⟩,hc⟩,hi⟩
+      dsimp only at here hn hi
+      subst pc
+      unfold Run
+      sym only => kstep 2; tactic =>
+      rename_i check@{ _|}@
+      simp only [show (check == @{BitVec.zero 64|0}@) = true by
+        simp (config := {zetaDelta := true}) [hn,hi,len,bytes@{, BitVec.zero|}@],ite_true]
+      sym only => kstep 0; tactic =>
+      exact .done _ ⟨⟨rfl,hm,fr,hd,hp,hn,hh⟩,hc⟩
+  | cons x xs ih =>
+    cases ys with
+    | nil => simp at same
+    | cons y ys =>
+      rcases t with ⟨a,pc⟩
+      rcases entry with ⟨⟨⟨here,hm,fr,hd,hp,hn,hh⟩,hc⟩,hi⟩
+      dsimp only at here hm hp hn hc hi
+      subst pc
+      have l := r.1
+      have rgt := u.1
+      rw [← hm] at l rgt
+      obtain ⟨_,left⟩ := l
+      obtain ⟨_,right⟩ := rgt
+      have ne : i ≠ size := by rw [len]; exact bytes_ne x xs i short
+      unfold Run
+      sym only => kstep 2; tactic =>
+      rename_i check@{ _|}@
+      have more : (check == @{BitVec.zero 64|0}@) = false := by
+        simp (config := {zetaDelta := true}) [hi,hn,ne,
+          @{BitVec.zero,BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@]
+      simp only [more,Bool.false_eq_true,ite_false]
+      sym only =>
+      kstep @{1|2}@
+      case h_mem => tactic =>
+        simp (config := {zetaDelta := true}) [hp,hi,BitVec.add_assoc,BitVec.add_comm,swap_add]
+        simpa [BitVec.add_assoc,BitVec.add_comm,swap_add] using left
+      case h_len => exact Int.toBytes_length _ _
+      kstep @{1|2}@
+      case h_mem => tactic =>
+        simp (config := {zetaDelta := true}) [hc,hi,BitVec.add_assoc,BitVec.add_comm,swap_add]
+        simpa [BitVec.add_assoc,BitVec.add_comm,swap_add] using right
+      case h_len => exact Int.toBytes_length _ _
+      kstep 2
+      tactic =>
+      rename_i test@{ _|}@
+      have other : @{(!(test == BitVec.zero 64))|(test != 0)}@ = true ↔ x ≠ y := by
+        simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+          @{BitVec.zero,BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@]
+      by_cases neq : x ≠ y
+      · simp only [other,neq,ite_true,List.cons.injEq,false_and,ite_false,Ne,not_false_eq_true]
+        sym only => kstep 0; tactic =>
+        exact .done _ ⟨⟨rfl,hm,fr,hd,hp,hn,hh⟩,hc⟩
+      simp only [Bool.eq_false_iff.mpr (mt other.mp neq),Bool.false_eq_true,ite_false,List.cons.injEq,Classical.byContradiction neq,true_and]
+      sym only => kstep 2; tactic =>
+      refine ih ys (i:=i+8) ?_ ?_ ?_ (by simpa using same) (by simp at short; omega) ?_
+      · rw [← BitVec.add_assoc]; exact r.2
+      · rw [← BitVec.add_assoc]; exact u.2
+      · rw [len,bytes_cons,BitVec.add_assoc]
+      · refine ⟨⟨⟨rfl,hm,fr,hd,hp,hn,hh⟩,hc⟩,?_⟩
+        simp (config := {zetaDelta := true}) [hi@{, BitVec.add_comm|}@]
+
+end GenericLace.Native.Snapshots.@ISA@

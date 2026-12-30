@@ -1,0 +1,133 @@
+module
+
+public import PendingLink
+public import Storage
+public import PruneLaunch
+public import PassSelection
+import all Lasso.SCC.StreettPrune
+import all Kraken.Separation
+import Lean
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Driver
+open GenericLace.Native DriveImage GenericLasso.Interned.Loop GenericLasso.Interned.Prune
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap Lasso Lasso.InternNat
+
+set_option maxHeartbeats 1500000
+set_option maxRecDepth 16384
+attribute [local instance] DriveImage.layout
+
+variable {σ : Type u} {L : Type w} [BEq σ] [LawfulBEq σ] [Hashable σ] [LawfulHashable σ]
+  [Inhabited σ] {t u : MachineData} {ra : Int64}
+
+/-- Capture a component, advance the storage cursors, and return to DFS.
+The queue may keep referring to an older batch that is physically owned
+by the active candidate's DFS frame. -/
+theorem linked_pending_stored (c : Arena σ L) (x : Component σ)
+    (same : x.pass = c.pass) (layout : x.l = c.l)
+    (valid : x.Valid c.cs.numMarks)
+    (nd : (x.a.live.extract x.step.pos x.a.live.size).toList.Nodup)
+    (mask status : W) (failed : status ≠ 0) (short : c.committed < 2 ^ 64)
+    (saved : Region) (keys : List σ) (sub : x.keys ⊆ keys)
+    (nz : ∀ q ∈ keys, c.ptr q ≠ 0)
+    (s : Storage σ) (xs ys zs retained : List Batch)
+    (h : s.Valid keys (xs ++ ys ++ retained)) (own : s.Earlier (xs ++ zs))
+    (available : 0 < s.headers.length) (count : x.a.live.size-x.step.pos ≤ s.slots.length)
+    (old : schedule s.states xs = x.a.pending.toList)
+    (R : Region)
+    (inv : running t ra c.pass (Boundary.header c.pass 2 x.frame ⋆
+      (x.pending.before (c.selection x mask saved) ⋆
+      (wordAt (c.pass+176) (cursor (c.pass+168) xs) ⋆
+      (queue (c.pass+168) (xs ++ ys) ⋆ (s.heap c.pass c.ptr keys (xs ++ zs) ⋆ R))))) u) :
+    ∃ (xs' : List Batch) (s' : Storage σ),
+      schedule s'.states xs' = (Close.resume c.committed x.a x.step mask status).1.pending.toList ∧
+      s'.Valid keys (xs' ++ ys ++ retained) ∧ s'.Earlier (xs' ++ zs) ∧
+      s'.headers.length + 1 = s.headers.length ∧
+      s'.slots.length + (x.a.live.size-x.step.pos) = s.slots.length ∧
+      s.fresh.toNat ≤ s'.fresh.toNat ∧
+      (∀ addr : W, addr.toNat < s.fresh.toNat → s'.base addr = s.base addr ∧
+        s'.states addr = s.states addr) ∧
+      Eventually (step1 code.toExecutable) (started t ra c.pass 2 x.frame
+        (x.pending.before (c.selection x mask saved) ⋆
+        (wordAt (c.pass+176) (cursor (c.pass+168) xs') ⋆
+        (queue (c.pass+168) (xs' ++ ys) ⋆ (s'.heap c.pass c.ptr keys (xs' ++ zs) ⋆ R)))))
+        ⟨u,code.toExecutable.addrOf (destination 2)⟩ := by
+  let a := x.a.live
+  let lo := x.step.pos
+  let n := a.size - lo
+  let committed := BitVec.ofNat 64 c.committed
+  let states := sccSetOf a lo
+  let b := s.take h.nonzero
+  let s' := s.consume c.ptr committed mask states n
+  let xs' := b.front xs committed mask
+  have slice : (a.extract lo a.size).toList ⊆ keys := by
+    have eq : (a.extract lo a.size).toList = a.toList.drop lo := by
+      simp [List.extract_eq_take_drop]
+      exact List.take_of_length_le (by simp)
+    rw [eq]
+    exact List.Subset.trans (List.drop_subset _ _) (List.Subset.trans valid.valid.covers sub)
+  have size : n ≤ s.maxSlice :=
+    Nat.le_trans (by simpa [n,a,lo] using nd.length_le_of_subset slice) h.bound
+  have room : b.Room n := h.room available (Nat.sub_pos_of_lt valid.pos) size count
+  have len : states.toList.length = n := PendingSpace.root_count a lo nd room.fit
+  have live : states.isEmpty = false := Loop.nonempty x valid
+  have portion : states.toList ⊆ keys := by
+    intro q hq
+    have mem : q ∈ sccSetOf a lo := Std.HashSet.mem_toList.mp hq
+    rw [sccSetOf,mem_sccSet] at mem
+    exact sub (valid.valid.covers (List.mem_of_mem_drop mem))
+  have before : schedule s'.states xs = x.a.pending.toList :=
+    (s.schedule_stable states (fun _ hx => own _ (List.mem_append_left _ hx))).trans old
+  have inserted : s'.states b.batch = states := by simp [s',Storage.consume,Storage.remember,b,Storage.take]
+  obtain ⟨⟨g,hu⟩,mem⟩ := running_iff.mp inv
+  let remain := s.remainder c.ptr (xs ++ zs)
+  let G := remain ⋆ (R ⋆ (Reserve 32 (passStack u) ⋆ saves t ra))
+  have input : (scratch u ⋆ (Boundary.header c.pass 2 x.frame ⋆
+      (x.pending.before (c.selection x mask saved) ⋆
+      (b.before c.pass c.ptr keys xs ys ⋆ G)))) u.dmem := by
+    rw [show b.before c.pass c.ptr keys xs ys ⋆ G =
+        (wordAt (c.pass+176) (cursor (c.pass+168) xs) ⋆
+          (queue (c.pass+168) (xs ++ ys) ⋆ s.heap c.pass c.ptr keys (xs ++ zs))) ⋆
+          (R ⋆ (Reserve 32 (passStack u) ⋆ saves t ra)) by
+      rw [s.before _ _ _ _ _ _ h.nonzero available,sep_assoc]]
+    simpa only [sep_assoc,sep_comm,sep_comm_l] using mem
+  obtain ⟨order,run⟩ := linked_pending c x same layout valid nd live mask status failed short saved
+    b room keys sub (fun q hq => nz q (portion hq)) xs ys s'.states before inserted G
+    u hu.ctx hu.align @{hu.df |}@input
+  have now : s'.Valid keys (xs' ++ ys ++ retained) := by
+    rw [List.append_assoc] at h ⊢
+    exact h.consume c.ptr committed mask states n available count portion live
+  have fresh : s'.fresh.toNat = s.fresh.toNat + 40 := h.fresh_toNat available
+  have prior : s'.Earlier (xs' ++ zs) := by
+    intro j hj
+    rcases List.mem_append.mp hj with left|right
+    · exact now.earlier _ (List.mem_append_left _ (List.mem_append_left _ left))
+    · exact Nat.lt_trans (own _ (List.mem_append_right _ right)) (by omega)
+  obtain ⟨nh,ns,_,_⟩ := s.consumed c.ptr committed mask states n available count
+  refine ⟨xs',s',order,now,prior,nh,ns,by omega,
+    fun _ old => s.consume_stable c.ptr committed mask states n old,?_⟩
+  rw [destination,ite_eq_left rfl]
+  refine eventually_trans _ _ _ _ run ?_
+  rintro ⟨v,pc⟩ ⟨atPC,pos,@DF@ kept,post⟩
+  dsimp only at atPC pos kept post
+  subst pc
+  have inside : Inside t ra c.pass v.regs.@{r12|X20}@.toBitVec v := hu.rewind ⟨pos,@DF@rfl,kept⟩
+  apply lift_resume
+  apply running_iff.mpr
+  refine ⟨⟨_,inside⟩,?_⟩
+  have sameStack : passStack v = passStack u := by rw [stack_eq inside,stack_eq hu]
+  rw [sameStack]
+  unfold G remain at post
+  rw [← sep_assoc (PendingSpace.after _ _ _ _ _ _ _ _ _ _),
+    s.after c.ptr committed mask states n _ _ _ _ _ _ h.nonzero available count len own] at post
+  simpa only [sep_assoc,sep_comm,sep_comm_l] using post
+
+open Lean in
+run_meta do
+  let used ← collectAxioms ``linked_pending_stored
+  unless used.all (#[``propext,``Classical.choice,``Quot.sound].contains ·) do
+    throwError "Unexpected axioms in linked_pending_stored: {used}"
+  IO.println s!"linked_pending_stored uses {used}"
+
+end GenericLasso.Interned.@ARCH@.Driver

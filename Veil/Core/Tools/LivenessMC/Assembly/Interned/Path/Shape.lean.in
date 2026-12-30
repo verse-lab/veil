@@ -1,0 +1,205 @@
+module
+
+public import WitnessShape
+public import PathPick
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Validate
+open GenericLasso.Interned.Stack (endAt)
+
+set_option maxHeartbeats 4000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+namespace Shape
+open GenericLace.Native.@ARCH@ (frame)
+
+def args (t : MachineData) (p : W) (n : Nat) (a b : W) (k l : Nat) :=
+  ArgU64 t p ∧ t.regs.@LEN@.toBitVec = .ofNat 64 n ∧
+  t.regs.@LOW@.toBitVec = a ∧ t.regs.@ALIVE@.toBitVec = endAt a k 8 ∧
+  t.regs.@{r8|X4}@.toBitVec = b ∧ t.regs.@{r9|X5}@.toBitVec = endAt b l 8
+
+def Exit (orig : MachineData) (yes : Bool) (s : MachineState) :=
+  s.pc = code.toExecutable.addrOf (if yes then @pc:shape_yes@ else @pc:shape_bad@) ∧
+  s.data.dmem = orig.dmem ∧ frame orig s.data
+
+def Loop (orig : MachineData) (p : W) (n : Nat) (v : W) (s : MachineState) :=
+  s.pc = code.toExecutable.addrOf @pc:shape_roots@ ∧ s.data.dmem = orig.dmem ∧
+  frame orig s.data ∧ s.data.regs.@ARG@.toBitVec = p ∧
+  s.data.regs.@LEN@.toBitVec = .ofNat 64 n ∧ s.data.regs.@LOW@.toBitVec = v
+
+variable {σ : Type u} [BEq σ] [LawfulBEq σ]
+
+private theorem roots (ptr : σ → W)
+    (orig : MachineData) (v : σ) (xs : List σ)
+    (inj : ∀ x ∈ xs, ptr x = ptr v ↔ x = v) (short : xs.length < 2 ^ 64) {p : W} {R : Region}
+    (mem : (wordsAt p (xs.map ptr) ⋆ R) orig.dmem) :
+    ∀ s, Loop orig p xs.length (ptr v) s →
+      Eventually (step1 code.toExecutable) (Exit orig (xs.contains v)) s := by
+  induction xs generalizing p R with
+  | nil =>
+    rintro ⟨u,pc⟩ ⟨hpc,hm,fr,hp,hn,hv⟩
+    dsimp only at hpc hm hn
+    subst pc
+    sym only => kstep @{2|1}@; tactic =>
+    rename_i z @FLAGS@
+    simp only [show (z == @ZERO@) = true by simp (config := {zetaDelta := true}) [hn@BV@], ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,hm,fr⟩
+  | cons x xs ih =>
+    rintro ⟨u,pc⟩ ⟨hpc,hm,fr,hp,hn,hv⟩
+    dsimp only at hpc hm hp hn hv
+    subst pc
+    rw [List.length_cons] at hn short
+    rw [List.map_cons,wordsAt,sep_assoc] at mem
+    have read : (wordAt p (ptr x) ⋆ (wordsAt (p+8) (xs.map ptr) ⋆ R)) u.dmem := hm.symm ▸ mem
+    have nz : u.regs.@LEN@.toBitVec ≠ 0 := hn.symm ▸ Scan.length_ne xs.length short
+    sym only => kstep @{2|1}@; tactic =>
+    rename_i z @FLAGS@
+    simp only [show (z == @ZERO@) = false by
+      simp (config := {zetaDelta := true}) @{[BitVec.zero]|}@; exact nz, Bool.false_eq_true, ite_false]
+    sym only =>
+    kstep 1
+    case h_mem => tactic => simp (config := {zetaDelta := true}) [hp];exact read
+    case h_len => exact Int.toBytes_length _ _
+    kstep 2
+    tactic =>
+    rename_i z @FLAGS@
+    have hit : (z == @ZERO@) = true ↔ x = v := by
+      simp (config := {zetaDelta := true}) [hv,BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+        @{BitVec.sub_eq_iff_eq_add,BitVec.zero|BitVec.xor_eq_zero_iff}@,inj x List.mem_cons_self]
+    by_cases same : x = v
+    · simp only [hit,same,ite_true]
+      sym only => kstep 0; tactic =>
+      simp only [List.contains_cons,BEq.rfl,Bool.true_or]
+      exact .done _ ⟨rfl,hm,fr⟩
+    simp only [hit,same,ite_false]
+    sym only => kstep 3; tactic =>
+    rw [sep_comm_l] at mem
+    rw [show List.elem v (x::xs) = xs.contains v by change (x::xs).contains v = _; simp [Ne.symm same]]
+    apply ih (fun z hz => inj _ (List.mem_cons_of_mem _ hz)) (by omega) mem
+    refine ⟨rfl,hm,fr,?_,?_,hv⟩
+    all_goals simp (config := {zetaDelta := true}) [hp,hn@{,BitVec.add_comm,Nat.mod_eq_of_lt short|}@] <;> try exact Scan.pred _
+
+private theorem run [Inhabited σ] (ptr : σ → W)
+    (starts stem loop : List σ)
+    (inj : ∀ x ∈ starts, ∀ y ∈ stem, ptr x = ptr y ↔ x = y)
+    (ends : ∀ x ∈ stem, ∀ y ∈ loop, ptr x = ptr y ↔ x = y)
+    (short : starts.length < 2 ^ 64)
+    (hs : stem.length < 2 ^ 60) (hl : loop.length < 2 ^ 60) (p a b : W)
+    {R : Region} (t : MachineData) (input : args t p starts.length a b stem.length loop.length)
+    (mem : (vectors ptr p a b starts stem loop ⋆ R) t.dmem) :
+    Eventually (step1 code.toExecutable) (Exit t (shape starts stem loop))
+      ⟨t,code.toExecutable.addrOf @pc:lasso_shape@⟩ := by
+  obtain ⟨hp,hn,ha,hk,hb,hl'⟩ := input
+  have fr : frame t t := by simp [frame,SavedRegs]
+  sym only => kstep 2; tactic =>
+  rename_i z @FLAGS@
+  have first : (z == @ZERO@) = true ↔ a = endAt a stem.length 8 := by
+    simp (config := {zetaDelta := true}) [ha,hk,
+      @{BitVec.sub_eq_iff_eq_add,BitVec.zero|BitVec.xor_eq_zero_iff}@]
+  cases stem with
+  | nil =>
+    simp only [first,show (a = endAt a 0 8) ↔ True by simp [endAt],List.length_nil,ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl,rfl,fr⟩
+  | cons x xs =>
+    simp only [first,stop_ne (p := a) (by simp) hs,ite_false]
+    sym only => kstep 2; tactic =>
+    rename_i z @FLAGS@
+    have second : (z == @ZERO@) = true ↔ b = endAt b loop.length 8 := by
+      simp (config := {zetaDelta := true}) [hb,hl',
+        @{BitVec.sub_eq_iff_eq_add,BitVec.zero|BitVec.xor_eq_zero_iff}@]
+    cases loop with
+    | nil =>
+      simp only [second,show (b = endAt b 0 8) ↔ True by simp [endAt],List.length_nil,ite_true]
+      sym only => kstep 0; tactic =>
+      exact .done _ ⟨rfl,rfl,fr⟩
+    | cons y ys =>
+      simp only [second,stop_ne (p := b) (by simp) hl,ite_false]
+      obtain ⟨⟨_,head⟩,⟨_,last⟩,⟨_,loop⟩,_,rootsMem⟩ := read_vectors mem
+      have member : (x::xs).getLast?.getD default ∈ (x::xs) := by
+        rw [List.getLast?_eq_some_getLast (by simp)]
+        exact List.getLast_mem _
+      sym only =>
+      kstep 2
+      case h_mem => tactic => simp (config := {zetaDelta := true}) [hk,-BitVec.toInt_sub@{,-BitVec.toNat_sub|}@];exact last
+      case h_len => exact Int.toBytes_length _ _
+      kstep 1
+      case h_mem => tactic => simp (config := {zetaDelta := true}) [hb];exact loop
+      case h_len => exact Int.toBytes_length _ _
+      kstep 2
+      tactic =>
+      rename_i v @FLAGS@
+      have diff : @NEZERO@ = true ↔ ((x::xs).getLast?.getD default) ≠ y := by
+        simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+          @{BitVec.sub_eq_iff_eq_add,BitVec.zero|BitVec.xor_eq_zero_iff}@,ends _ member y List.mem_cons_self]
+      by_cases same : (x::xs).getLast?.getD default = y
+      · simp only [diff,same,ne_eq,not_true_eq_false,ite_false,shape,BEq.rfl,Bool.true_and]
+        sym only =>
+        kstep 1
+        case h_mem => tactic => simp (config := {zetaDelta := true}) [ha];exact head
+        case h_len => exact Int.toBytes_length _ _
+        kstep 0
+        tactic =>
+        apply roots ptr t x starts (fun u hu => inj u hu x List.mem_cons_self) short rootsMem
+        refine ⟨rfl,rfl,fr,hp,hn,?_⟩
+        simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+      simp only [diff,ne_eq,same,not_false_eq_true,ite_true]
+      sym only => kstep 0; tactic =>
+      rw [shape,show ((x::xs).getLast?.getD default == y) = false by simp [same]]
+      exact .done _ ⟨rfl,rfl,fr⟩
+
+theorem finish (t : MachineData) (ra : Int64) (body : Region) (yes : Bool)
+    (call : @ABI@.Call 0 body ra t) :
+    ∀ z, Exit t yes z → Eventually (step1 code.toExecutable)
+      (fun z => z.pc = ra ∧ @ABI@.Ret 0 body ra t z.data ∧ RetU64 z.data (.ofNat 64 yes.toNat)) z := by
+  rintro ⟨u,pc⟩ ⟨hpc,hm,fr⟩
+  dsimp only at hpc hm fr
+  subst pc
+  let p := u.regs.@ARG@.toBitVec
+  refine eventually_trans _ _ _ _ ?_ (fun z (endp : Pick.End t p yes.toNat z) =>
+    eventually_trans _ _ _ _ (Pick.finish t ra body p yes.toNat call z endp)
+      (fun z h => .done _ ⟨h.1,h.2.1,h.2.2.1⟩))
+  cases yes
+  all_goals
+    simp only [Bool.false_eq_true,ite_false,ite_true]
+    sym only => kstep 2; tactic =>
+    refine .done _ ⟨rfl,hm,fr,?_,rfl⟩
+    simp (config := {zetaDelta := true})
+
+end Shape
+
+theorem linked_shape {σ : Type u} [BEq σ] [LawfulBEq σ] [Inhabited σ]
+    (ptr : σ → W)
+    (starts stem loop : List σ)
+    (inj : ∀ x ∈ starts, ∀ y ∈ stem, ptr x = ptr y ↔ x = y)
+    (ends : ∀ x ∈ stem, ∀ y ∈ loop, ptr x = ptr y ↔ x = y)
+    (short : starts.length < 2 ^ 64)
+    (hs : stem.length < 2 ^ 60) (hl : loop.length < 2 ^ 60) (p a b : W)
+    (R : Region) (ra : Int64) :
+    let body := vectors ptr p a b starts stem loop ⋆ R
+    encoding code = some bytes ∧
+    CallSpec code "lasso_shape" ra
+      (fun t => @ABI@.Call 0 body ra t ∧ Shape.args t p starts.length a b stem.length loop.length)
+      (fun t u => @ABI@.Ret 0 body ra t u ∧ RetU64 u (.ofNat 64 (shape starts stem loop).toNat))
+      (by decide) := by
+  intro body
+  refine ⟨encoded,?_⟩
+  rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl]
+  rintro t ⟨call,args⟩
+  have mem := call.2.2
+  simp only [Owned.zero,emp_sep,body] at mem
+  @{rw [sep_comm_l] at mem|}@
+  exact eventually_trans _ _ _ _
+    (Shape.run ptr starts stem loop inj ends short hs hl p a b t args mem)
+    (Shape.finish t ra body _ call)
+
+end GenericLasso.Interned.@ARCH@.Path

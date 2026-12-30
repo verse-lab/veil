@@ -1,0 +1,81 @@
+module
+
+public import PathBuilderState
+public import PathStitch
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path.Build
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Stitch
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+structure Caller where
+  orig : MachineData
+  ra : Int64
+  base : W
+
+def Caller.Live (k : Caller) (phase : W) (body : Region) (t : MachineData) :=
+  Inside k.orig k.ra k.base phase t ∧ (spill t ⋆ body) t.dmem
+
+def Caller.At (k : Caller) (pc : Nat) (phase : W) (body : Region) (s : MachineState) :=
+  s.pc = code.toExecutable.addrOf pc ∧ k.Live phase body s.data
+
+def Send (k : Caller) (phase result edge : W) (R : Region) (s : MachineState) :=
+  k.At @pc:reconstruct_stitch@ phase R s ∧
+  s.data.regs.@LOW@.toBitVec = result ∧ s.data.regs.@ALIVE@.toBitVec = edge
+
+def Sent (k : Caller) (phase : W) (out : Control × Phase) (R : Region) (s : MachineState) :=
+  k.At @pc:reconstruct_after_stitch@ phase (out.1.atMem (k.base+88) ⋆ R) s ∧
+    RetU64 s.data out.2.word
+
+theorem initial (k : Caller) (mode : W) (R : Region) (t : MachineData)
+    (ready : k.Live mode R t) :
+    Eventually (step1 code.toExecutable) (Send k 0 0 0 R)
+      ⟨t,code.toExecutable.addrOf @pc:reconstruct_initial@⟩ := by
+  obtain ⟨inside,mem⟩ := ready
+  sym only => kstep 3; tactic =>
+  refine .done _ ⟨⟨rfl,inside.reframe ?_ @{?_|}@ ?_ ?_,mem⟩,?_,?_⟩
+  all_goals simp (config := {zetaDelta := true}) [SavedRegs]
+
+theorem linked_reconstruct_stitch (k : Caller) (x : Control) (r : Reply) (R : Region) :
+    ∀ s, Send k r.phase.word r.result r.edge (x.atMem (k.base+88) ⋆ (r.body ⋆ R)) s →
+      Eventually (step1 code.toExecutable) (Sent k r.phase.word (x.step r) (r.body ⋆ R)) s := by
+  rintro ⟨t,pc⟩ ⟨⟨hpc,inside,mem⟩,result,edge⟩
+  dsimp only at hpc inside mem result edge
+  subst pc
+  have hp := inside.ctx
+  have hf := inside.top
+  have helper := (linked_stitch x (k.base+88) r R
+    (code.toExecutable.addrOf @pc:reconstruct_after_stitch@)).2
+  rw [CallSpec,Kraken.CallSpec.eq_of_findIdx? rfl] at helper
+  @{obtain ⟨bs,len,stack⟩ := Owned.elim mem|rw [spill,emp_sep] at mem}@
+  sym only =>
+  kstep 4
+  @{case h_mem => tactic => simp (config := {zetaDelta := true});exact stack|}@
+  @{case h_len => exact len|}@
+  kstep 0
+  tactic =>
+  refine eventually_trans _ _ _ _ (helper _ ?_) ?_
+  · refine ⟨⟨?_,@{inside.df|?_}@,?_⟩,?_,?_,result,edge⟩
+    · @{simp (config := {zetaDelta := true}) [BitVec.toNat_sub];have := inside.align;simp at this;omega|exact inside.align}@
+    @{|· simp (config := {zetaDelta := true})}@
+    · simp (config := {zetaDelta := true}) [Owned.zero,emp_sep]
+      @{exact Mem.storeInt_sep _ 8 _ _ _ ⟨stack,len⟩ _|exact mem}@
+    all_goals simp (config := {zetaDelta := true}) [ArgU64,hp,hf@{,-BitVec.toNat_add,BitVec.add_comm 88#64|}@]
+  rintro ⟨u,pc⟩ ⟨hpc,⟨sp,@DF@ saved,post⟩,ret⟩
+  simp (config := {zetaDelta := true}) [Owned.zero,emp_sep] at sp post
+  @{rw [BitVec.sub_add_cancel] at sp|}@
+  have inside' : Inside k.orig k.ra k.base r.phase.word u := inside.savedRegs saved sp @FWD@
+  refine .done _ ⟨⟨hpc,inside',?_⟩,ret⟩
+  rw [inside.spill_eq inside']
+  @{exact post|rw [spill,emp_sep];exact post}@
+
+end GenericLasso.Interned.@ARCH@.Path.Build

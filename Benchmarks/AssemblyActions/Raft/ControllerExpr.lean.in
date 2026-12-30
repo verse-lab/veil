@@ -1,0 +1,135 @@
+module
+
+public import ControllerMath
+public import ControllerShift
+
+@[expose] public section
+
+namespace RaftController.@ARCH@
+open GenericLace.Native GenericLace.Native.Snapshots.@ARCH@.Dispatch
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+abbrev contextReg : R := .@{r11|X11}@
+
+/-- Code for one expression. Register i holds the result, earlier registers
+    are kept intact while evaluating subexpressions. -/
+def expression (i : Nat) : Expr → Program
+  | .runtime => [getRuntime i]
+  | .const n => [constant i n]
+  | .slot off => [load i contextReg off]
+  | .load a off => expression i a ++ [load i (reg i) off]
+  | .plus a n => expression i a ++ [arith i (.plus n)]
+  | .minus a n => expression i a ++ [arith i (.minus n)]
+  | .double a => expression i a ++ [arith i (.add i)]
+  | .shl a n => expression i a ++ [shift i true n]
+  | .shr a n => expression i a ++ [shift i false n]
+  | .add a b => expression i a ++ expression (i+1) b ++ [arith i (.add (i+1))]
+  | .sub a b => expression i a ++ expression (i+1) b ++ [arith i (.sub (i+1))]
+
+variable {p : Program} [Kraken.WellFormedLayout p] {orig s t : MachineData} {i j k : Nat}
+  {ds es : Program} {x y : W}
+
+theorem Stable.again (h : Stable orig s i t) : Active orig t (runtime t) :=
+  by rw [pointer h.active]; exact h.active
+
+theorem Stable.drop (h : Stable orig s (i+1) t) : Stable orig s i t :=
+  ⟨h.active,h.context,h.memory,h.lower.1⟩
+
+theorem Steps.thenResult (h : Steps p s k (Result p orig s j i x)) {P : MachineState → Prop}
+    (f : ∀ t, Stable orig s i t → get t i = x → Steps p t j P) : Steps p s k P := by
+  refine eventually_trans _ _ _ _ h ?_
+  rintro ⟨t,pc⟩ ⟨rfl,st,val⟩
+  exact f t st val
+
+theorem Steps.rebase (h : Steps p t k (Result p orig t j i x))
+    (st : Stable orig s i t) : Steps p t k (Result p orig s j i x) := by
+  refine eventually_weaken _ _ _ _ ?_ h
+  rintro u ⟨pc,st',val⟩
+  exact ⟨pc,st.trans st',val⟩
+
+def Computes (p : Program) [Kraken.WellFormedLayout p] (orig s : MachineData)
+    (k i : Nat) (ds : Program) (x : W) : Prop :=
+  Active orig s (runtime s) → Window p k ds →
+    Steps p s k (Result p orig s (k+ds.length) i x)
+
+theorem Computes.next (first : Computes p orig s k i ds x) {d : Directive}
+    (f : ∀ t, Stable orig s i t → get t i = x →
+      Computes p orig t (k+ds.length) i [d] y) :
+    Computes p orig s k i (ds ++ [d]) y := by
+  intro act window
+  obtain ⟨a,b⟩ := window.append
+  refine (first act a).thenResult ?_
+  intro t st val
+  rw [List.length_append,← Nat.add_assoc]
+  exact (f t st val st.again b).rebase st
+
+theorem Computes.pair (first : Computes p orig s k i ds x)
+    (second : ∀ t, Stable orig s i t → Computes p orig t (k+ds.length) (i+1) es y)
+    {d : Directive} {z : W}
+    (f : ∀ t, Stable orig s i t → get t i = x → get t (i+1) = y →
+      Computes p orig t (k + (ds ++ es).length) i [d] z) :
+    Computes p orig s k i (ds ++ es ++ [d]) z := by
+  intro act window
+  obtain ⟨both,c⟩ := window.append
+  obtain ⟨a,b⟩ := both.append
+  refine (first act a).thenResult ?_
+  intro t st val
+  refine (second t st st.again b).thenResult ?_
+  intro u su val'
+  have ss := st.trans su.drop
+  have final := f u ss (su.lower.2.trans val) val' su.again c
+  rw [List.length_append, ← Nat.add_assoc]
+  rw [List.length_append, ← Nat.add_assoc] at final
+  rw [List.length_append, ← Nat.add_assoc]
+  exact final.rebase ss
+
+theorem eval_code {r c : W} {m : Mem 64} {e : Expr} (ev : Eval r c m e x)
+    (fits : e.fits i) (hr : runtime s = r) (hc : ctx s = c) (hm : s.dmem = m) :
+    Computes p orig s k i (expression i e) x := by
+  induction ev generalizing s i k with
+  | runtimeVal =>
+    rw [expression,←hr]
+    exact fun a h => runtime_run a (Expr.bound fits) h
+  | const =>
+    rw [expression]
+    exact fun a h => setConst a (Expr.bound fits) h (by simp [Expr.fits] at fits; exact fits.2)
+  | slot cell =>
+    rw [expression]
+    subst c m
+    exact fun a h => load_run a (Expr.bound fits) h cell
+  | load base cell ih =>
+    rw [expression]
+    apply Computes.next (ih (by simpa [Expr.fits] using fits) hr hc hm)
+    intro t st val a h
+    apply load_run a (Expr.bound fits) h
+    rw [read_reg,val,st.memory,hm]
+    exact cell
+  | plus _ ih | minus _ ih | double _ ih =>
+    rw [expression]
+    apply Computes.next (ih (by simpa [Expr.fits] using fits) hr hc hm)
+    intro t st val a h
+    simpa only [Op.eval,val,List.length_singleton] using arithmetic a (Expr.bound fits) h
+  | shl _ ih | shr _ ih =>
+    rw [expression]
+    have bound := Expr.bound fits
+    simp only [Expr.fits, Bool.and_eq_true, decide_eq_true_eq] at fits
+    apply Computes.next (ih fits.1 hr hc hm)
+    intro t st val a h
+    simpa only [List.length_singleton,val,ite_true,ite_false,Bool.false_eq_true] using
+      shift_run a bound h fits.2.1 fits.2.2
+  | add _ _ il ir | sub _ _ il ir =>
+    rw [expression]
+    have bound := Expr.bound fits
+    simp only [Expr.fits, Bool.and_eq_true] at fits
+    apply Computes.pair (il fits.1 hr hc hm)
+    · intro t st
+      exact ir fits.2 ((pointer st.active).trans hr) (st.context.trans hc) (st.memory.trans hm)
+    · intro t st vl vr a h
+      simpa only [Op.eval,vl,vr,List.length_singleton] using arithmetic a bound h
+
+#print axioms eval_code
+
+end RaftController.@ARCH@

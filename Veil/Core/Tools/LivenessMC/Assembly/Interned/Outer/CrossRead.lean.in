@@ -1,0 +1,172 @@
+module
+
+public import OuterCrossCycle
+public import OuterBranch
+public import Stem
+import all Lasso.Fairness.FairRouter
+import all Kraken.Separation
+import Kraken.SeparationMem
+import Kraken.@CPU@.Sep
+
+/-! The projected witness is read directly from the DFS frames and
+the builder's cycle. The frame pointer is inclusive and descends by
+80 bytes. Each frame links to a live slot that carries the vertex key. -/
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Outer.Cross
+open Lasso GenericLace.Native GenericLasso.Interned.Boundary
+open GenericLasso.Interned.Stack (endAt)
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Std.ExtHashMap
+
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+
+structure Output (σ : Type) where
+  pass : W
+  builder : W
+  read : W → Option (σ × Nat)
+  exit : Int64
+
+abbrev Vertex (σ : Type) := (σ × Nat) × Bool
+
+variable {σ : Type} (out : Output σ) (m : Mem 64)
+
+def load (p : W) : Option W := (m.loadInt p 8).map (BitVec.ofInt 64)
+
+def vertex (p : W) := (load m p).bind out.read
+
+def frames : W → Nat → Option (List (σ × Nat))
+  | _, 0 => some []
+  | p, n+1 => do
+    let slot ← load m (p+48)
+    let v ← vertex out m slot
+    let rest ← frames (p-80) n
+    return v :: rest
+
+def vector : W → Nat → Option (List (σ × Nat))
+  | _, 0 => some []
+  | p, n+1 => do
+    let v ← vertex out m p
+    let rest ← vector (p+8) n
+    return v :: rest
+
+def readStem : Option (List (σ × Nat)) := do
+  let base ← load m (out.pass+24)
+  let frame ← load m (out.pass+32)
+  let stem ← frames out m frame ((frame-base).toNat / 80 + 1)
+  return stem.reverse
+
+def readLoop : Option (List (σ × Nat)) := do
+  let anchor ← vertex out m (out.builder+64)
+  let base ← load m (out.builder+136)
+  let top ← load m (out.builder+112)
+  let cycle ← vector out m base ((top-base).toNat / 8)
+  return anchor :: cycle
+
+def readResult (z : MachineState) : Option (EmptinessResult (σ × Nat)) :=
+  let code := z.data.regs.@{rax|X0}@.toBitVec
+  if code = 0 then some (.empty z.data.regs.@SND@.toBitVec.toNat)
+  else if code = 1 then do
+    let stem ← readStem out z.data.dmem
+    let loop ← readLoop out z.data.dmem
+    return .nonEmpty stem loop
+  else none
+
+/-- All input addresses to the decoder are fixed at entry. The temporary
+values here describe the frames and cycle returned by the two routines. -/
+def Fields (stem loop : List (Vertex σ)) :=
+  ∃ (ptr : Vertex σ → W) (anchor : Vertex σ) (tail cycle : List (Vertex σ)) (base frame dst : W),
+    stem = (anchor :: tail).reverse ∧ loop = anchor :: cycle ∧
+    (∀ v ∈ stem ++ loop, out.read (ptr v) = some v.1) ∧
+    Cell (out.pass+24) base m ∧ Cell (out.pass+32) frame m ∧
+    (frame-base).toNat = tail.length * 80 ∧ Witness.walk m ptr frame (anchor::tail) ∧
+    Cell (out.builder+64) (ptr anchor) m ∧ Cell (out.builder+136) dst m ∧
+    Cell (out.builder+112) (endAt dst cycle.length 8) m ∧ cycle.length < 2 ^ 60 ∧
+    ∃ R, (wordsAt dst (cycle.map ptr) ⋆ R) m
+
+def Returned (o : EmptinessResult (Vertex σ)) (z : MachineState) : Prop :=
+  z.pc = out.exit ∧ match o with
+    | .empty n => RetU64 z.data 0 ∧ z.data.regs.@SND@.toBitVec = .ofNat 64 n ∧ n < 2 ^ 64
+    | .nonEmpty stem loop => RetU64 z.data 1 ∧ Fields out z.data.dmem stem loop
+
+variable {out m} {p v : W}
+
+theorem load_cell (h : Cell p v m) : load m p = some v := by
+  obtain ⟨R,mem⟩ := h
+  rw [load, Mem.loadInt_sep _ _ 8 R m mem (Int.toBytes_length _ _) (by decide),
+    Option.map_some,BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+theorem read_frames {vs : List (Vertex σ)} {ptr : Vertex σ → W}
+    (ok : ∀ v ∈ vs, out.read (ptr v) = some v.1) (walk : Witness.walk m ptr p vs) :
+    frames out m p vs.length = some (vs.map Prod.fst) := by
+  induction vs generalizing p with
+  | nil => rfl
+  | cons v vs ih =>
+    obtain ⟨slot,atSlot,value,tail⟩ := walk
+    have read : vertex out m slot = some v.1 := by
+      rw [vertex,load_cell value]
+      exact ok _ List.mem_cons_self
+    have rest := ih (fun x hx => ok x (List.mem_cons_of_mem _ hx)) tail
+    simp only [List.length_cons,frames,load_cell atSlot,Option.bind_eq_bind,Option.bind,read,rest]
+    rfl
+
+theorem read_vector {vs : List (Vertex σ)} {ptr : Vertex σ → W} {R : Mem 64 → Prop}
+    (ok : ∀ v ∈ vs, out.read (ptr v) = some v.1)
+    (mem : (wordsAt p (vs.map ptr) ⋆ R) m) :
+    vector out m p vs.length = some (vs.map Prod.fst) := by
+  induction vs generalizing p R with
+  | nil => rfl
+  | cons v vs ih =>
+    rw [List.map_cons,wordsAt,sep_assoc] at mem
+    have head : vertex out m p = some v.1 := by
+      rw [vertex,load_cell (v := ptr v) ⟨_,mem⟩]
+      exact ok v List.mem_cons_self
+    rw [sep_comm_l] at mem
+    have rest := ih (fun x hx => ok x (List.mem_cons_of_mem _ hx)) mem
+    simp only [vector, List.length_cons, head, Option.bind_eq_bind, Option.bind, rest]; rfl
+
+theorem Fields.read {stem loop : List (Vertex σ)} (h : Fields out m stem loop) :
+    readStem out m = some (stem.map Prod.fst) ∧ readLoop out m = some (loop.map Prod.fst) := by
+  obtain ⟨ptr,anchor,tail,cycle,base,frame,dst,rfl,rfl,ok,start,top,width,walk,
+    atAnchor,src,stop,short,R,mem⟩ := h
+  have span : (endAt dst cycle.length 8-dst).toNat / 8 = cycle.length := by
+    have bound : cycle.length * (8 : W).toNat < 2^64 := by change cycle.length*8 < 2^64; omega
+    rw [endAt,BitVec.add_comm,BitVec.add_sub_cancel,BitVec.toNat_mul,BitVec.toNat_ofNat,
+      Nat.mod_eq_of_lt (by omega : cycle.length < 2^64), Nat.mod_eq_of_lt bound]
+    exact Nat.mul_div_cancel _ (by decide : 0 < 8)
+  have read : vertex out m (out.builder+64) = some anchor.1 := by
+    rw [vertex,load_cell atAnchor]
+    exact ok _ (List.mem_append_right _ List.mem_cons_self)
+  have first := read_frames (out := out)
+    (fun v hv => ok v (List.mem_append_left _ (List.mem_reverse.mpr hv))) walk
+  have second := read_vector (out := out)
+    (fun v hv => ok v (List.mem_append_right _ (List.mem_cons_of_mem _ hv))) mem
+  constructor
+  · rw [List.length_cons] at first
+    simp only [readStem, load_cell start, load_cell top, width, Nat.mul_div_cancel _ (by decide : 0 < 80),
+      Option.bind_eq_bind,Option.bind, first,List.map_reverse]
+    rfl
+  · simp only [readLoop,read,load_cell src,load_cell stop,span,Option.bind_eq_bind,Option.bind,second]
+    rfl
+
+theorem Returned.read {o : EmptinessResult (Vertex σ)} {z : MachineState} (ret : Returned out o z) :
+    z.pc = out.exit ∧ readResult out z = some (o.map Prod.fst) := by
+  refine ⟨ret.1,?_⟩
+  have regs := ret.2
+  rw [readResult]
+  cases o with
+  | empty n =>
+    obtain ⟨code,count,fit⟩ := regs
+    unfold RetU64 at code
+    rw [code,count,BitVec.toNat_ofNat,Nat.mod_eq_of_lt fit]
+    rfl
+  | nonEmpty stem loop =>
+    obtain ⟨code,fields⟩ := regs
+    obtain ⟨hs,hl⟩ := fields.read
+    unfold RetU64 at code
+    simp only [code,show (1:W) ≠ 0 from by decide,ite_false,ite_true,hs,hl,
+      Option.bind_eq_bind,Option.bind]
+    rfl
+
+end GenericLasso.Interned.@ARCH@.Outer.Cross

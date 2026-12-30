@@ -1,0 +1,12 @@
+import Common
+import Kernel@ISA@
+import Kraken.Tactics
+
+namespace Submission
+open GenericLasso.Packed.@ISA@
+attribute [local instance] LaceImage.layout
+
+theorem edge_provider : EdgeProvider edges := by
+  exact ?_
+
+end Submission

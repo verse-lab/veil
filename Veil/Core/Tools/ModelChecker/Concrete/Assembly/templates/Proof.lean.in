@@ -1,0 +1,21 @@
+import Common
+import LaceImage
+import Call@ISA@
+import Kraken.Tactics
+
+open GenericLace.Native GenericLace.Native.@ISA@
+
+namespace Submission
+
+theorem provider :
+    letI := LaceImage.layout
+    ∀ t, Provider (driver LaceImage.code t) keys rows := by
+  letI := LaceImage.layout
+  rintro orig k hk v i m ⟨t, pc⟩ ⟨hpc, hm, fr, hr, hkey, hi⟩
+  dsimp only at hpc hm hkey hi
+  subst pc m
+  dsimp only [driver]
+  -- Use sym => kstep ... to reach lace_accept in each branch.
+  exact ?_
+
+end Submission

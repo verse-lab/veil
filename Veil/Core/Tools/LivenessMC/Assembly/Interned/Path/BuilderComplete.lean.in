@@ -1,0 +1,70 @@
+module
+
+public import PathBuilderRoute
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace GenericLasso.Interned.@ARCH@.Path.Build
+open GenericLace.Native PathImage GenericLasso.Interned.Path Lasso
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+open GenericLasso.Interned.Path.Stitch
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {σ : Type u} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
+
+/-- From a zero-phase ABI call, the binary constructs the exact cycle
+including all searches, connector fallbacks and the endpoint discard.
+Only the model's SCC-filtered expansion rows cross the ABI. -/
+theorem linked_reconstruct (d : Network σ) (n : Nat) (fit : n ≤ 128)
+    (w : Scratch σ) (capacity : w.Fit d) (fresh : w.stamp+n+3 < 2^64)
+    (slots : List W) (room : (n+2)*(d.keys.length+1) ≤ slots.length) (short : slots.length < 2^60)
+    (a : Activation) (initial : a.phase = 0)
+    (call : a.Called d.p
+      (layoutAt d (init (d.ptr d.g.anchor) d.base n) w (wordsAt d.base slots))) :
+    encoding code = some bytes ∧
+    Run d.g d.ptr d.p
+      (Completed d (stitchCycleAt d.g.scc d.g.succs d.g.labels n d.g.anchor)) a (entry a.orig) := by
+  refine ⟨encoded,?_⟩
+  obtain ⟨path,route,eq⟩ := d.g.route n fit
+  obtain ⟨valid,count,costBound,_,ready⟩ := d.initial n fit
+  have inside : legal d.keys d.g (d.g.beginAt n) := by
+    rw [Graph.beginAt]
+    split <;> exact (d.mem _).mpr d.inside
+  have nd : d.keys.Nodup := (d.search .first 0).nd
+  have cap := Nat.le_trans
+    (Graph.Route.bound d.keys nd route inside (fun v => (d.mem v).mpr) d.closed)
+    (Nat.le_trans (Nat.mul_le_mul_right (d.keys.length+1) costBound) room)
+  rw [←eq]
+  refine Run.chain (start d w n fit slots a initial call) ?_
+  intro s wait
+  let x := init (d.ptr d.g.anchor) d.base n
+  exact linked_reconstruct_route d x route w capacity (by omega) 0 [] slots (fun _ => rfl)
+    cap (by simpa using short) ready valid ⟨rfl,by simp [x,init,GenericLasso.Interned.Stack.endAt]⟩
+    a s wait
+
+/-- An executable row handler in a larger program yields ordinary Kraken
+termination. The returned top pointer delimits exactly the Lean witness
+in the physical output array starting at `d.base`. -/
+theorem linked_reconstruct_with_handler (d : Network σ) (n : Nat) (fit : n ≤ 128)
+    (w : Scratch σ) (capacity : w.Fit d) (fresh : w.stamp+n+3 < 2^64)
+    (slots : List W) (room : (n+2)*(d.keys.length+1) ≤ slots.length) (short : slots.length < 2^60)
+    (a : Activation) (initial : a.phase = 0)
+    (call : a.Called d.p
+      (layoutAt d (init (d.ptr d.g.anchor) d.base n) w (wordsAt d.base slots)))
+    (image : Executable)
+    (embed_path : ∀ post z, Eventually (step1 code.toExecutable) post z →
+        Eventually (step1 image) post z)
+    (admit : Activation → Prop) (handler : Handler d admit image) (caller : admit a) :
+    encoding code = some bytes ∧
+    Eventually (step1 image)
+      (Delivered d (stitchCycleAt d.g.scc d.g.succs d.g.labels n d.g.anchor) admit) (entry a.orig) := by
+  obtain ⟨enc,run⟩ := linked_reconstruct d n fit w capacity fresh slots room short a initial call
+  exact ⟨enc,linked_reconstruct_contract d run image embed_path admit handler caller⟩
+
+end GenericLasso.Interned.@ARCH@.Path.Build
