@@ -12,6 +12,35 @@ Lace checks both **Consistency** and **TypeOK**. The temporal benchmark
 checks **□ TypeOK**. Speedups compare implementations of the same checker
 and property. No comparison between the two properties is intended.
 
+## Compiled Lean and linked assembly after both changes
+
+The compiled safety check now uses [a single scan](../../../../Veil/Util/DecidableQuantifiers.lean)
+for `∀ a b : Fin n, P a ∧ P b → a = b`. In Paxos this evaluates `Chosen`
+at most once per value and stops at the second witness. The protocol is
+unchanged. In three single-core x86-64 trials per variant, the median
+for three values fell from 13.53 s to 8.13 s with Lean search and from
+14.35 s to 8.47 s with the assembly FIFO calling compiled Lean.
+The temporal property does not use this invariant.
+
+The following separate run compared the updated checkers directly.
+Each of three blocks ran the variants in shuffled order on one logical
+CPU of the same Linux x86-64 VM. Example builds ran concurrently. Times
+are process medians, with compilation and proof checking excluded.
+
+| Values | Search and model | Wall (s) | CPU (s) | Peak MiB |
+| ---: | --- | ---: | ---: | ---: |
+| 3 | Compiled Lean | 9.77 | 9.74 | 134 |
+| 3 | Assembly FIFO with compiled Lean | 10.31 | 10.20 | 136 |
+| 3 | Linked assembly | 2.36 | 2.36 | 267 |
+| 5 | Compiled Lean | 34.01 | 33.35 | 268 |
+| 5 | Linked assembly | 6.03 | 5.97 | 719 |
+
+Linked assembly was 4.14× and 5.64× faster in these runs, with higher
+peak memory for full snapshots. All runs agreed on the verdict and the
+distinct state count. The compiled and linked checkers share the safety
+properties. The default `#model_check assembly` command uses the middle
+configuration with compiled model execution.
+
 ## Checking Phase 2a once per ballot
 
 The [assembly filter](README.md#parameters-and-optional-filtering) skips
