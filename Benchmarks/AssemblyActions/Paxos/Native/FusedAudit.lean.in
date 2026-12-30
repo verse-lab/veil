@@ -7,6 +7,7 @@ import Expand
 open Lean PaxosNative.@ISA@.Fused in
 run_meta do
   for decl in [``linked_transitions, ``linked_filtered_transitions, ``linked_expand, ``enumerate,
+      ``fresh, ``cover, ``screenProposal, ``sharedKeys,
       ``ExpandImage.encoded, ``PaxosNative.expand_eq, ``PaxosNative.well_formed,
       ``PaxosNative.Parameters.expand_le, ``Proposal.permission, ``Request.attempt, ``answering] do
     let used ← collectAxioms decl

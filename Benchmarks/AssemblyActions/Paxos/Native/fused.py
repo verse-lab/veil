@@ -142,7 +142,7 @@ def verify(arch, root, paths, cross, qemu, protocol=None):
     exe = build(arch, out, cross, protocol)
     subprocess.run([*([qemu] if cross else []), exe], check=True)
     library.compile_module(out / 'ExpandImage.lean', out, paths, quiet=True)
-    for name in ('FusedResponses', 'FusedRequest', 'FusedReply', 'FusedAllowed', 'Carry', 'Single', 'Domain', 'Moves', 'Cases', 'Iterate', 'Enter', 'Exit', 'ExpandLink', 'FusedAudit'):
+    for name in ('FusedResponses', 'FusedRequest', 'FusedReply', 'FusedAllowed', 'Carry', 'Single', 'Domain', 'Moves', 'Cases', 'Fresh', 'Cover', 'Coverage', 'Iterate', 'Enter', 'Exit', 'ExpandLink', 'FusedAudit'):
         source = out / (name + '.lean')
         source.write_text(render(arch, name))
         library.compile_module(source, out, paths, quiet=name != 'FusedAudit')

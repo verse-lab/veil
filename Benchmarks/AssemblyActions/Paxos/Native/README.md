@@ -209,16 +209,25 @@ capacity and arena MiB. With `b = maxBallot + 2`, `a` acceptors, `v`
 values, `q` minimal quorums and `m` current messages, the per-parent
 row bound `b + b*v*2^a*q + 2*a*m` must be below `2^24`.
 
-By default assembly considers every action label. Adding `--filtered`
-to either build script writes a separate binary under `filtered/`.
-The [adapter](Lasso.c) then skips Phase 2a for ballot zero, ballots
-already proposed and ballots without replies covering a quorum. This
-uses only the current parent. [Filter.lean](Filter.lean) proves that
-these omissions preserve the ordered list, including multiplicity.
-[RuntimeFilter.lean](RuntimeFilter.lean) connects the numerical reply
-masks to that filter and bounds them by 64 bits. `paxos_lasso` proves
-that both label lists produce the same changes. Constructing the
-filtered list in C is an extra trust assumption.
+Both Lace and Lasso use the same Phase 2a check inside `paxos_expand`.
+Before enumerating values, quorums and selections, the assembly skips
+ballot zero, ballots already proposed and ballots without Phase 1b replies
+covering a quorum. It reads only the current parent's messages. When a
+quorum qualifies, enumeration starts at the first quorum and still checks
+every choice, including the prior-vote condition.
+
+[Fresh](Fresh.lean.in), [Cover](Cover.lean.in) and [Coverage](Coverage.lean.in)
+prove these instructions against [the ordered-list equality](Filter.lean)
+on both architectures. The first selection provides the acceptor keys.
+The check ignores its membership bits. All selections must list the same
+keys in the same order, as [proved for every Veil codec](ExpandLink.lean.in).
+This scan requires no bit mask.
+
+The optional `--filtered` Lasso build under `filtered/` also filters labels
+in the [C adapter](Lasso.c) before calling the assembly. It uses 64-bit
+reply masks. [RuntimeFilter.lean](RuntimeFilter.lean) relates these masks
+to the same filter. Constructing this shorter label list in C adds a trust
+assumption. The default build needs no C filtering.
 
 ## Full transition enumeration
 
@@ -242,7 +251,8 @@ output slots. The capacity bound in [Batch.lean](Batch.lean) reserves one
 row per prepare, one per triple of Phase 2a choices, and one per input
 message for each promise and vote label. [ExpandTest.c](ExpandTest.c) compares the
 executable against an independent implementation of the original ballot
-condition for 8,192 randomized expansion requests.
+condition for 8,192 randomized expansion requests and eight directed
+cases, including an acceptor beyond the first 64 positions.
 
 ## Snapshot construction and TypeOK
 

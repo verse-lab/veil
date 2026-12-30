@@ -1,8 +1,8 @@
 # Paxos model execution with Lace and Lasso
 
 The benchmark uses [the original protocol](../../../../Examples/TLA/Paxos.lean)
-with three acceptors, three values, minimal majority quorums, `maxBallot := 2`
-and `OrdList` sets. Every run reached **362,361 distinct states** and
+with three acceptors, three values unless indicated, minimal majority quorums,
+`maxBallot := 2` and `OrdList` sets. The three-value runs reached **362,361 distinct states** and
 reported no violation. Enumeration yielded **1,858,215 transitions** before
 deadlock stuttering, counting duplicates. The packed snapshot arena used
 264,198,048 bytes. Each search starts from its initial state and generates
@@ -12,7 +12,39 @@ Lace checks both **Consistency** and **TypeOK**. The temporal benchmark
 checks **□ TypeOK**. Speedups compare implementations of the same checker
 and property. No comparison between the two properties is intended.
 
-## Native x86-64
+## Checking Phase 2a once per ballot
+
+The [assembly filter](README.md#parameters-and-optional-filtering) skips
+impossible proposal ballots before the nested choice loops. The table
+compares the default native executables at `9e1a091c` with the filter
+in place. Both sides use assembly model execution without the optional C
+filter. Lace uses the linked safety checker. Standalone Lasso still uses
+the [C caller](README.md#lasso-with-paxos-assembly-actions).
+
+| Checker | Values | States | Before (s) | After (s) | Speedup | Peak MiB before → after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Lace | 3 | 362,361 | 8.00 | 2.13 | 3.75× | 267 → 267 |
+| Lace | 5 | 947,129 | 32.53 | 6.54 | 4.97× | 719 → 720 |
+| Lasso | 3 | 362,361 | 6.90 | 2.44 | 2.83× | 278 → 278 |
+
+These are median process wall times on Linux x86-64 in a VM. Each
+configuration ran pinned to a single logical CPU with a fresh process
+per trial. Each block shuffled the order of the variants. There were
+five blocks for three values and three blocks for five values. Other
+cores ran builds and other benchmarks. Times include allocation, search
+and reporting. Peak RSS comes from `wait4`. For five values use
+`3 5 2 2100000 2048` with the same executable. All runs reported no
+violation. No native ARM64 timing was available.
+
+The Lasso blocks also included the optional C filter. With that filter
+enabled, the median went from 2.11 s to 2.28 s. The two filters perform
+overlapping work. The speedup above compares the default builds.
+
+## Earlier baseline on native x86-64
+
+The following two tables predate the assembly filter. They show the
+separate effects of changing the search, the model and the host in an
+earlier run. Compare timings within each experiment.
 
 Linux on a QEMU virtual CPU, pinned to logical CPU 12 with
 `LEAN_NUM_THREADS=1`. Each cell lists three separate process wall times
@@ -38,8 +70,8 @@ compiled baseline. Replacing model execution reduced the elapsed time by
 more than half for both checkers. Lace paid for the speedup with about
 twice the peak memory. Its interner stores complete packed states.
 
-The default assembly model considers every action label. The optional
-`--filtered` Lasso build also computes reply masks in C. That reduces the
+The earlier assembly model considered every action label. The optional
+`--filtered` Lasso build computed reply masks in C. That reduced the
 number of Phase 2a combinations checked by the assembly. At these parameter
 sizes, each skipped proposal ballot avoids 3 values × 3 quorums × 8
 selection masks. The [filter proof](RuntimeFilter.lean) establishes
@@ -47,7 +79,7 @@ equality of the entire ordered change list. The C implementation of the
 filter and the [Lasso caller](README.md#lasso-with-paxos-assembly-actions)
 are outside the machine proof.
 
-## ARM64 under QEMU user emulation
+## Earlier baseline on ARM64 under QEMU user emulation
 
 One wall-time sample per configuration on the same host. These validate
 execution under emulation and give no native ARM64 speedup estimate.

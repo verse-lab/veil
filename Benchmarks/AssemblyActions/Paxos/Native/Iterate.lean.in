@@ -1,6 +1,6 @@
 module
 
-public import Cases
+public import Coverage
 public import Single
 import all Kraken.Separation
 
@@ -77,7 +77,8 @@ theorem values (valid : d.Valid ls) (b : W) (small : b.toNat < 2 ^ 63)
 
 /-- The four paths start from one label node and all reach the same
 continuation. Each keeps the remainder of the caller's output intact. -/
-theorem oneLabel (valid : d.Valid ls) (x : Action) (hx : x ∈ ls) (nz : l ≠ 0)
+theorem oneLabel (valid : d.Valid ls) (order : SharedKeys d.params)
+    (x : Action) (hx : x ∈ ls) (nz : l ≠ 0)
     (item : Label d.fields l x) (cap : d.params.bound d.messages.length x ≤ spare.length)
     (ready : Ready d t (.labels l) dst spare F s) :
     Runs s @pc:labels@ (Done d t (.labels l) dst spare F @pc:label_next@
@@ -95,11 +96,20 @@ theorem oneLabel (valid : d.Valid ls) (x : Action) (hx : x ∈ ls) (nz : l ≠ 0
     rintro ⟨a,pc⟩ ⟨hpc, h, _⟩
     dsimp only at hpc
     subst pc
-    refine eventually_trans _ _ _ _ (propose valid h) ?_
-    rintro ⟨u,pc⟩ ⟨here, entered⟩
-    dsimp only at here
+    obtain ⟨keys, ordered⟩ := order
+    refine eventually_trans _ _ _ _ (screenProposal valid b keys ordered item.2 h) ?_
+    rintro ⟨g,pc⟩ ⟨start, go | ⟨go, empty⟩⟩
+    · dsimp only at go
+      subst pc
+      refine eventually_trans _ _ _ _ (propose valid start) ?_
+      rintro ⟨u,pc⟩ ⟨here, entered⟩
+      dsimp only at here
+      subst pc
+      exact values valid b fit item.2 cap entered
+    dsimp only at go
     subst pc
-    exact values valid b fit item.2 cap entered
+    rw [empty]
+    exact .done _ (done_nil start)
   | respond phase slot =>
     obtain ⟨kind, ptr, addr, contents⟩ := item
     obtain ⟨phaseEq, small⟩ := fit
@@ -114,7 +124,7 @@ theorem oneLabel (valid : d.Valid ls) (x : Action) (hx : x ∈ ls) (nz : l ≠ 0
 
 /-- All labels and all nested choices in one actual machine execution,
 from dispatch to the epilogue. -/
-theorem enumerate (valid : d.Valid ls)
+theorem enumerate (valid : d.Valid ls) (order : SharedKeys d.params)
     (space : d.params.capacity d.messages.length ls ≤ spare.length)
     (ready : Ready d t (.labels d.labels) dst spare F s) :
     Runs s @pc:labels@ (Done d t (.labels 0) dst spare F @pc:expand_done@
@@ -122,6 +132,6 @@ theorem enumerate (valid : d.Valid ls)
   refine domain _ .labels _ _ (d.params.bound d.messages.length) _ _ valid.labels space
     (fun x _ => Parameters.run_le ..) (fun h => labels_done h) ?_ ready
   intro x hx p r dst' free frame a nz item link cap start
-  exact advance (oneLabel valid x hx nz item cap start) (fun h => labels_next link h)
+  exact advance (oneLabel valid order x hx nz item cap start) (fun h => labels_next link h)
 
 end PaxosNative.@ISA@.Fused

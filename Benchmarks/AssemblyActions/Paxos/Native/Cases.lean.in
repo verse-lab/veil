@@ -70,7 +70,7 @@ theorem prepare (valid : d.Valid ls) (b : W) (ballot : Word d.fields (l+8) b)
   · rfl
 
 theorem propose (valid : d.Valid ls) (ready : Ready d t (.labels l) dst spare F s) :
-    Runs s @pc:propose@ (fun z => z.pc = code.toExecutable.addrOf @pc:values@ ∧
+    Runs s @pc:viable@ (fun z => z.pc = code.toExecutable.addrOf @pc:values@ ∧
       Ready d t (.values l d.values) dst spare F z.data) := by
   obtain ⟨keep, header, output, cursor, mem⟩ := ready
   obtain ⟨_, ptr⟩ := View.cell mem valid.firstValue

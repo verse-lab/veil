@@ -69,14 +69,17 @@ theorem paxos_lasso :
       TypeOK ({} : PaxosNative.Runtime.Theory a v n) s := by
     rw [verdict_bit _ _ (.inr rfl)]
     exact verdict_typeOK _ _ bound
+  have order : Fused.SharedKeys params := by
+    rw [← PaxosNative.Runtime.parameters_eq a v ha hv]
+    exact Fused.sharedKeys _ _ _
   refine ⟨Maps.verdict (slots k s) 1,changes,sourceOK,current k s bound,?_,?_,tr,
     TypeOKMonitor.paxos_row k s _ changes sourceOK tr,?_⟩
   · intro d valid dom source dst spare space F ra
-    have run := (Fused.linked_expand valid dst spare space F ra).2
+    have run := (Fused.linked_expand valid (dom.symm ▸ order) dst spare space F ra).2
     rw [dom,source] at run
     exact run
   · intro narrow d valid dom source dst spare space F ra
-    have run := (Fused.linked_expand valid dst spare space F ra).2
+    have run := (Fused.linked_expand valid (dom.symm ▸ order) dst spare space F ra).2
     rw [dom,source,PaxosNative.Runtime.filtered_rows_eq a v ha hv n s narrow] at run
     exact run
   · intro x hx

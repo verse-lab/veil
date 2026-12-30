@@ -18,6 +18,8 @@ typedef struct {
   Word count, acceptors;
   const Label *labels;
   const Choice *values;
+  // Each array has 'acceptors' entries. All selections list the same
+  // acceptor keys in the same order. Quorum membership uses those positions.
   const Membership *quorums, *selections;
 } Model;
 

@@ -1,0 +1,290 @@
+module
+
+public import Cases
+import Kraken.@CPU@.Sep
+import Kraken.Tactics
+import all Kraken.Separation
+
+@[expose] public section
+
+namespace PaxosNative.@ISA@.Fused
+open GenericLace.Native Input ExpandImage
+open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
+
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8192
+attribute [local instance] layout
+
+variable {d : View} {ls : List Action} {t s : MachineData} {dst l v q c : W}
+  {spare : List Row} {F : Heap}
+
+/-- The two equal-length member arrays advance in lockstep. The ballot
+and end pointer are invariant across both loops. -/
+private def CoverCursor (d : View) (t : MachineData) (pos : Position) (dst : W)
+    (spare : List Row) (F : Heap) (p a b : W) (n : Nat) (s : MachineData) : Prop :=
+  Ready d t pos dst spare F s ∧
+  s.regs.@R0@.toBitVec = p ∧ s.regs.@R1@.toBitVec = a ∧
+  s.regs.@R8@.toBitVec = .ofNat 64 n ∧ s.regs.@R3@.toBitVec = b ∧
+  s.regs.@R5@.toBitVec = endAt d.rows d.messages
+
+private theorem coverReply (p a b k : W) (n : Nat) (x : Row) (r : W)
+    (read : ReadRow r x s.dmem) (more : r ≠ endAt d.rows d.messages)
+    (cursor : CoverCursor d t (.selections l v q c) dst spare F p a b n s)
+    (key : s.regs.@R4@.toBitVec = k) (row : s.regs.@R2@.toBitVec = r) :
+    Runs s @pc:cover_reply@ (fun z =>
+      z.pc = code.toExecutable.addrOf
+        (if reports b k x then @pc:cover_advance@ else @pc:cover_more@) ∧
+      CoverCursor d t (.selections l v q c) dst spare F p a b n z.data ∧
+      z.data.regs.@R4@.toBitVec = k ∧ z.data.regs.@R2@.toBitVec = r ∧
+      z.data.dmem = s.dmem) := by
+  obtain ⟨⟨_, tag⟩, ⟨_, bal⟩, ⟨_, acc⟩, _⟩ := read
+  obtain ⟨⟨keep, header, output, atPos, mem⟩, hp, ha, hn, hb, he⟩ := cursor
+  unfold Runs
+  sym only => kstep 2; tactic =>
+  rename_i ptr@{ _|}@
+  simp only [show (ptr == @{BitVec.zero 64|0}@) = false by
+    simp (config := {zetaDelta := true}) [row, he, more,
+      @{BitVec.zero, BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@], Bool.false_eq_true, ite_false]
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [row]; exact tag
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i kind@{ _|}@
+  have promise : @{(!(kind == BitVec.zero 64))|(kind != 0)}@ = true ↔ x.tag ≠ 3#64 := by
+    simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      BitVec.sub_eq_iff_eq_add@{, BitVec.zero|}@]
+  simp only [promise]
+  by_cases other : x.tag ≠ 3#64
+  · rw [ite_eq_left other]
+    rw [show reports b k x = false by simp [reports, other]]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl, ⟨⟨keep, header, output, atPos, mem⟩, hp, ha, hn, hb, he⟩, key, row, rfl⟩
+  rw [ite_eq_right other]
+  have tagged := Classical.byContradiction other
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [row]; exact bal
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i diff@{ _|}@
+  have cmp : @{(!(diff == BitVec.zero 64))|(diff != 0)}@ = true ↔ x.bal ≠ b := by
+    simp (config := {zetaDelta := true}) [hb, BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      @{BitVec.zero, BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@]
+  simp only [cmp]
+  by_cases other : x.bal ≠ b
+  · rw [ite_eq_left other]
+    rw [show reports b k x = false by simp [reports, other]]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl, ⟨⟨keep, header, output, atPos, mem⟩, hp, ha, hn, hb, he⟩, key, row, rfl⟩
+  rw [ite_eq_right other]
+  have equal := Classical.byContradiction other
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [row]; exact acc
+  case h_len => exact Int.toBytes_length _ _
+  kstep 2
+  tactic =>
+  rename_i diff@{ _|}@
+  have cmp : (diff == @{BitVec.zero 64|0}@) = true ↔ x.acc = k := by
+    simp (config := {zetaDelta := true}) [key, BitVec.ofInt_ofBytes_toBytes 64 8 rfl,
+      @{BitVec.zero, BitVec.sub_eq_iff_eq_add|BitVec.xor_eq_zero_iff}@]
+  simp only [cmp]
+  by_cases same : x.acc = k
+  · rw [ite_eq_left same]
+    rw [show reports b k x = true by simp [reports, tagged, equal, same]]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl, ⟨⟨keep, header, output, atPos, mem⟩, hp, ha, hn, hb, he⟩, key, row, rfl⟩
+  rw [ite_eq_right same]
+  rw [show reports b k x = false by simp [reports, same]]
+  sym only => kstep 0; tactic =>
+  exact .done _ ⟨rfl, ⟨⟨keep, header, output, atPos, mem⟩, hp, ha, hn, hb, he⟩, key, row, rfl⟩
+
+/-- Stop scanning the message list at the first matching Phase 1b.
+Reaching the end without a match immediately rejects this quorum. -/
+private theorem coverReplies (p a b k : W) (n : Nat) (xs : List Row) (r : W)
+    (read : ReadRows s.dmem r xs) (span : xs.length * 40 < 2 ^ 64)
+    (stop : endAt d.rows d.messages = endAt r xs)
+    (cursor : CoverCursor d t (.selections l v q c) dst spare F p a b n s)
+    (key : s.regs.@R4@.toBitVec = k) (row : s.regs.@R2@.toBitVec = r) :
+    Runs s @pc:cover_reply@ (fun z =>
+      z.pc = code.toExecutable.addrOf
+        (if xs.any (reports b k) then @pc:cover_advance@ else @pc:coverage_next@) ∧
+      CoverCursor d t (.selections l v q c) dst spare F p a b n z.data) := by
+  induction xs generalizing s r with
+  | nil =>
+    obtain ⟨⟨keep, header, output, atPos, mem⟩, hp, ha, hn, hb, he⟩ := cursor
+    have empty := he.trans stop
+    unfold Runs
+    sym only => kstep 2; tactic =>
+    rename_i ptr@{ _|}@
+    simp only [show (ptr == @{BitVec.zero 64|0}@) = true by
+      simp (config := {zetaDelta := true}) [row, empty, endAt@{, BitVec.zero|}@], ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl, ⟨keep, header, output, atPos, mem⟩, hp, ha, hn, hb, he⟩
+  | cons x xs ih =>
+    obtain ⟨head, tail⟩ := read
+    have more := before_end r x xs span
+    rw [← stop] at more
+    refine eventually_trans _ _ _ _ (coverReply p a b k n x r head more cursor key row) ?_
+    rintro ⟨u,pc⟩ ⟨here, next, hk, hr, same⟩
+    dsimp only at here next hk hr same
+    subst pc
+    rw [List.any_cons]
+    cases reports b k x
+    · simp only [Bool.false_eq_true, ite_false, Bool.false_or]
+      obtain ⟨⟨keep, header, output, atPos, mem⟩, hp, ha, hn, hb, he⟩ := next
+      rw [endAt_cons] at stop
+      rw [List.length_cons] at span
+      sym only => kstep 2; tactic =>
+      apply ih (r := r+40) (span := by omega) (stop := stop)
+      · rw [← same] at tail
+        exact tail
+      · exact ⟨⟨keep, header, output, atPos, mem⟩, hp, ha, hn, hb, he⟩
+      · exact hk
+      · simp (config := {zetaDelta := true}) [hr@{, BitVec.add_comm|}@]
+    · exact .done _ ⟨rfl, next⟩
+
+private def covered (xs : List Row) (b : W) (qs : List Bool) (cs : List (W × Bool)) :=
+  ((cs.map Prod.fst).zip qs).all fun (k, required) => !required || xs.any (reports b k)
+
+private theorem coverMembers (valid : d.Valid ls) (b p a : W)
+    (qs : List Bool) (cs : List (W × Bool))
+    (size : cs.length = qs.length) (short : qs.length < 2 ^ 64)
+    (bits : Required d.fields p qs) (choices : Selected d.fields a cs)
+    (cursor : CoverCursor d t (.selections l v q c) dst spare F p a b qs.length s) :
+    Runs s @pc:cover_member@ (fun z =>
+      z.pc = code.toExecutable.addrOf
+        (if covered d.messages b qs cs then @pc:viable@ else @pc:coverage_next@) ∧
+      Ready d t (.selections l v q c) dst spare F z.data) := by
+  induction qs generalizing s p a cs with
+  | nil =>
+    obtain ⟨⟨keep, header, output, atPos, mem⟩, _, _, hn, _⟩ := cursor
+    cases cs <;> simp only [List.length_cons, List.length_nil] at size
+    case cons => omega
+    simp [covered]
+    unfold Runs
+    sym only => kstep @{2|1}@; tactic =>
+    rename_i count@{ _|}@
+    simp only [show (count == @{BitVec.zero 64|0}@) = true by
+      simp (config := {zetaDelta := true}) [hn@{, BitVec.zero|}@], ite_true]
+    sym only => kstep 0; tactic =>
+    exact .done _ ⟨rfl, keep, header, output, atPos, mem⟩
+  | cons required qs ih =>
+    cases cs with
+    | nil => simp at size
+    | cons choice cs =>
+      simp only [List.length_cons, Nat.succ.injEq] at size short cursor
+      obtain ⟨req, rest⟩ := bits
+      obtain ⟨key, _, tail⟩ := choices
+      have advance (u : MachineData) (next : CoverCursor d t (.selections l v q c) dst spare F p a b (qs.length+1) u) :
+          Runs u @pc:cover_advance@ (fun z =>
+            z.pc = code.toExecutable.addrOf
+              (if covered d.messages b qs cs then @pc:viable@ else @pc:coverage_next@) ∧
+            Ready d t (.selections l v q c) dst spare F z.data) := by
+        obtain ⟨⟨keep, header, output, atPos, mem⟩, hp, ha, hn, hb, he⟩ := next
+        unfold Runs
+        sym only => kstep 4; tactic =>
+        apply ih (p+16) (a+16) cs size (by omega) rest tail
+        refine ⟨⟨keep, header, output, atPos, mem⟩, ?_, ?_, ?_, hb, he⟩
+        · simp (config := {zetaDelta := true}) [hp@{, BitVec.add_comm|}@]
+        · simp (config := {zetaDelta := true}) [ha@{, BitVec.add_comm|}@]
+        · simp (config := {zetaDelta := true})
+          rw [hn]
+          exact PaxosNative.pred _
+      obtain ⟨⟨keep, header, output, atPos, mem⟩, hp, ha, hn, hb, he⟩ := cursor
+      obtain ⟨_, cr⟩ := View.cell mem req
+      obtain ⟨_, ck⟩ := View.cell mem key
+      obtain ⟨_, cf⟩ := View.cell mem valid.source
+      have nz : s.regs.@R8@.toBitVec ≠ 0 := hn.symm ▸ length_ne _ short
+      have first : covered d.messages b (required::qs) (choice::cs) =
+          ((!required || d.messages.any (reports b choice.1)) && covered d.messages b qs cs) := by
+        simp [covered]
+      rw [first]
+      unfold Runs
+      sym only => kstep @{2|1}@; tactic =>
+      rename_i count@{ _|}@
+      simp only [show (count == @{BitVec.zero 64|0}@) = false by
+        simp (config := {zetaDelta := true}) @{[BitVec.zero]|}@; exact nz, Bool.false_eq_true, ite_false]
+      sym only =>
+      kstep 1
+      case h_mem => tactic => simp (config := {zetaDelta := true}) [hp]; exact cr
+      case h_len => exact Int.toBytes_length _ _
+      kstep @{2|1}@
+      tactic =>
+      rename_i flag@{ _|}@
+      have skip : (flag == @{BitVec.zero 64|0}@) = true ↔ required = false := by
+        simp (config := {zetaDelta := true}) [bit, BitVec.ofInt_ofBytes_toBytes 64 8 rfl@{, BitVec.zero|}@]
+      simp only [skip]
+      cases required
+      · simp only [ite_true, Bool.not_false, Bool.true_or, Bool.true_and]
+        sym only => kstep 0; tactic =>
+        exact advance _ ⟨⟨keep, header, output, atPos, mem⟩, hp, ha, hn, hb, he⟩
+      simp only [Bool.true_eq_false, ite_false, Bool.not_true, Bool.false_or]
+      sym only =>
+      kstep 1
+      case h_mem => tactic => simp (config := {zetaDelta := true}) [ha]; exact ck
+      case h_len => exact Int.toBytes_length _ _
+      kstep 1
+      case h_mem => tactic => simp (config := {zetaDelta := true}) [header]; exact cf
+      case h_len => exact Int.toBytes_length _ _
+      kstep 0
+      tactic =>
+      refine eventually_trans _ _ _ _ (coverReplies (d := d) (t := t) (l := l) (v := v) (q := q) (c := c)
+        (dst := dst) (spare := spare) (F := F)
+        p a b choice.1 (qs.length+1) d.messages d.rows (View.read mem)
+        valid.wf.2.1 rfl ⟨⟨keep, header, output, atPos, mem⟩, hp, ha, hn, hb, he⟩ ?_ ?_) ?_
+      · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+      · simp (config := {zetaDelta := true}) [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+      rintro ⟨u, pc⟩ ⟨here, next⟩
+      dsimp only at here next
+      subst pc
+      cases d.messages.any (reports b choice.1)
+      · exact .done _ ⟨rfl, next.1⟩
+      · exact advance u next
+
+/-- A quorum is viable exactly when every required key occurs in a Phase 1b
+reply for this ballot. The first selection provides keys, regardless of its
+membership bits. No bound on key values or bit-mask encoding is needed. -/
+theorem cover (valid : d.Valid ls) (b : W) (qs : List Bool) (cs : List (W × Bool))
+    (nq : qs.length = d.params.count) (nc : cs.length = d.params.count)
+    (ballot : Word d.fields (l+8) b) (quorum : Quorum d.fields q qs) (sel : Selection d.fields c cs)
+    (ready : Ready d t (.selections l v q c) dst spare F s) :
+    Runs s @pc:cover@ (fun z => z.pc = code.toExecutable.addrOf
+      (if (((cs.map Prod.fst).zip qs).all fun (k, required) =>
+        !required || d.messages.any (reports b k)) = true then @pc:viable@ else @pc:coverage_next@) ∧
+      Ready d t (.selections l v q c) dst spare F z.data) := by
+  obtain ⟨keep, header, output, ⟨hl, hv, hq, hc⟩, mem⟩ := ready
+  obtain ⟨p, req, bits⟩ := quorum
+  obtain ⟨a, picked, choices⟩ := sel
+  obtain ⟨_, cr⟩ := View.cell mem req
+  obtain ⟨_, cs'⟩ := View.cell mem picked
+  obtain ⟨_, cn⟩ := View.cell mem valid.acceptors
+  obtain ⟨_, cb⟩ := View.cell mem ballot
+  obtain ⟨_, ce⟩ := View.cell mem valid.stop
+  unfold Runs
+  sym only =>
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hq]; exact cr
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hc]; exact cs'
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [header]; exact cn
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [hl]; exact cb
+  case h_len => exact Int.toBytes_length _ _
+  kstep 1
+  case h_mem => tactic => simp (config := {zetaDelta := true}) [header]; exact ce
+  case h_len => exact Int.toBytes_length _ _
+  kstep 0
+  tactic =>
+  apply coverMembers valid b p a qs cs (nc.trans nq.symm) (by rw [nq]; exact valid.wf.1) bits choices
+  refine ⟨⟨keep, header, output, ⟨hl, hv, hq, hc⟩, mem⟩, ?_, ?_, ?_, ?_, ?_⟩
+  all_goals simp (config := {zetaDelta := true}) [nq, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+end PaxosNative.@ISA@.Fused

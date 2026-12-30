@@ -196,7 +196,7 @@ theorem linked_model (k : Codec A V) (ord : Ordered k) (zero : k.val none = 0)
     rw [domain,source] at run
     exact ConsistentImage.embedded run
   · intro d valid params source dst spare space F ra
-    have run := (Fused.linked_expand valid dst spare space F ra).2
+    have run := (Fused.linked_expand valid (params.symm ▸ Fused.sharedKeys Q C k) dst spare space F ra).2
     rw [params,source] at run
     exact ExpandImage.embedded run
   · intro x hx

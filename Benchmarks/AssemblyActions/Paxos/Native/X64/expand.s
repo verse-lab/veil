@@ -35,6 +35,38 @@ prepare:
   movq $1, %rdx
   jmp attempt
 propose:
+# Check the ballot once before enumerating proposal choices.
+  movq 8(%r13), %rcx
+  cmpq $0, %rcx
+  jz label_next
+  movq (%rbx), %rdi
+  movq 16(%rbx), %rsi
+fresh_loop:
+  cmpq $0, %rsi
+  jz coverage
+  movq (%rdi), %r10
+  cmpq $2, %r10
+  jnz fresh_next
+  movq 8(%rdi), %r10
+  cmpq %rcx, %r10
+  jz label_next
+fresh_next:
+  addq $40, %rdi
+  subq $1, %rsi
+  jmp fresh_loop
+coverage:
+  movq 56(%rbx), %rbp
+  cmpq $0, %rbp
+  jz label_next
+  movq 48(%rbx), %r15
+coverage_quorum:
+  cmpq $0, %r15
+  jz label_next
+  jmp cover
+coverage_next:
+  movq (%r15), %r15
+  jmp coverage_quorum
+viable:
   movq 40(%rbx), %r14
 values:
   cmpq $0, %r14
@@ -87,3 +119,40 @@ expand_done:
   movq 40(%rcx), %rbp
   addq $48, %rsp
   ret
+
+# Check the required members of this quorum against Phase 1b replies.
+# The selection supplies the ordered acceptor keys, ignoring its bits.
+cover:
+  movq 8(%r15), %rdi
+  movq 8(%rbp), %rsi
+  movq 24(%rbx), %rax
+  movq 8(%r13), %rcx
+  movq 8(%rbx), %r9
+cover_member:
+  cmpq $0, %rax
+  jz viable
+  movq 8(%rdi), %r10
+  cmpq $0, %r10
+  jz cover_advance
+  movq (%rsi), %r8
+  movq (%rbx), %rdx
+cover_reply:
+  cmpq %r9, %rdx
+  jz coverage_next
+  movq (%rdx), %r10
+  cmpq $3, %r10
+  jnz cover_more
+  movq 8(%rdx), %r10
+  cmpq %rcx, %r10
+  jnz cover_more
+  movq 16(%rdx), %r10
+  cmpq %r8, %r10
+  jz cover_advance
+cover_more:
+  addq $40, %rdx
+  jmp cover_reply
+cover_advance:
+  addq $16, %rdi
+  addq $16, %rsi
+  subq $1, %rax
+  jmp cover_member

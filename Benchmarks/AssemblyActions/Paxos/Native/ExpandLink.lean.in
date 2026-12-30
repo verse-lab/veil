@@ -14,6 +14,13 @@ open Kraken.@CPU@ Kraken.@CPU@.@ABI@ Kraken.@CPU@.Stack Std.ExtHashMap
 set_option maxHeartbeats 3000000
 attribute [local instance] layout
 
+/-- The order is induced by Veil's acceptor enumeration for every codec. -/
+theorem sharedKeys {A V : Type} [Enumeration A] [Enumeration V]
+    (Q C : Type) [Membership A Q] [TSet A C] [Enumeration Q] [Enumeration C]
+    [∀ (a : A) (q : Q), Decidable (a ∈ q)] (k : Codec A V) :
+    SharedKeys (parameters Q C k) := by
+  exact ⟨(Enumeration.allValues : List A).map k.acc, by simp [parameters, Function.comp_def]⟩
+
 variable {A V Q : Type} {n : Nat} {L C : Type} [Ord A] [TSet (PaxosMsg A V n) L]
   [DecidableEq A] [Inhabited A] [DecidableEq V] [Inhabited V]
   [DecidableEq Q] [Inhabited Q] [Membership A Q]
@@ -47,7 +54,7 @@ theorem linked_transitions (k : Codec A V) (s : S)
         (fun a u => @ABI@.Ret 48 (d.live dst (overwritten spare ys) F) ra a u ∧ RetU64 u (endAt dst ys))
         (by decide) := by
   letI : LogSwitch := ⟨false⟩
-  obtain ⟨image, run⟩ := linked_expand valid dst spare space F ra
+  obtain ⟨image, run⟩ := linked_expand valid (params.symm ▸ sharedKeys Q C k) dst spare space F ra
   refine ⟨image, _, ?_, run⟩
   rw [params, source]
   exact expand_eq k s bound law
@@ -71,7 +78,7 @@ theorem linked_filtered_transitions (k : Codec A V) (s : S)
         (fun a u => @ABI@.Ret 48 (d.live dst (overwritten spare ys) F) ra a u ∧ RetU64 u (endAt dst ys))
         (by decide) := by
   letI : LogSwitch := ⟨false⟩
-  obtain ⟨image, run⟩ := linked_expand valid dst spare space F ra
+  obtain ⟨image, run⟩ := linked_expand valid (params.symm ▸ sharedKeys Q C k) dst spare space F ra
   refine ⟨image, _, ?_, run⟩
   rw [params, source]
   exact filtered_expand_eq k s bound law
