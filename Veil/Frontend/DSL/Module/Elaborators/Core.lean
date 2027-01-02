@@ -509,7 +509,6 @@ elab "veil_variables" : command => do
 structure ModelCheckerConfig where
   /-- Maximum depth (number of transitions) to explore. If it's 0, explores all
   reachable states. -/
-  -- TODO: The search ignores this for now.
   maxDepth : Nat := 0
   /-- If true, run the model checker sequentially (no parallelization). -/
   sequential : Bool := false
@@ -745,11 +744,12 @@ private def mkExecutionCall (em : ExecutableModule) (instantiation theoryTerm : 
       $call))
 
 /-- Build the core model checker call syntax (without parallel config). -/
-private def mkModelCheckerCall (em : ExecutableModule) (fingerprintType seenSet : Term)
+private def mkModelCheckerCall (em : ExecutableModule) (config : ModelCheckerConfig) (fingerprintType seenSet : Term)
     (instantiation theoryTerm : Term) : CommandElabM Term :=
   mkExecutionCall em instantiation theoryTerm fun ectx => do
   -- A counterexample's trace takes the picks of its states from the module's pick source.
   let pickSource ← mkPickSourceTerm em ectx.instSortArgs ectx.theoryArg
+  let maxDepth := if config.maxDepth = 0 then none else some config.maxDepth
   -- Model checker call with type annotation to help inference
   -- Note: findReachableThen takes parallelCfg, progressInstanceId, cancelToken, and the
   -- continuation for the result as the last four args
@@ -760,7 +760,7 @@ private def mkModelCheckerCall (em : ExecutableModule) (fingerprintType seenSet 
        ($(mkIdent `σₕ) := $fingerprintType)
        ($(mkIdent `ShardOf) := $seenSet $fingerprintType)
        ($(ectx.sysWithoutLog)) (fun _ => $pickSource)
-       $(ectx.searchParams) : _ → _ → _ → _ → IO _))
+       $(ectx.searchParams) ($(quote maxDepth)) : _ → _ → _ → _ → IO _))
 
 /-- Build the simulator call for the shared execution workflow, including display JSON conversion. -/
 private def mkSimulateCall (em : ExecutableModule) (instantiation theoryTerm : Term)
@@ -869,8 +869,8 @@ def elabModelCheckBuild : CommandElab := fun stx => do
   elabBuildCommand "model_check_build" `veil.perf.elaborator.modelCheckBuild stx modId instTerm
     theoryTerm? elabConfig fun ecctx => do
     let commandCfg := ecctx.config
-    mkModelCheckerCall ecctx.executable commandCfg.fingerprintType commandCfg.seenSet
-      ecctx.instantiation ecctx.theory
+    mkModelCheckerCall ecctx.executable commandCfg.toModelCheckerConfig commandCfg.fingerprintType
+      commandCfg.seenSet ecctx.instantiation ecctx.theory
 
 @[command_elab Veil.modelCheck, incremental]
 def elabModelCheck : CommandElab :=
@@ -883,7 +883,7 @@ def elabModelCheck : CommandElab :=
       | true, _ => pure none
       | false, some cfg => pure (some cfg)
       | false, none => pure (some { numSubTasks := ← getNumCores, thresholdToParallel := defaultThresholdToParallel })
-    let callExpr ← mkModelCheckerCall ecctx.executable commandCfg.fingerprintType commandCfg.seenSet ecctx.instantiation ecctx.theory
+    let callExpr ← mkModelCheckerCall ecctx.executable config commandCfg.fingerprintType commandCfg.seenSet ecctx.instantiation ecctx.theory
     return (callExpr, parallelCfg)
 
 /-- Resolve simulation bounds from command syntax and options, and choose a seed. -/

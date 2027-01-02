@@ -426,10 +426,11 @@ def resetProgressForHandoff (instanceId : Nat) : IO (Option IO.CancelToken) := d
 /-- The monitor of a search that runs as the progress instance `instanceId`: the instance shows the
 progress of the search, and the search stops when `cancelToken` is set or a handoff is requested. -/
 @[instance_reducible]
-def progressMonitor [Display κ] (instanceId : Nat) (cancelToken : IO.CancelToken) : Lace.Monitor κ where
-  onProgress diameter statesFound distinctStates queue actionStats :=
-    updateModelCheckProgress instanceId diameter statesFound distinctStates queue
-      (ActionStatDisplay.ofList actionStats)
+def progressMonitor {m : Type → Type} [Monad m] [MonadLiftT IO m] {Sound : Lace.SearchStats κ → Prop} [Display κ]
+    (instanceId : Nat) (cancelToken : IO.CancelToken) : Lace.Monitor κ m Sound where
+  onProgress stats _ :=
+    updateModelCheckProgress instanceId stats.depth stats.statesFound stats.distinctStates stats.queue
+      (ActionStatDisplay.ofList stats.actionStats)
   onViolation := setViolationFound instanceId
   shouldStop := Concrete.shouldStop cancelToken instanceId
 

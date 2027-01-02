@@ -5,7 +5,7 @@ require smt from git "https://github.com/verse-lab/lean-smt.git" @ "7b2760192b03
 require Loom from git "https://github.com/verse-lab/loom.git" @ "9652dc9c5f1bacb6346ccb4ea4eb35e741e87c85"
 require Lasso from git "https://github.com/verse-lab/Lasso.git" @ "221eed6f68db435a6336282cb78134ffa5bc0e6b"
 require lentil from git "https://github.com/verse-lab/Lentil.git" @ "9659a16e2b4e1c234644e2ac930733b3841d1aec"
-require Lace from git "https://github.com/verse-lab/lace.git" @ "02ee9dee853eeebfc961c42d59e2084d147497d7"
+require Lace from git "https://github.com/verse-lab/lace.git" @ "580cd6b1e0cccc5f4206e120c9f708b53b7f33ff"
 
 require batteries from git "https://github.com/leanprover-community/batteries" @ "v4.36.0"
 require aesop from git "https://github.com/leanprover-community/aesop" @ "v4.36.0"

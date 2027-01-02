@@ -29,14 +29,11 @@ invariant [trivial] true
 
 #gen_spec
 
-/- Commented out until the search handles `maxDepth` again:
-
 #model_check interpreted
   { node := Fin 1,
     NodeSet := OrdList (Fin 1) }
   {}
   (maxDepth := 1)
   (sequential := true)
--/
 
 end ModelCheckDecidableFieldRep

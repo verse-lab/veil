@@ -33,7 +33,7 @@ end ModelCheckBuildMultipleToggle
 #mc_config CheckedElsewhere { node := Fin 2, NodeSet := OrdList _, Buffer := Array _ }
   { limit := 1 } (maxDepth := 10)
 
--- The same module, instantiation, and theory, with a different checker option.
+-- The same module, instantiation, and theory, with a depth bound that stops before the violation.
 /-- info: Model checker built: -/
 #guard_msgs (substring := true) in
 #mc_config CheckedElsewhere { node := Fin 2, NodeSet := OrdList _, Buffer := Array _ }
@@ -85,8 +85,8 @@ run_cmd do
       s!"{verdict}: {result.getObjValD "explored_states"}"
     else verdict
     results := results.push summary
-  let expected := #["found_violation", "found_violation",
-    "no_violation_found: 2", "no_violation_found: 8"]
+  let expected := #["found_violation", "no_violation_found: 2",
+    "no_violation_found: 3", "no_violation_found: 8"]
   unless results.qsort (· < ·) == expected do
     throwError "unexpected model checker results: {results}"
   logInfo "Four external model checkers built and ran independently."

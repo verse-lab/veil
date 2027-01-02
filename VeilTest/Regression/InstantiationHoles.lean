@@ -289,8 +289,6 @@ def executions := __veil_exec_action%
 
 #guard executions.length == 1
 
-/- Commented out until the search handles `maxDepth` again:
-
 #model_check interpreted
   { node := Fin 1, NodeSet := OrdList _ }
   { limit := 1 }
@@ -312,7 +310,6 @@ def executions := __veil_exec_action%
   (maxDepth := 1)
   (sequential := true)
   assumptions_hold_by decide
--/
 
 #guard_msgs(drop info) in
 #simulate interpreted

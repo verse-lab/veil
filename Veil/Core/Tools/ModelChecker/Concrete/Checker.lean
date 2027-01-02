@@ -47,13 +47,13 @@ instance {ρ σ κ σₕ : Type} [Display ρ] [Display σ] [Display κ] [Lace.St
     | .assumptionFailure violates => foundViolationJson (assumptionFailureJson violates)
     | .searched (.foundViolation x v t) th pickSource =>
       foundViolationJson (toJson v) (traceToJson th t v (picksOfLast (σₕ := σₕ) (pickSource ()))) (toJson x)
-    | .searched (.normal distinctStates) .. => Json.mkObj
+    | .searched (.normal stats) .. => Json.mkObj
         [ ("result", "no_violation_found"),
-          ("explored_states", toJson distinctStates),
+          ("explored_states", toJson stats.distinctStates),
           ("termination_reason", Json.mkObj [("kind", "explored_all_reachable_states")]) ]
-    | .searched (.reachedDepthBound depth distinctStates) .. => Json.mkObj
+    | .searched (.reachedDepthBound depth stats) .. => Json.mkObj
         [ ("result", "no_violation_found"),
-          ("explored_states", toJson distinctStates),
+          ("explored_states", toJson stats.distinctStates),
           ("termination_reason", Json.mkObj
             [ ("kind", "early_termination"),
               ("condition", Json.mkObj [("kind", "reached_depth_bound"), ("depth", toJson depth)]) ]) ]
@@ -61,12 +61,13 @@ instance {ρ σ κ σₕ : Type} [Display ρ] [Display σ] [Display κ] [Lace.St
 
 /-- `Lace.findReachableThen` for Veil's commands. The assumptions are checked first: if the theory
 violates any, nothing is explored. The state constraints apply before the search, so a state whose
-successors are all dropped has none, which can be a deadlock. The search reports to the progress
+successors are all dropped has none, which can be a deadlock. A search with a `maxDepth` checks the
+states at that depth like any other, but does not go on from them. The search reports to the progress
 instance `progressInstanceId`, and `finish` gets the result, with `pickSource` restricted in the same way. -/
 -- As a compile-time constant, `params` has no reference counts for the workers to contend for.
 @[specialize params]
 def findReachableThen {ρ σ κ σₕ α : Type} {m : Type → Type}
-  [Monad m] [MonadLiftT BaseIO m] [MonadLiftT IO m]
+  [Monad m] [MonadLiftT IO m] [Lace.MonadTaskSpawn m]
   [∀ α, Lean.Order.CCPO (m α)] [Lean.Order.MonoBind m]
   {T : Type → Type} [Lace.LabelTable κ T] [Display κ]
   {th : ρ}
@@ -78,6 +79,7 @@ def findReachableThen {ρ σ κ σₕ α : Type} {m : Type → Type}
   [fp : Lace.StateFingerprint σ σₕ] {ShardOf : Type → Type} [Membership σₕ (ShardOf (Lace.LogEntry σₕ))]
   [MapShard σₕ (Lace.LogEntry σₕ) (ShardOf (Lace.LogEntry σₕ))]
   (params : SearchParameters ρ σ)
+  (maxDepth : Option Nat)
   (parallelCfg : Option Lace.ParallelConfig)
   (progressInstanceId : Nat)
   (cancelToken : IO.CancelToken)
@@ -86,7 +88,8 @@ def findReachableThen {ρ σ κ σₕ α : Type} {m : Type → Type}
   unless assumptionViolations.isEmpty do
     setViolationFound progressInstanceId
     return ← finish (.assumptionFailure assumptionViolations)
-  Lace.findReachableThen (σₕ := σₕ) (ShardOf := ShardOf) (monitor := progressMonitor progressInstanceId cancelToken)
+  Lace.findReachableThen (σₕ := σₕ) (ShardOf := ShardOf) (opts := { maxDepth })
+    (monitor := progressMonitor progressInstanceId cancelToken)
     (toLace (restrictSystemByStateConstraints sys params th) params) parallelCfg fun result _ =>
       finish <| .searched result th fun _ => (pickSource ()).restrictByStateConstraints params th
 

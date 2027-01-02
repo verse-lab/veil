@@ -177,7 +177,6 @@ invariant [key_num] ∀ R, (roomKey R).num < 10
 -- * `(sequential := true)` searches with a single thread.
 -- * `(seenSet := HAMTMapShard)`: the sharded map of visited states uses `HAMTMapShard`.
 -- TEST ONLY
-/- Commented out until the search handles `maxDepth` again:
 #model_check
 {
   -- seq_t := Fin 11,
@@ -190,7 +189,6 @@ invariant [key_num] ∀ R, (roomKey R).num < 10
 }
 { }
   (maxDepth := 2) (sequential := true)
--/
 -- TEST ONLY
 
 /- EVAL

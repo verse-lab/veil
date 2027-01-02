@@ -44,7 +44,7 @@ theorem simulateOnceLoop_sound {t : Lace.Trace σ κ} (ht : t.isValid (toLace sy
         have hlt : idx < (hd :: tl).length := by simpa [hp] using randNat_lt_length (hd :: tl) (by simp) gen
         cases hsel : (hd :: tl)[idx] with | mk l s =>
         have ht' : (t.step idx l s).isValid (toLace sys params) :=
-          ⟨ht, by simp only [toLace, hs, List.getElem?_eq_getElem hlt, hsel]⟩
+          ⟨ht, by simp only [Lace.System.succs_eq_of_list, toLace, hs, List.getElem?_eq_getElem hlt, hsel]⟩
         cases hv : violatedInvariantNames params th s with
         | nil => simpa [hp, hsel, hv, Lace.Trace.lastState] using ih ht' (depth + 1) gen'
         | cons =>
