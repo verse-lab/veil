@@ -1,6 +1,7 @@
 module
 
 public import Veil.Core.Tools.ModelChecker.Simulation.Basic
+public import Veil.Core.Tools.ModelChecker.Concrete.Picks
 
 public section
 
@@ -8,28 +9,24 @@ namespace Veil.ModelChecker.Simulation
 open Lean
 
 /--
-Render the verdict using the `ModelCheckingResult` encoding, so that both commands
-produce the same shape for the cases they share.
+Render the verdict in the encoding of `#model_check` (the `ToJson` instance of
+`Concrete.CheckResult`), so that both commands produce the same shape for the cases they share.
 
-The `none` case is deliberately built by hand rather than going through
-`ModelCheckingResult.noViolationFound`: that constructor demands an explored-state
-count and a `TerminationReason`, and simulation has neither. Simulation reports the
-absence of a violation through `SimulateResult.terminationReason` and `tracesRun`
-instead -- see the table on `SimulateResult`.
+The `none` case differs: `#model_check` gives an explored-state count and the reason why the search
+ended, and simulation has neither. Simulation reports the absence of a violation through
+`SimulateResult.terminationReason` and `tracesRun` instead -- see the table on `SimulateResult`.
 -/
 private def resultToJson {ρ σ κ : Type} [Display ρ] [Display σ] [Display κ]
-  (result : Option (SimulationResult ρ σ κ)) : Json :=
+  (th : ρ) (result : Option (SimulationResult σ κ)) : Json :=
   match result with
-  -- `Json.null` stands in for the state fingerprint, which simulation does not have.
+  -- Simulation has no state fingerprint, so that field stays `null`.
   | some (.foundViolation violation trace) =>
-      toJson (ModelCheckingResult.foundViolation Json.null violation (some trace) {} : ModelCheckingResult ρ σ κ Json)
-  | some (.assumptionFailure violates) =>
-      toJson (ModelCheckingResult.foundViolation Json.null (.assumptionFailure violates) none {} : ModelCheckingResult ρ σ κ Json)
-  | some .cancelled =>
-      toJson (ModelCheckingResult.cancelled : ModelCheckingResult ρ σ κ Json)
+      foundViolationJson (toJson violation) (Concrete.traceToJson th trace violation)
+  | some (.assumptionFailure violates) => foundViolationJson (assumptionFailureJson violates)
+  | some .cancelled => Json.mkObj [("result", "cancelled")]
   | none => Json.mkObj [("result", "no_violation_found")]
 
-private def metadataToJsonFields {ρ σ κ : Type} (r : SimulateResult ρ σ κ) : List (String × Json) :=
+private def metadataToJsonFields {σ κ : Type} (r : SimulateResult σ κ) : List (String × Json) :=
   let reasonField := r.terminationReason.map fun reason => ("termination_reason", Lean.toJson reason)
   -- Absent for the pure entry points, which do not collect depths.
   let histogramField :=
@@ -44,14 +41,12 @@ private def metadataToJsonFields {ρ σ κ : Type} (r : SimulateResult ρ σ κ)
     ("seed", Lean.toJson r.seed)
   ] ++ reasonField.toList ++ histogramField.toList
 
-/-- Flatten the result object while keeping simulation metadata at the top level. -/
+/-- Flatten the result object while keeping simulation metadata at the top level. `th` is the theory
+that was simulated. -/
 def SimulateResult.toDisplayJson {ρ σ κ : Type} [Display ρ] [Display σ] [Display κ]
-  (r : SimulateResult ρ σ κ) : Json :=
-  match resultToJson r.result with
+  (r : SimulateResult σ κ) (th : ρ) : Json :=
+  match resultToJson th r.result with
   | Json.obj kvs => Json.mkObj <| kvs.toList ++ metadataToJsonFields r
   | other => Json.mkObj <| ("result", other) :: metadataToJsonFields r
-
-instance instToJsonSimulateResult {ρ σ κ : Type} [Display ρ] [Display σ] [Display κ] : ToJson (SimulateResult ρ σ κ) where
-  toJson r := SimulateResult.toDisplayJson r
 
 end Veil.ModelChecker.Simulation

@@ -513,7 +513,7 @@ structure ModelCheckerConfig where
   /-- If true, run the model checker sequentially (no parallelization). -/
   sequential : Bool := false
   /-- Parallel configuration. Only used if `sequential` is false. -/
-  parallelCfg : Option ModelChecker.ParallelConfig := none
+  parallelCfg : Option Lace.ParallelConfig := none
   deriving Repr
 
 /-- Default threshold for parallelizing model checking subtasks. -/
@@ -524,7 +524,7 @@ declare_command_config_elab elabModelCheckerConfig ModelCheckerConfig
 /-- Frontend configuration for `#model_check`, retaining the fingerprint type and the seen set's
 shard type as syntax. -/
 structure ModelCheckCommandConfig extends ModelCheckerConfig where
-  /-- Elaborated with the generated checker call; defaults to `Nat` (`StateFingerprint.ofHashNat`). -/
+  /-- Elaborated with the generated checker call; defaults to `Nat` (`Lace.StateFingerprint.ofHashNat`). -/
   fingerprintType : Term := mkCIdent ``Nat
   /-- Applied to the fingerprint type, the map type of the shards of the parallel search's seen set,
   as a function of the type of its values; defaults to `TreeMapShard` (`Std.TreeMap`). -/
@@ -655,15 +655,15 @@ private def mkTransitionSystemTerm (em : ExecutableModule) (instSortArgs : Array
   `(letI : $(mkIdent ``LogSwitch) := ⟨false⟩
     $(mkIdentWithModName em `enumerableTransitionSystem) $instSortArgs* $th)
 
-/-- The module's `pickSource`, which logs picks (`LogSwitch`): recovering a counterexample trace
-takes the picks of its states from it. -/
+/-- The module's `pickSource`, which logs picks (`LogSwitch`): the picks of a counterexample trace
+are looked up in it. -/
 private def mkPickSourceTerm (em : ExecutableModule) (instSortArgs : Array Term) (th : Ident) :
     CommandElabM Term :=
   `(letI : $(mkIdent ``LogSwitch) := ⟨true⟩
     $(mkIdentWithModName em `pickSource) $instSortArgs* $th)
 
 /-- Build search parameters for model checking, simulation, or liveness checking. -/
-private def mkSearchParameters (em : ExecutableModule) (config : ModelCheckerConfig)
+private def mkSearchParameters (em : ExecutableModule)
   /- NOTE: For liveness, `includeSafetyAndDeadlock := false` avoids elaborating unrelated invariant/termination
     expressions and synthesizing their `Decidable` instances. This is a temporary workaround
     for reusing `SearchParameters`: liveness only needs assumptions and state constraints,
@@ -685,15 +685,8 @@ private def mkSearchParameters (em : ExecutableModule) (config : ModelCheckerCon
     | some t => mkProp t
     | none => `($(mkIdent `default))
   let constraintList ← `([$((← em.stateConstraints.mapM mkProp)),*])
-  let earlyTermConds ← do
-    let base ← `([$(mkIdent ``Veil.ModelChecker.EarlyTerminationCondition.foundViolatingState),
-                  $(mkIdent ``Veil.ModelChecker.EarlyTerminationCondition.assertionFailed),
-                  $(mkIdent ``Veil.ModelChecker.EarlyTerminationCondition.deadlockOccurred)])
-    if config.maxDepth > 0 then `($base ++ [$(mkIdent ``Veil.ModelChecker.EarlyTerminationCondition.reachedDepthBound) $(quote config.maxDepth)])
-    else pure base
   `({ $(mkIdent `assumptions):ident := $assumptionList, $(mkIdent `invariants):ident := $safetyList, $(mkIdent `terminating):ident := $terminatingProp,
-        $(mkIdent `stateConstraints):ident := $constraintList,
-        $(mkIdent `earlyTerminationConditions):ident := $earlyTermConds })
+        $(mkIdent `stateConstraints):ident := $constraintList })
 
 /-- Check that the provided theory satisfies all module assumptions by
     elaborating a proof obligation using the assembled `Assumptions` definition.
@@ -730,14 +723,13 @@ private structure ExecutionCallContext where
 /-- Bind the concrete instantiation and theory around a command-specific call. `instantiation`
 elaborates to the module's `Instantiation`.
 Simplify field reads in the `Decidable` instances synthesized by the call. -/
-private def mkExecutionCall (em : ExecutableModule) (config : ModelCheckerConfig)
-    (instantiation theoryTerm : Term)
+private def mkExecutionCall (em : ExecutableModule) (instantiation theoryTerm : Term)
     (mkCall : ExecutionCallContext → CommandElabM Term)
     (includeSafetyAndDeadlock : Bool := true) : CommandElabM Term := do
   let inst := mkVeilImplementationDetailIdent `inst
   let th := mkVeilImplementationDetailIdent `th
   let instSortArgs ← em.instantiationFields.mapM fun field => `($inst.$(mkIdent field))
-  let sp ← mkSearchParameters em config includeSafetyAndDeadlock
+  let sp ← mkSearchParameters em includeSafetyAndDeadlock
   let sysWithoutLog ← mkTransitionSystemTerm em instSortArgs th
   let call ← mkCall {
     instSortArgs := instSortArgs
@@ -754,9 +746,10 @@ private def mkExecutionCall (em : ExecutableModule) (config : ModelCheckerConfig
 /-- Build the core model checker call syntax (without parallel config). -/
 private def mkModelCheckerCall (em : ExecutableModule) (config : ModelCheckerConfig) (fingerprintType seenSet : Term)
     (instantiation theoryTerm : Term) : CommandElabM Term :=
-  mkExecutionCall em config instantiation theoryTerm fun ectx => do
+  mkExecutionCall em instantiation theoryTerm fun ectx => do
   -- A counterexample's trace takes the picks of its states from the module's pick source.
   let pickSource ← mkPickSourceTerm em ectx.instSortArgs ectx.theoryArg
+  let maxDepth := if config.maxDepth = 0 then none else some config.maxDepth
   -- Model checker call with type annotation to help inference
   -- Note: findReachableThen takes parallelCfg, progressInstanceId, cancelToken, and the
   -- continuation for the result as the last four args
@@ -767,21 +760,20 @@ private def mkModelCheckerCall (em : ExecutableModule) (config : ModelCheckerCon
        ($(mkIdent `σₕ) := $fingerprintType)
        ($(mkIdent `ShardOf) := $seenSet $fingerprintType)
        ($(ectx.sysWithoutLog)) (fun _ => $pickSource)
-       $(ectx.searchParams) : _ → _ → _ → _ → IO _))
+       $(ectx.searchParams) ($(quote maxDepth)) : _ → _ → _ → _ → IO _))
 
 /-- Build the simulator call for the shared execution workflow, including display JSON conversion. -/
 private def mkSimulateCall (em : ExecutableModule) (instantiation theoryTerm : Term)
     (cfg : ModelChecker.Simulation.SimulateConfig) : CommandElabM Term := do
   let cfgTerm ← `($(mkIdent ``Veil.ModelChecker.Simulation.SimulateConfig.mk)
       $(quote cfg.numTraces) $(quote cfg.maxSteps) $(quote cfg.seed))
-  let runtimeCallExpr ← mkExecutionCall em {} instantiation theoryTerm fun ectx =>
-    `(($(mkIdent ``Veil.ModelChecker.Simulation.simulateWithProgress)
-        $(ectx.sysWithoutLog) $(ectx.searchParams) $(ectx.theoryArg) $cfgTerm : _ → _ → IO _))
   let resultIdent := mkVeilImplementationDetailIdent `simulateRuntimeResult
-  `(fun (_ : Option Veil.ModelChecker.ParallelConfig)
-      (progressInstanceId : Nat) (cancelToken : IO.CancelToken) (finish : Lean.Json → IO _) => do
-    let $resultIdent ← ($runtimeCallExpr progressInstanceId cancelToken)
-    finish ($(mkIdent ``Veil.ModelChecker.Simulation.SimulateResult.toDisplayJson) $resultIdent))
+  mkExecutionCall em instantiation theoryTerm fun ectx =>
+    `(fun (_ : Option Lace.ParallelConfig)
+        (progressInstanceId : Nat) (cancelToken : IO.CancelToken) (finish : Lean.Json → IO _) => do
+      let $resultIdent ← ($(mkIdent ``Veil.ModelChecker.Simulation.simulateWithProgress)
+        $(ectx.sysWithoutLog) $(ectx.searchParams) $(ectx.theoryArg) $cfgTerm progressInstanceId cancelToken)
+      finish ($(mkIdent ``Veil.ModelChecker.Simulation.SimulateResult.toDisplayJson) $resultIdent $(ectx.theoryArg)))
 
 private structure ExecutionCallCommandContext (Config : Type) where
   executable : ExecutableModule
@@ -794,7 +786,7 @@ private structure ExecutionCallCommandContext (Config : Type) where
 private def elabExecutionCommand {α : Type} (cmdName : String) (traceClass : Name)
     (kind : TraceDisplay.ResultKind) (elabConfig : Syntax → CommandElabM α)
     (assumptionsHoldByIndex : Nat)
-    (mkCall : ExecutionCallCommandContext α → CommandElabM (Term × Option ModelChecker.ParallelConfig))
+    (mkCall : ExecutionCallCommandContext α → CommandElabM (Term × Option Lace.ParallelConfig))
     : CommandElab := fun stx => withStreamingInfo stx do
   -- Use dynamic trace class name for detailed profiling
   withTraceNode traceClass (fun _ => return s!"#{cmdName}") do
@@ -928,7 +920,7 @@ private def routeTerm (route : LivenessMC.Route) : Term :=
 private def mkLivenessCheckerCall (em : ExecutableModule) (instTerm theoryTerm : Term)
     (properties : Array TemporalProperty) (route : LivenessMC.Route)
     (finiteReachBy : Option (TSyntax `Lean.Parser.Tactic.tacticSeq)) : CommandElabM Term :=
-  mkExecutionCall em {} instTerm theoryTerm (includeSafetyAndDeadlock := false) fun ectx => do
+  mkExecutionCall em instTerm theoryTerm (includeSafetyAndDeadlock := false) fun ectx => do
   let instSortArgs := ectx.instSortArgs
   let sys := ectx.sysWithoutLog
   let sp := ectx.searchParams
@@ -944,7 +936,7 @@ private def mkLivenessCheckerCall (em : ExecutableModule) (instTerm theoryTerm :
     | some tac => `($checkAll:ident $sys $sp [$props,*] progressInstanceId cancelToken
         $(routeTerm route)
         (cert := $(mkCIdent ``LivenessMC.RouteCertificate.ofClosure) (by ($tac:tacticSeq))))
-  `(fun (_ : Option Veil.ModelChecker.ParallelConfig) (progressInstanceId : Nat)
+  `(fun (_ : Option Lace.ParallelConfig) (progressInstanceId : Nat)
         (cancelToken : IO.CancelToken) (finish : Lean.Json → IO _) => do
       let result ← $runCall:term
       finish result)

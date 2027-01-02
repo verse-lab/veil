@@ -3,7 +3,9 @@
 Veil is a Lean library for specifying, testing, and verifying transition systems.
 Start with the [README](README.md) for an overview and the [DSL reference](docs/DSL-Reference.md) for syntax.
 The DSL frontend lives in `Veil/Frontend/`, the explicit-state model checker in
-`Veil/Core/Tools/ModelChecker/Concrete/`, and shared utilities in `Veil/Util/`.
+`Veil/Core/Tools/ModelChecker/`, and shared utilities in `Veil/Util/`.
+The model checker uses the separate Lace library for search. Its revision is
+pinned in [lakefile.lean](lakefile.lean), and Lake checks it out at `.lake/packages/Lace/`.
 For proofs about Lean's built-in definitions, [Loogle](https://loogle.lean-lang.org/) can help find existing lemmas.
 
 For TLA+-to-Veil translations and reviews, use the [translation skill](.agents/skills/tla-to-veil/SKILL.md).

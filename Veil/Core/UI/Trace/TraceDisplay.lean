@@ -18,7 +18,7 @@ open Lean
 Each producer emits a different JSON shape, so each gets its own renderer rather
 than one renderer guessing from whichever keys happen to be present. -/
 inductive ResultKind where
-  /-- `#model_check`, i.e. a `ModelCheckingResult`. -/
+  /-- `#model_check`, i.e. a `ModelChecker.Concrete.CheckResult`. -/
   | modelCheck
   /-- `#simulate`, i.e. `SimulateResult.toDisplayJson`. -/
   | simulate
@@ -35,8 +35,8 @@ namespace ProofWidgets
 open Lean Server
 
 structure TraceDisplayProps where
-  /-- The model checking result to display, as the JSON-encoded value of a
-  `ModelCheckingResult` instance. -/
+  /-- The result to display, as the JSON that the type `ModelCheckingResult` in
+  `widget/src/traceDisplay.tsx` describes. -/
   result : Json
   /-- Display orientation: "vertical" or "horizontal" -/
   layout : String := "vertical"

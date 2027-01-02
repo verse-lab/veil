@@ -48,7 +48,7 @@ then, so a test can cancel a run deterministically while the property is being c
 def blockingProperty : LivenessProperty Unit Nat Unit := probeProperty true false
 
 -- Exercise the real runner through the shared scheduler and a separate binary.
-def handoffProbe {α : Type} (fail : Bool) (_ : Option ParallelConfig) (id : Nat) (tk : IO.CancelToken)
+def handoffProbe {α : Type} (fail : Bool) (_ : Option Lace.ParallelConfig) (id : Nat) (tk : IO.CancelToken)
     (finish : Json → IO α) : IO α := do
   let native ← compiledModeEnabled.get
   if native then
@@ -56,7 +56,7 @@ def handoffProbe {α : Type} (fail : Bool) (_ : Option ParallelConfig) (id : Nat
     unless checkpoint.getObjValAs? Nat "propertiesChecked" == .ok 1 do
       throw <| IO.userError "native worker received the wrong completed prefix"
   armProbe tk
-  let params : SearchParameters Unit Nat := { invariants := [], earlyTerminationConditions := [] }
+  let params : SearchParameters Unit Nat := { invariants := [] }
   let result ← checkAllWithProgress loopingSystem params [probeProperty true fail, probeProperty false fail] id tk
   if !native then
     unless (← tk.isSet) && result.getObjValD "result" == "cancelled" do

@@ -23,7 +23,7 @@ Example names in parentheses, such as `(Paxos)`, refer to files such as `Example
 | `Max`, `Min`, or a sum over a set, defined by `CHOOSE` or recursion | `foldl` over `xSet.toList s` | | A computation, not a quantifier |
 | Record, `[r EXCEPT !.f = v]` | `@[veil_decl] structure`, `{ r with f := v }` | | Don't add meaningless fields. A one-field record used only to wrap and read a value can use the field's type directly |
 | Strings used as tags (`"idle"`, `"done"`) | `enum phase = {idle, done}` | | Use this enum only if the source tag is always `"idle"` or `"done"` in reachable states. If the source has an `OTHER` branch for other strings, explain in a comment why that branch can never run. |
-| `Seq(S)` | `List S` | `fQueue S` for a FIFO queue, `Array S` for random access ([Sequences](#sequences)) | Keep order and duplicates, shift 1-based indices, never replace a sequence with a set |
+| `Seq(S)` | `List S` | `SizedQueue S` for a FIFO queue, `Array S` for random access ([Sequences](#sequences)) | Keep order and duplicates, shift 1-based indices, never replace a sequence with a set |
 | `Init` | `after_init` | | A field it doesn't assign starts at its default value ([Frames and initial states](#frames-and-initial-states)) |
 | `x ∈ S` in `Init` | `let v :\| v ∈ S`, then `x := v`; `x := *` when `S` is all of `x`'s type | A tuple choice, `let (v, w) : τ × υ :\| P v w`, where the source constrains several variables jointly ([Choice](#choice)) | Keep every allowed initial value, not one representative ([Frames and initial states](#frames-and-initial-states)) |
 | Action in `Next` | `action` of the same name, the `∃` around it in `Next` as parameters | A local choice instead of a parameter, when that `∃` ranges over state (`\E m \in msgs`) or an awkward range (`-D..D`); see [Actions](#actions) | One Veil action per source action; see [Actions](#actions) |
@@ -47,7 +47,7 @@ Example names in parentheses, such as `(Paxos)`, refer to files such as `Example
 | Messages as records tagged by kind (`[type \|-> "1a", bal \|-> b]`) | `@[veil_decl] inductive`, one constructor per kind (Paxos) | | In a quantified guard, a `match` on the kind needs a `Bool` body ([Guards](#guards-assumptions-and-properties)) |
 | A set of sent messages (`msgs' = msgs \cup {m}`) | A TSet field: `instantiate msgSet : TSet Msg MsgSet`, `individual msgs : MsgSet` (Paxos, NOPaxos) | Boolean fields or relations that record which messages are present: `msgCommit : Bool` means Commit is in the set; `msgPrepared r` means Prepared from `r` is in the set (TwoPhaseCommit) | Messages stay once sent; `\E m \in msgs : …` is a guard or a choice ([Choice](#choice)) |
 | A bag of messages, where receiving consumes one copy (`Bags`, or counts in `[Msg -> Nat]`) | A TMultiset field, carrier `TMapMultiset` | | Only when multiplicity matters (ModelChecker-Guide, "Set-Valued State") |
-| A FIFO channel (`Seq(Msg)` per link) | `fQueue Msg` per link | | See [Sequences](#sequences) |
+| A FIFO channel (`Seq(Msg)` per link) | `SizedQueue Msg` per link | | See [Sequences](#sequences) |
 | A value or a fresh `NoVal` (`NoVal == CHOOSE v : v \notin Values`) | `Option` | | Several sentinels need an explicit encoding |
 | A numeric sentinel, such as ballot `-1` | A shift into a `Fin` (Paxos: `Fin (maxBallot + 2)`) | | Don't cast `-1` to `Nat` |
 | A process set plus a distinguished process (`ProcSet == Clients \cup {Resizer}`) | One type, with the extra process as an `immutable individual` | A dedicated inductive type (CosmosDB) | |
@@ -206,12 +206,12 @@ Narrowing a choice needs an argument that the same successors remain reachable; 
 
 ## Sequences
 
-A TLA+ sequence can become a `List`, an `Array`, or Veil's `fQueue` (in `Veil/Core/Tools/ModelChecker/Concrete/Containers.lean`). All three keep order and duplicates, and the model checker counts sequences with equal contents as one state, so the choice affects cost, not the state space. Choose by how the source adds and removes elements:
+A TLA+ sequence can become a `List`, an `Array`, or `SizedQueue` (available with `import Veil`, defined in the Lace library, in `.lake/packages/Lace/Lace/Util/SizedQueue.lean`). All three keep order and duplicates, and the model checker counts sequences with equal contents as one state, so the choice affects cost, not the state space. Choose by how the source adds and removes elements:
 
 | How the source uses it | Veil | Cheap operations |
 | --- | --- | --- |
 | Stack: `<<x>> \o s`, `Head(s)`, `Tail(s)` (MutexViolation) | `List` | `x :: s`, `s.head!`, `s.tail` |
-| Queue: `Append(s, x)`, `Head(s)`, `Tail(s)` (MutexViolation) | `fQueue` | `q.enqueue x`, `let (hd, tl) := q.dequeueD`, `q.isEmpty`, `q.size` |
+| Queue: `Append(s, x)`, `Head(s)`, `Tail(s)` (MutexViolation) | `SizedQueue` | `q.enqueue x`, `let (hd, tl) := q.dequeueD`, `q.isEmpty`, `q.size` |
 | Random access: `s[i]`, `Len(s)` (NOPaxos) | `Array` | `a[i - 1]!`, `a.size` |
 
 For `List`, `Append(s, x)` is `s ++ [x]`, `s \o t` is `s ++ t`, `[s EXCEPT ![i] = e]` is `s.set (i - 1) e`, `SubSeq(s, m, n)` is `(s.drop (m - 1)).take (n + 1 - m)`, `SelectSeq(s, P)` is `s.filter P`, and `Last(s)` is `s.getLast!`.
@@ -231,7 +231,7 @@ These costs can be negligible for short sequences. If they dominate runtime on l
   ```
 
   Use Lean's `if h : P` when the source branches on the condition, or `let x : T :| h : P` when its choice already constrains `x` by `P`. The proof can also justify a constructor-specific read such as `m.get h`. Save mutable data in a local before using its proof across statements (Veil's `docs/DSL-Reference.md`, "Proof Bindings"). In properties, include the needed range fact in the property and derive read proofs from it; do not shrink the source's quantifier range to omit invalid reads.
-- `fQueue` has no `DecidableEq`, and its `==` compares its internal front and back lists, so two queues with the same contents can differ. Compare and quantify over `q.toList` instead.
+- `SizedQueue` has no `DecidableEq`, and its `==` compares its internal front and back lists, so two queues with the same contents can differ. Compare and quantify over `q.toList` instead.
 
 ## Functions as relations
 
@@ -247,6 +247,7 @@ Keep the relation a function:
 - `[][Next]_vars` stuttering adds no distinct states. An explicit `UNCHANGED vars` disjunct becomes an empty action; it changes generated-state totals and deadlock detection, not distinct counts.
 - TLC checks deadlock unless the cfg says `CHECK_DEADLOCK FALSE`; Veil reports none unless the module has a `termination` clause. `termination false` matches TLC's default; `termination P` accepts stuck states satisfying P and adds no self-loop.
 - `CONSTRAINT` ↦ `state_constraint`. Both keep out-of-bound states out of the distinct count and don't expand them, but they differ at the boundary. TLC still checks invariants on a pruned state, counts it as generated, and doesn't treat pruning as deadlock. Veil drops the state unchecked and uncounted, and reports a deadlock where all successors are pruned (unless `termination` holds). So with a constraint, either turn deadlock checking off on both sides or, if the cfg checks deadlock, argue that no reachable state has all its successors pruned (e.g. some choice of the action that crosses the bound always stays inside). Likewise, argue that the actions crossing the bound preserve the invariants, or expect that a violation TLC finds in a just-pruned state won't appear in Veil. Guarding every action with the constraint instead checks those states but also counts them.
+- A depth bound ↦ `(maxDepth := n)`. In TLC it is a `CONSTRAINT` such as `TLCGet("level") <= n + 1`: the initial states have level 1, and the level is the exact depth only with `-workers 1` (see `Benchmarks/TLA/Raft/MCDepth.tla`). Both count the states at most `n` steps from an initial state, check all of them for broken invariants, failed assertions and deadlocks, and don't take the bound itself for a deadlock. TLC also checks the invariants in the states one step further, which it drops. Veil doesn't look at these; `(maxDepth := n + 1)` does, but it also counts them and checks them for failed assertions and deadlocks.
 - `ACTION_CONSTRAINT` has no direct counterpart; an `assume` over old and new values at the end of each action comes closest. Check its boundary behavior on a tiny instance.
 
 ## Temporal properties and fairness

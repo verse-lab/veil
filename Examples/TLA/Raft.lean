@@ -1021,9 +1021,9 @@ termination false
 -- Options:
 -- * The checks name no mode, so their search starts in Lean's interpreter and moves to a compiled
 --   checker once that is built.
--- * `(maxDepth := 17)`, `(maxDepth := 20)` and `(maxDepth := 11)` stop the search when it has
---   expanded every state at most that many steps from the initial state. So it finds the states
---   at most one step further.
+-- * `(maxDepth := 18)`, `(maxDepth := 21)` and `(maxDepth := 12)` explore only the states at most
+--   that many steps from the initial state. Unlike TLC, Veil does not check the invariants in the
+--   states one step further, which the constraint of `MCDepth.tla` drops.
 
 -- #model_check
 --   { server := Fin 1, serverSet := OrdList _, serverStates := serverStates_IndT,
@@ -1041,19 +1041,19 @@ termination false
 --   { server := Fin 2, serverSet := OrdList _, serverStates := serverStates_IndT,
 --     MessageMap := Std.ExtTreeMap _ _, VoterLogMap := Std.ExtTreeMap _ _,
 --     ElectionSet := OrdList _, LogSet := OrdList _ }
---   { Server := OrdList.ofList (List.finRange 2), MaxClientRequests := 2 } (maxDepth := 17)
+--   { Server := OrdList.ofList (List.finRange 2), MaxClientRequests := 2 } (maxDepth := 18)
 
 -- #model_check
 --   { server := Fin 2, serverSet := OrdList _, serverStates := serverStates_IndT,
 --     MessageMap := Std.ExtTreeMap _ _, VoterLogMap := Std.ExtTreeMap _ _,
 --     ElectionSet := OrdList _, LogSet := OrdList _ }
---   { Server := OrdList.ofList (List.finRange 2), MaxClientRequests := 2 } (maxDepth := 20)
+--   { Server := OrdList.ofList (List.finRange 2), MaxClientRequests := 2 } (maxDepth := 21)
 
 -- #model_check
 --   { server := Fin 3, serverSet := OrdList _, serverStates := serverStates_IndT,
 --     MessageMap := Std.ExtTreeMap _ _, VoterLogMap := Std.ExtTreeMap _ _,
 --     ElectionSet := OrdList _, LogSet := OrdList _ }
---   { Server := OrdList.ofList (List.finRange 3), MaxClientRequests := 2 } (maxDepth := 11)
+--   { Server := OrdList.ofList (List.finRange 3), MaxClientRequests := 2 } (maxDepth := 12)
 
 end Raft
 

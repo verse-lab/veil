@@ -10,6 +10,7 @@ public meta import Veil.Frontend.DSL.Module.Names
 
 namespace Veil
 
+open Lace (IteratedProd)
 open scoped Veil.TermReduce
 
 /-! ## Utilities -/
